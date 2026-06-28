@@ -215,13 +215,29 @@ def upsert_result(session: Session, origin, dest, date_str, price, airline, curr
     return True
 
 
+# 1 foreign unit = X TWD. Static fallback rates (the portal/api.py uses live FX).
+# Keep in sync with api.py's _DEFAULT_TWD_RATES.
+_TWD_RATES = {
+    "TWD": 1.0, "USD": 32.0, "EUR": 35.0, "GBP": 41.0, "JPY": 0.21,
+    "KRW": 0.024, "CNY": 4.4, "HKD": 4.1, "SGD": 23.6, "THB": 0.88,
+    "AUD": 21.0, "NZD": 19.0, "CAD": 23.0, "INR": 0.38, "VND": 0.0013,
+    "IDR": 0.0020, "MYR": 6.8, "PHP": 0.55, "AED": 8.7, "QAR": 8.8,
+    "LKR": 0.11, "NPR": 0.24, "TRY": 0.95, "ILS": 8.6,
+}
+
+
 def to_twd(price, currency):
     if not _valid_price(price):
         return None
     currency = (currency or "TWD").upper()
-    if currency == "KRW" and price >= 100000:
-        return round(price * KRW_TO_TWD)
-    return round(price)
+    # Google's price-graph sometimes mislabels small TWD values as KRW; a genuine
+    # KRW fare is ≥100k, so treat small "KRW" amounts as TWD already. (Mirrors api.py.)
+    if currency == "TWD" or (currency == "KRW" and price < 100000):
+        return round(price)
+    rate = _TWD_RATES.get(currency)
+    if not rate:
+        return round(price)  # unknown currency: assume already TWD-ish
+    return round(price * rate)
 
 
 def analyze_vacations(session: Session, top_n: int = 20):
