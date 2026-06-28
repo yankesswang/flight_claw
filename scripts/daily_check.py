@@ -98,6 +98,10 @@ _DROP_THRESHOLD_PCT = 8.0   # flag when price drops ≥ this %
 _MAX_ALERTS = 5              # cap on flagged flights per digest
 
 
+def _valid_price(price) -> bool:
+    return price is not None and price > 0
+
+
 def _tg_send(text: str) -> bool:
     """Send a Telegram message. Returns True on success."""
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
@@ -263,6 +267,10 @@ def run():
             price = round(result.price, 2)
             airline = result.legs[0].airline.name if result.legs else None
             timing = _fmt_timing(result, None)
+        if not _valid_price(price):
+            print(f"  — {route}: 無效價格（{price}），略過寫入")
+            skipped += 1
+            continue
         url = booking_url(flight.origin, flight.destination, flight.date, flight.return_date, currency)
 
         # Grab previous price before writing
