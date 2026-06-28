@@ -8,8 +8,10 @@ Run analyze_vacations() to find cheapest trip windows.
 
 import sys
 import os
+import json as _json
 import random
 import time
+import urllib.request
 from datetime import date, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -215,15 +217,46 @@ def upsert_result(session: Session, origin, dest, date_str, price, airline, curr
     return True
 
 
-# 1 foreign unit = X TWD. Static fallback rates (the portal/api.py uses live FX).
-# Keep in sync with api.py's _DEFAULT_TWD_RATES.
-_TWD_RATES = {
+# 1 foreign unit = X TWD. Static fallback used only when the live fetch fails.
+_TWD_RATES_FALLBACK = {
     "TWD": 1.0, "USD": 32.0, "EUR": 35.0, "GBP": 41.0, "JPY": 0.21,
     "KRW": 0.024, "CNY": 4.4, "HKD": 4.1, "SGD": 23.6, "THB": 0.88,
     "AUD": 21.0, "NZD": 19.0, "CAD": 23.0, "INR": 0.38, "VND": 0.0013,
     "IDR": 0.0020, "MYR": 6.8, "PHP": 0.55, "AED": 8.7, "QAR": 8.8,
     "LKR": 0.11, "NPR": 0.24, "TRY": 0.95, "ILS": 8.6,
 }
+
+_fx_cache: dict = {}
+_fx_fetched_at: float = 0.0
+_FX_TTL = 3600  # refresh live rates hourly
+
+
+def get_twd_rates() -> dict:
+    """Live exchange rates where 1 foreign unit = X TWD (1h cache).
+
+    Fetches from open.er-api.com; falls back to the static table only if the
+    network call fails or hasn't populated the cache yet.
+    """
+    global _fx_cache, _fx_fetched_at
+    if _fx_cache and (time.time() - _fx_fetched_at) < _FX_TTL:
+        return _fx_cache
+    try:
+        req = urllib.request.Request(
+            "https://open.er-api.com/v6/latest/TWD",
+            headers={"User-Agent": "flightclaw/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = _json.loads(resp.read())
+        if data.get("result") == "success":
+            # rates give 1 TWD = X foreign → invert to 1 foreign = X TWD
+            _fx_cache = {k: 1 / v for k, v in data["rates"].items() if v}
+            _fx_fetched_at = time.time()
+    except Exception:
+        pass  # keep stale cache or fall back below
+    if not _fx_cache:
+        _fx_cache = dict(_TWD_RATES_FALLBACK)
+        _fx_fetched_at = time.time()
+    return _fx_cache
 
 
 def to_twd(price, currency):
@@ -234,7 +267,7 @@ def to_twd(price, currency):
     # KRW fare is ≥100k, so treat small "KRW" amounts as TWD already. (Mirrors api.py.)
     if currency == "TWD" or (currency == "KRW" and price < 100000):
         return round(price)
-    rate = _TWD_RATES.get(currency)
+    rate = get_twd_rates().get(currency)
     if not rate:
         return round(price)  # unknown currency: assume already TWD-ish
     return round(price * rate)
