@@ -9,6 +9,9 @@ __pycache__/
 # Runtime data & logs
 logs/
 *.db
+# WAL 模式的旁檔（database.py 開了 journal_mode=WAL）
+*.db-wal
+*.db-shm
 flightclaw/data/tracked.json
 
 # Local config (see .env.example)

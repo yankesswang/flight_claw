@@ -4,7 +4,9 @@ import csv
 import os
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, DateTime, Float, ForeignKey, Integer, String, Text, create_engine, text
+from sqlalchemy import (
+    Column, DateTime, Float, ForeignKey, Integer, String, Text, create_engine, event, text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
@@ -16,7 +18,30 @@ def _utcnow():
     return datetime.now(timezone.utc)
 
 
-engine = create_engine(f"sqlite:///{DB_PATH}", connect_args={"check_same_thread": False})
+# timeout：SQLite 預設只等 5 秒就丟 "database is locked"。這個 DB 同時被 API server、
+# 排程掃描與手動腳本開著，而 price_history 已經上萬列 —— 一次 /api/vacations 的重讀
+# 就可能讓並行的寫入超時。趨勢頁的窗口編輯是使用者當下的動作，失敗會直接看到錯誤，
+# 所以把等待拉長到 30 秒。
+engine = create_engine(
+    f"sqlite:///{DB_PATH}",
+    connect_args={"check_same_thread": False, "timeout": 30},
+)
+
+
+@event.listens_for(engine, "connect")
+def _sqlite_pragmas(dbapi_conn, _record):
+    """WAL：讓讀取與寫入不再互相擋。
+
+    預設的 rollback journal 下，一個長時間的讀（掃描榜單分析、趨勢頁查詢）會擋住
+    所有寫入，反之亦然。WAL 允許多個讀者與一個寫者並行，這正是這個 DB 的形狀：
+    重讀很多、寫入短而零星。synchronous=NORMAL 是 WAL 下的建議值 —— 掉電最多損失
+    最後幾筆交易，對票價快照來說完全可以接受，換來的是寫入不必每次等 fsync。
+    """
+    cur = dbapi_conn.cursor()
+    cur.execute("PRAGMA journal_mode=WAL")
+    cur.execute("PRAGMA synchronous=NORMAL")
+    cur.execute("PRAGMA busy_timeout=30000")
+    cur.close()
 
 
 class Base(DeclarativeBase):
@@ -129,6 +154,35 @@ class AppSetting(Base):
     key: Mapped[str] = mapped_column(String, primary_key=True)
     value: Mapped[str] = mapped_column(Text, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+
+
+class ScanWindow(Base):
+    """使用者可命名／編輯／刪除的掃描窗口（趨勢頁「資料範圍」的一種）。
+
+    以前這三個窗口是 ui/index.html 裡的 TREND_SCOPES 常數，所以改不了標題也
+    刪不掉 —— 但旁邊的追蹤看板可以，同一排東西兩套規則。改存 DB 之後，窗口和
+    看板在 UI 上就是同一份清單，都能改名、都能刪。
+
+    kind='fixed'   固定起訖日，start/end 有值。
+    kind='rolling' 每次讀取重算（明天 → +rolling_days-1 天），start/end 為 None。
+                   滾動窗口是 04:30 掃描唯一的完整視角，刪掉就看不到全貌，
+                   所以 builtin=True 擋掉刪除 —— 改名仍然可以。
+    """
+
+    __tablename__ = "scan_windows"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    kind: Mapped[str] = mapped_column(String, default="fixed")
+    start: Mapped[str | None] = mapped_column(String, nullable=True)
+    end: Mapped[str | None] = mapped_column(String, nullable=True)
+    rolling_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 趨勢頁的說明文字。留空就由 API 依日期自動生一句。
+    copy: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=100)
+    # True = 不可刪（僅 rolling 全年窗口）。改名不受限。
+    builtin: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
 
 
 class ChatMessage(Base):
@@ -275,6 +329,35 @@ def init_db():
                AND NOT (date = '2026-12-19' AND return_date = '2027-01-03')
             """
         ))
+
+        # 把原本寫死在 ui/index.html TREND_SCOPES 裡的窗口搬進 DB，這樣它們才跟
+        # 追蹤看板一樣能改名、能刪。只在表是空的時候塞一次 —— 使用者刪掉「春節
+        # 窗口」之後不該每次啟動又自己長回來。
+        existing = conn.execute(text("SELECT COUNT(*) FROM scan_windows")).scalar()
+        if not existing:
+            conn.execute(
+                text(
+                    "INSERT INTO scan_windows"
+                    " (id, name, kind, start, \"end\", rolling_days, copy, sort_order, builtin, created_at)"
+                    " VALUES (:id, :name, :kind, :start, :end, :days, :copy, :sort, :builtin, :now)"
+                ),
+                [
+                    {
+                        "id": "lny", "name": "2027 春節窗口", "kind": "fixed",
+                        "start": "2027-01-29", "end": "2027-02-14", "days": None,
+                        "copy": "用日曆、趨勢圖與列表三種視角比較 1/29-2/14 可請假區間，"
+                                "快速找出值得安排的低價出發日。",
+                        "sort": 10, "builtin": 0, "now": _utcnow(),
+                    },
+                    {
+                        "id": "year", "name": "未來一年", "kind": "rolling",
+                        "start": None, "end": None, "days": 365,
+                        "copy": "掃描未來一整年每一天的最低票價（Google 實際供給約 10 個月），"
+                                "找出全年最值得出手的出發日與目的地。",
+                        "sort": 20, "builtin": 1, "now": _utcnow(),
+                    },
+                ],
+            )
 
 
 def get_session() -> Session:

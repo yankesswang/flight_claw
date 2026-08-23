@@ -3448,7 +3448,10 @@
       background: var(--border);
       margin: 0 4px;
     }
-    .scope-boards { display: contents; }
+    .scope-boards, .scope-items { display: contents; }
+    /* 掃描窗口 ◷ / 追蹤看板 ★ 的來源標記。刻意做得很輕 —— 它是為了讓 badge 的
+       單位讀得懂，不是要把合併好的清單重新切回兩區。 */
+    .scope-kind { opacity: .55; margin-right: 5px; font-size: 1.02em; }
     .scope-count {
       font-size: 10px;
       color: var(--muted);
@@ -3561,22 +3564,18 @@
       </div>
     </div>
 
-    <!-- 資料範圍：掃描窗口與追蹤看板是同一層的選擇，選哪個下面的視角就畫哪個 -->
+    <!-- 資料範圍：掃描窗口與追蹤看板是同一份清單，都能改名、都能刪。
+         兩者資料性質不同（全網票價 vs 你追的航班），所以 badge 的單位不一樣：
+         窗口是天數、看板是筆數 —— 不標的話同一排數字會被誤讀成同一種東西。 -->
     <div class="panel" style="margin-bottom:20px">
       <div class="panel-title-row">
         <div>
           <div class="panel-title">資料範圍</div>
-          <div class="panel-sub" id="scope-sub">掃描窗口讀排程掃回來的全網票價；追蹤看板讀你自己加入追蹤的航班。兩者都能用下面四種視角看。</div>
+          <div class="panel-sub" id="scope-sub">選一批要看的航班，下面四種視角都跟著換。<span class="scope-kind">◷</span> 掃描窗口＝排程掃回來的全網票價（badge 是天數）、<span class="scope-kind">★</span> 追蹤看板＝你自己加入追蹤的航班（badge 是筆數）。按「管理」可以改名或刪除。</div>
         </div>
       </div>
       <div class="scope-row">
-        <span class="scope-label">掃描窗口</span>
-        <button class="btn btn-ghost btn-sm active-view" id="scope-lny" onclick="switchTrendScope('lny')">2027 春節窗口</button>
-        <button class="btn btn-ghost btn-sm" id="scope-year" onclick="switchTrendScope('year')">未來一年</button>
-        <button class="btn btn-ghost btn-sm" id="scope-custom" onclick="switchTrendScope('custom')">自訂區間</button>
-        <span class="scope-sep"></span>
-        <span class="scope-label">追蹤看板</span>
-        <span class="scope-boards" id="scope-boards"></span>
+        <span class="scope-items" id="scope-items"><span class="scope-label" style="text-transform:none">載入中…</span></span>
       </div>
 
       <div id="trend-custom-range" class="trend-custom-range" style="display:none">
@@ -3755,7 +3754,7 @@
     <!-- chart view -->
     <div id="view-chart-content" style="display:none">
       <div class="card" style="margin-bottom:24px">
-        <div id="chart-title" style="font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;margin-bottom:14px">每月最低來回票價 (TWD)</div>
+        <div id="chart-title" style="font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;margin-bottom:14px">行程價格走勢（TWD）</div>
         <div style="position:relative;height:220px"><canvas id="trends-chart"></canvas></div>
       </div>
       <div id="chart-monthly-wrap">
@@ -4552,6 +4551,7 @@
     updateBoardDestOptions(flights);
     renderBoardViews();
   }
+
   // Chart.js 讀不到 CSS 變數，顏色只能算好餵進去。以前直接寫死深色主題的值，
   // 改成淺色主題後圖例文字（舊的 --text 米白）在白底上等於隱形，看起來就像圖例是空的，
   // 格線也變成一片死黑。改成從主題現值讀，之後再換色就不用回來補。
@@ -5194,81 +5194,176 @@
 
   function boardLabel(board) { return board; }
 
-  // 看板按鈕就長在資料範圍列上，和「2027 春節窗口」同一排、同一種樣式 ——
-  // 對使用者來說「秋季賞楓」和「春節窗口」都只是「我現在要看哪一批航班」。
-  function renderBoardScopes() {
-    const el = document.getElementById('scope-boards');
-    if (!el) return;
-    const boards = _trackedBoardCounts.length
+  // 掃描窗口與追蹤看板在這裡是同一份清單：同一排、同樣式、同一個「管理」模式，
+  // 改名和刪除對兩者都適用。只有 badge 的單位不同（天數 vs 筆數），所以前面掛
+  // 一個很淡的 ◷/★ 讓那個數字讀得懂。
+  function scopeItems() {
+    const windows = Object.entries(TREND_SCOPES).map(([key, cfg]) => ({
+      key, kind: 'win', name: cfg.label, badge: `${cfg.days}天`,
+      icon: '◷', deletable: !cfg.builtin,
+    }));
+    const boards = (_trackedBoardCounts.length
       ? _trackedBoardCounts
-      : (_trackedAllFlights.length ? [{ board: _trackedBoard, count: _trackedAllFlights.length }] : []);
+      : (_trackedAllFlights.length ? [{ board: _trackedBoard, count: _trackedAllFlights.length }] : [])
+    ).filter(b => b.board !== '全部').map(({ board, count }) => ({
+      key: 'board:' + board, kind: 'board', name: board, badge: String(count),
+      icon: '★', deletable: true,
+    }));
+    return [...windows, ...boards];
+  }
+
+  function renderScopeItems() {
+    const el = document.getElementById('scope-items');
+    if (!el) return;
+    const items = scopeItems();
+    const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
     if (_boardManageMode) {
-      el.innerHTML = boards
-        .filter(b => b.board !== '全部')
-        .map(({ board, count }) => `
-          <span class="board-manage-item">
-            <span class="board-manage-name" onclick="startRenameBoard('${board}')">${board}</span>
-            <span class="board-count">${count}</span>
-            <button class="board-manage-del" onclick="deleteBoard('${board}')" title="刪除看板">✕</button>
-          </span>
-        `).join('')
+      el.innerHTML = items.map(it => `
+        <span class="board-manage-item">
+          <span class="scope-kind">${it.icon}</span>
+          <span class="board-manage-name" onclick="startRenameScope('${esc(it.key)}')"
+                title="點一下改標題">${esc(it.name)}</span>
+          <span class="board-count">${esc(it.badge)}</span>
+          ${it.deletable
+            ? `<button class="board-manage-del" onclick="deleteScope('${esc(it.key)}')" title="刪除">✕</button>`
+            : `<span class="board-manage-del" style="opacity:.25;cursor:default" title="內建的滾動窗口不能刪除，但可以改標題">✕</span>`}
+        </span>
+      `).join('')
+        + `<button class="btn btn-ghost btn-sm" onclick="promptNewWindow()">＋ 新增窗口</button>`
         + `<button class="btn btn-ghost btn-sm" onclick="promptNewBoard()">＋ 新看板</button>`
         + `<button class="btn btn-ghost btn-sm" onclick="toggleBoardManage()">完成</button>`;
       return;
     }
 
-    if (!boards.length) {
+    if (!items.length) {
       el.innerHTML = '<span class="scope-label" style="text-transform:none">載入中…</span>';
       return;
     }
-    el.innerHTML = boards.map(({ board, count }) => `
-      <button class="btn btn-ghost btn-sm${_trendScope === 'board:' + board ? ' active-view' : ''}"
-              onclick="switchTrendScope('board:${board}')">${board}<span class="scope-count">${count}</span></button>
+    el.innerHTML = items.map(it => `
+      <button class="btn btn-ghost btn-sm${_trendScope === it.key ? ' active-view' : ''}"
+              onclick="switchTrendScope('${esc(it.key)}')"><span class="scope-kind">${it.icon}</span>${esc(it.name)}<span class="scope-count">${esc(it.badge)}</span></button>
     `).join('')
-      + `<button class="btn btn-ghost btn-sm" onclick="toggleBoardManage()" title="管理看板">管理</button>`;
+      + `<button class="btn btn-ghost btn-sm" onclick="toggleBoardManage()" title="改標題或刪除">管理</button>`;
   }
 
-  // renderTracked 仍會呼叫，保留舊名做為薄轉呼叫。
-  function renderBoardSwitch() { renderBoardScopes(); }
+  // 舊名保留成薄轉呼叫：renderTracked / loadBoardCounts 都還在叫它們。
+  function renderBoardScopes() { renderScopeItems(); }
+  function renderBoardSwitch() { renderScopeItems(); }
 
   function toggleBoardManage() {
     _boardManageMode = !_boardManageMode;
-    renderBoardScopes();
+    renderScopeItems();
   }
 
-  async function startRenameBoard(oldName) {
-    const newName = prompt(`重新命名版面「${oldName}」：`, oldName);
-    if (!newName || newName.trim() === oldName) return;
+  // ---- 改標題：窗口和看板走各自的端點，但對使用者是同一個動作 ----
+  async function startRenameScope(key) {
+    const isWin = isWindowScope(key);
+    const current = isWin ? TREND_SCOPES[key]?.label : scopeBoardName(key);
+    if (current == null) return;
+    const next = prompt(`重新命名「${current}」：`, current);
+    if (next == null) return;
+    const name = next.trim();
+    if (!name || name === current) return;
+
+    if (isWin) {
+      const res = await fetch(`${API}/api/scan-windows/${encodeURIComponent(scopeWindowId(key))}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name }),
+      });
+      if (!res.ok) { alert((await res.json().catch(() => ({}))).detail || '改標題失敗'); return; }
+      await loadScanWindows();
+      _boardManageMode = false;
+      renderScopeItems();
+      if (_trendScope === key) switchTrendScope(key);   // 標題列跟著換
+      return;
+    }
+
+    const oldName = scopeBoardName(key);
     const res = await fetch(`${API}/api/flight-boards/${encodeURIComponent(oldName)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ new_name: newName.trim() }),
+      body: JSON.stringify({ new_name: name }),
     });
-    if (!res.ok) { alert('重新命名失敗'); return; }
+    if (!res.ok) { alert('改標題失敗'); return; }
     if (_trackedBoard === oldName) {
-      _trackedBoard = newName.trim();
-      _trendScope = 'board:' + _trackedBoard;
+      _trackedBoard = name;
+      _trendScope = 'board:' + name;
     }
     _boardManageMode = false;
     loadTracked();
   }
 
-  async function deleteBoard(name) {
-    const boards = _trackedBoardCounts.find(b => b.board === name);
-    const count = boards?.count ?? 0;
+  // ---- 刪除：兩者語意不同，所以確認框把差別講白 ----
+  // 刪看板 → 連底下的追蹤記錄一起刪，救不回來。
+  // 刪窗口 → 只是拿掉一個看資料的鏡頭，掃描到的價格一列都不會少。
+  async function deleteScope(key) {
+    if (isWindowScope(key)) {
+      const cfg = TREND_SCOPES[key];
+      if (!cfg) return;
+      if (!confirm(
+        `確定要刪除掃描窗口「${cfg.label}」（${cfg._start} → ${cfg._end}）？\n\n`
+        + '只會移除這個日期範圍的捷徑，掃描到的價格資料不受影響 —— '
+        + '其他窗口仍然讀得到同一批資料，之後也可以再開一個一樣的範圍。'
+      )) return;
+      const res = await fetch(`${API}/api/scan-windows/${encodeURIComponent(cfg.id)}`, { method: 'DELETE' });
+      if (!res.ok) { alert((await res.json().catch(() => ({}))).detail || '刪除失敗'); return; }
+      await loadScanWindows();
+      _boardManageMode = false;
+      if (_trendScope === key) {
+        const next = firstAvailableScope();
+        if (next) { switchTrendScope(next); return; }
+      }
+      renderScopeItems();
+      return;
+    }
+
+    const name = scopeBoardName(key);
+    const count = _trackedBoardCounts.find(b => b.board === name)?.count ?? 0;
     const msg = count > 0
-      ? `確定要刪除版面「${name}」及其 ${count} 筆追蹤記錄？此動作無法復原。`
-      : `確定要刪除版面「${name}」？`;
+      ? `確定要刪除追蹤看板「${name}」及其 ${count} 筆追蹤記錄？\n\n這些追蹤標的與它們的價格歷史會一併刪除，此動作無法復原。`
+      : `確定要刪除追蹤看板「${name}」？`;
     if (!confirm(msg)) return;
-    const res = await fetch(`${API}/api/flight-boards/${encodeURIComponent(name)}`, {
-      method: 'DELETE',
-    });
+    const res = await fetch(`${API}/api/flight-boards/${encodeURIComponent(name)}`, { method: 'DELETE' });
     if (!res.ok) { alert('刪除失敗'); return; }
     _boardManageMode = false;
-    // 刪掉的正是目前在看的看板 → 退回掃描窗口，不要停在一個不存在的範圍上。
-    if (_trackedBoard === name) { switchTrendScope('lny'); return; }
+    // 刪掉的正是目前在看的看板 → 退回第一個可用範圍，不要停在一個不存在的東西上。
+    if (_trackedBoard === name) {
+      const next = firstAvailableScope();
+      if (next) { switchTrendScope(next); return; }
+    }
     loadTracked();
+  }
+
+  // 舊名保留：新增追蹤表單等處還在叫。
+  function deleteBoard(name) { return deleteScope('board:' + name); }
+  function startRenameBoard(name) { return startRenameScope('board:' + name); }
+
+  // 新窗口：先問標題，日期用目前這個窗口的範圍當起點（多半是想在附近另開一段），
+  // 建好之後直接切過去並把日期編輯器打開，讓人馬上調。
+  async function promptNewWindow() {
+    const name = prompt('新窗口名稱：');
+    if (name == null || !name.trim()) return;
+    const base = TREND_SCOPES[_trendScope];
+    const today = new Date();
+    const fallbackStart = isoDate(new Date(today.getTime() + 86400000));
+    const fallbackEnd = isoDate(new Date(today.getTime() + 15 * 86400000));
+    const res = await fetch(`${API}/api/scan-windows`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: name.trim(),
+        start: base?._start || fallbackStart,
+        end: base?._end || fallbackEnd,
+      }),
+    });
+    if (!res.ok) { alert((await res.json().catch(() => ({}))).detail || '建立失敗'); return; }
+    const created = await res.json();
+    await loadScanWindows();
+    _boardManageMode = false;
+    switchTrendScope('win:' + created.id);
   }
 
   function promptNewBoard() {
@@ -5830,52 +5925,59 @@
   // dropdown and query far more scan rows than the tab can chart.
   const TREND_RANGE_MAX_DAYS = 400;
 
-  const TREND_SCOPES = {
-    lny: {
-      label: '2027 春節窗口',
-      eyebrow: 'LUNAR NEW YEAR SCAN',
-      title: '2027 春節低價地圖',
-      copy: '用日曆、趨勢圖與列表三種視角比較 1/29-2/14 可請假區間，快速找出值得安排的低價出發日。',
-      allMonthsLabel: '春節全區間',
-      rangeLabel: () => '1/29-2/14',
-      range() { return { start: '2027-01-29', end: '2027-02-14' }; },
-    },
-    year: {
-      label: '未來一年',
-      eyebrow: 'ROLLING YEAR SCAN',
-      title: '全年低價地圖',
-      copy: '掃描未來一整年每一天的最低票價（Google 實際供給約 10 個月），找出全年最值得出手的出發日與目的地。',
-      allMonthsLabel: '全年',
-      rangeLabel: () => '未來 365 天',
-      range() {
-        const from = new Date(); from.setDate(from.getDate() + 1);
-        const to = new Date(); to.setDate(to.getDate() + 365);
-        return { start: isoDate(from), end: isoDate(to) };
-      },
-    },
-    custom: {
-      label: '自訂區間',
-      eyebrow: 'CUSTOM RANGE SCAN',
-      title: '自訂區間低價地圖',
-      copy: '自己框一段起訖日期，例如把連假前後的可請假日一起圈進來，看這個窗口裡哪些出發／回程日組合最便宜。',
-      allMonthsLabel: '整個區間',
-      rangeLabel() { const { start, end } = customTrendRange(); return `${shortDate(start)}-${shortDate(end)}`; },
-      range() { return customTrendRange(); },
-    },
-  };
-  // scope 有兩種：掃描窗口（'lny' / 'year' / 'custom'）與追蹤看板（'board:<看板名>'）。
-  let _trendScope = 'lny';
+  // 掃描窗口以前是寫死在這裡的三個常數，所以改不了標題也刪不掉，而旁邊的追蹤
+  // 看板兩樣都能做 —— 同一排東西兩套規則。窗口改存 DB（/api/scan-windows）之後
+  // 這裡變成執行期註冊表：key 用 'win:<id>'，和看板的 'board:<名稱>' 同一種形狀，
+  // 所以下游那些 TREND_SCOPES[_trendScope].range() 的呼叫全都不用動。
+  let TREND_SCOPES = {};
+  let _scanWindows = [];
+
+  function buildTrendScopes(windows) {
+    const map = {};
+    for (const w of windows) {
+      map['win:' + w.id] = {
+        id: w.id,
+        label: w.name,
+        kind: w.kind,               // 'fixed' | 'rolling'
+        builtin: !!w.builtin,       // 滾動全年窗口：可改名、不可刪
+        days: w.days,
+        eyebrow: w.kind === 'rolling' ? 'ROLLING YEAR SCAN' : 'WINDOW SCAN',
+        title: w.name,
+        copy: w.copy,
+        allMonthsLabel: w.kind === 'rolling' ? '全年' : '整個區間',
+        // 固定窗口的起訖日可以就地編輯，所以存成可寫欄位；改完 PATCH 回 DB。
+        _start: w.start,
+        _end: w.end,
+        rangeLabel() { return `${shortDate(this._start)}-${shortDate(this._end)}`; },
+        range() { return { start: this._start, end: this._end }; },
+      };
+    }
+    return map;
+  }
+
+  async function loadScanWindows(signal) {
+    const res = await fetch(`${API}/api/scan-windows`, { signal });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || res.statusText);
+    _scanWindows = data;
+    TREND_SCOPES = buildTrendScopes(data);
+    return data;
+  }
+
+  // scope 有兩種：掃描窗口 'win:<id>' 與追蹤看板 'board:<看板名>'。
+  let _trendScope = null;
   function isBoardScope(s) { return String(s ?? _trendScope).startsWith('board:'); }
   function scopeBoardName(s) { return String(s ?? _trendScope).slice(6); }
+  function isWindowScope(s) { return String(s ?? _trendScope).startsWith('win:'); }
+  function scopeWindowId(s) { return String(s ?? _trendScope).slice(4); }
 
-  const BOARD_SCOPE_COPY = '這個看板裡的追蹤航班：日曆看哪天便宜、世界地圖看落在哪裡、'
-    + '趨勢圖看一路以來的價格變化，列表則有目標價、歷史低點與買點建議。';
-
-  // Last range that passed validation, so an in-progress edit (end still before
-  // start) never fires a query or leaves the tab rendering an empty window.
-  let _customRange = { start: '2027-01-29', end: '2027-02-14' };
-
-  function customTrendRange() { return { ..._customRange }; }
+  // 目前這批 scope 裡第一個可用的（刪掉正在看的那個之後要退回某處）。
+  function firstAvailableScope() {
+    const win = Object.keys(TREND_SCOPES)[0];
+    if (win) return win;
+    const board = _trackedBoardCounts.find(b => b.board !== '全部');
+    return board ? 'board:' + board.board : null;
+  }
 
   // Read the two date inputs, returning null (plus an inline reason) when they
   // do not yet describe a usable window.
@@ -5908,22 +6010,42 @@
       return;
     }
     setTrendRangeHint(`共 ${parsed.days} 天：${parsed.start} → ${parsed.end}`, false);
-    _customRange = { start: parsed.start, end: parsed.end };
-    // Already on the custom scope: just re-query, so the destination and price
-    // filters the user set survive a range tweak.
-    if (_trendScope === 'custom') {
-      document.getElementById('trends-range').textContent = TREND_SCOPES.custom.rangeLabel();
-      rebuildTrendMonthOptions('custom');
-      loadTrends();
-    } else {
-      switchTrendScope('custom');
+
+    // 編輯器只在固定窗口下顯示，所以這裡改的一定是「目前這個窗口」的日期。
+    // 就地更新後重查（保留使用者設好的目的地／價格篩選），再把新範圍存回 DB。
+    const cfg = TREND_SCOPES[_trendScope];
+    if (!cfg || cfg.kind !== 'fixed') return;
+    cfg._start = parsed.start;
+    cfg._end = parsed.end;
+    cfg.days = parsed.days;
+    document.getElementById('trends-range').textContent = cfg.rangeLabel();
+    rebuildTrendMonthOptions(_trendScope);
+    loadTrends();
+    saveWindowRange(cfg);
+  }
+
+  // 存檔失敗不該把畫面回捲（使用者看到的資料是對的），但要講出來，
+  // 否則重整之後日期悄悄變回舊的會像是自己記錯。
+  async function saveWindowRange(cfg) {
+    try {
+      const res = await fetch(`${API}/api/scan-windows/${encodeURIComponent(cfg.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ start: cfg._start, end: cfg._end }),
+      });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
+      renderScopeItems();   // badge 的天數跟著更新
+    } catch (e) {
+      notice('trends-notice', `日期已套用，但沒能存回「${cfg.label}」：${e.message}`);
     }
   }
 
   function shiftTrendRange(days) {
     const shift = (iso) => { const d = new Date(iso); d.setDate(d.getDate() + days); return isoDate(d); };
-    document.getElementById('tr-start').value = shift(_customRange.start);
-    document.getElementById('tr-end').value = shift(_customRange.end);
+    const cfg = TREND_SCOPES[_trendScope];
+    if (!cfg || cfg.kind !== 'fixed') return;
+    document.getElementById('tr-start').value = shift(cfg._start);
+    document.getElementById('tr-end').value = shift(cfg._end);
     onTrendRangeInput();
   }
 
@@ -6603,15 +6725,13 @@
     if (!board && !TREND_SCOPES[scope]) return;
     _trendScope = scope;
 
-    Object.keys(TREND_SCOPES).forEach(name => {
-      document.getElementById('scope-' + name).classList.toggle('active-view', name === scope);
-    });
-    renderBoardScopes();
-    // 趨勢篩選、自訂區間輸入都只對掃描資料有意義。
+    renderScopeItems();
+    // 趨勢篩選只對掃描資料有意義。日期編輯器現在對「每個固定窗口」都開 ——
+    // 以前只有那個不能存檔的「自訂區間」有，所以調整範圍等於丟掉上一次的設定。
     document.getElementById('trend-scan-controls').style.display = board ? 'none' : '';
     document.getElementById('trend-board-controls').style.display = board ? '' : 'none';
     document.getElementById('trend-custom-range').style.display =
-      (!board && scope === 'custom') ? '' : 'none';
+      (!board && TREND_SCOPES[scope]?.kind === 'fixed') ? '' : 'none';
     updateViewLabels();
 
     if (board) {
@@ -6637,23 +6757,14 @@
     document.getElementById('trends-stat3-k').textContent = 'Trips';
     document.getElementById('trends-stat3-v').textContent = '3-16N';
     document.getElementById('chart-monthly-wrap').style.display = '';
-    document.getElementById('chart-title').textContent = '每月最低來回票價 (TWD)';
+    document.getElementById('chart-title').textContent = '行程價格走勢（TWD）';
 
-    // Seed the pickers from the last valid window, so switching to 自訂 starts
-    // from something usable rather than blank inputs and an empty chart.
-    if (scope === 'custom') {
-      const startEl = document.getElementById('tr-start');
-      const endEl = document.getElementById('tr-end');
-      const parsed = readTrendRangeInputs();
-      if (parsed.error) {
-        startEl.value = _customRange.start;
-        endEl.value = _customRange.end;
-      } else {
-        _customRange = { start: parsed.start, end: parsed.end };
-      }
-      const { start, end } = _customRange;
-      const days = Math.round((new Date(end) - new Date(start)) / 86400000) + 1;
-      setTrendRangeHint(`共 ${days} 天：${start} → ${end}`, false);
+    // 日期輸入永遠反映「現在選的這個窗口」，不是上次隨手打的值 —— 切窗口再切回來
+    // 應該看到自己存的範圍。
+    if (cfg.kind === 'fixed') {
+      document.getElementById('tr-start').value = cfg._start;
+      document.getElementById('tr-end').value = cfg._end;
+      setTrendRangeHint(`共 ${cfg.days} 天：${cfg._start} → ${cfg._end}`, false);
     }
     document.getElementById('trends-range').textContent = cfg.rangeLabel();
 
@@ -6965,6 +7076,9 @@
   }
 
   async function loadTrends() {
+    // scope 是啟動時非同步抓回來的，分頁點擊可能比它早 —— 沒有 scope 就先不查，
+    // 等 loadScanWindows() 完成後的 switchTrendScope() 會自己補上這一次。
+    if (!_trendScope || (!isBoardScope() && !TREND_SCOPES[_trendScope])) return;
     const selectedDests = [..._trendSelectedDests];
     const hasDestinationOptions = _trendDestinations.length > 0;
     const allDestinationsSelected = hasDestinationOptions && selectedDests.length === _trendDestinations.length;
@@ -6999,10 +7113,8 @@
       setMapData(null);
       renderMonthlyCards([], _trendDestinationLabels);
       renderDealsTable([]);
-      if (trendsChart) {
-        trendsChart.destroy();
-        trendsChart = null;
-      }
+      _scanChartToken++;
+      clearTrendsChart('行程價格走勢（TWD）');
       return;
     }
 
@@ -7045,12 +7157,7 @@
       _trendsMonths = data.meta?.months?.length ? data.meta.months : scopeMonths(_trendScope);
       setMapData(data);
       renderCalendar(data.top_deals, _trendsMonths);
-      renderTrendsChart(
-        data.chart_data,
-        data.dest_labels,
-        allDestinationsSelected ? [] : selectedDests,
-        _trendsMonths,
-      );
+      renderTrendsChart(data.top_deals);
       renderMonthlyCards(data.monthly_summary, data.dest_labels);
       renderDealsTable(data.top_deals);
     } catch(e) {
@@ -7060,29 +7167,60 @@
     }
   }
 
-  function renderTrendsChart(chartData, labels, selectedDests, months = _trendsMonths) {
-    const COLORS = ['#5290E0', '#52C47A', '#C9A84C', '#E05252', '#9B7DE3', '#39B8B0', '#E58B4A', '#D968A6', '#7FAF45', '#7C91B8'];
-    const available = Object.keys(chartData || {}).filter(code =>
-      Object.values(chartData[code] || {}).some(price => price != null && price > 0)
-    );
-    const selectedAvailable = selectedDests?.length
-      ? available.filter(code => selectedDests.includes(code))
-      : available;
-    const destinations = selectedAvailable
-      .sort((a, b) => {
-        const minPrice = code => Math.min(...Object.values(chartData[code]).filter(v => v != null && v > 0));
-        return minPrice(a) - minPrice(b);
-      })
-      .slice(0, 10);
+  // 掃描窗口的趨勢圖以前畫的是「每個目的地各月最低價」——那是同一天的橫切面，
+  // 十二個月並排看起來像走勢，其實跟價格漲跌無關（那件事日曆和下面的每月卡片已經
+  // 講完了）。改成跟追蹤看板同一種語意：挑出來的每一張行程（固定的去程／回程日期）
+  // 一路以來的總價變化，橫軸是掃描日。歷史由 /api/vacations/history 對齊兩段單程算出。
+  let _scanChartToken = 0;
 
-    const datasets = destinations.map((d, index) => {
-      const data = months.map(m => {
-        const value = chartData[d]?.[m];
-        return value != null && value > 0 ? value : null;
-      });
+  // 同一個目的地在 top deals 裡常有好幾組日期只差一兩天的行程，全畫上去就是十條
+  // 疊在一起的線。每個目的地只留最便宜的那張，最多十個目的地。
+  function scanChartCombos(deals, limit = 10) {
+    const best = new Map();
+    (deals || []).forEach(d => {
+      const cur = best.get(d.dest);
+      if (!cur || d.total_twd < cur.total_twd) best.set(d.dest, d);
+    });
+    return [...best.values()].sort((a, b) => a.total_twd - b.total_twd).slice(0, limit);
+  }
+
+  function clearTrendsChart(title) {
+    document.getElementById('chart-title').textContent = title;
+    if (trendsChart) { trendsChart.destroy(); trendsChart = null; }
+  }
+
+  async function renderTrendsChart(deals) {
+    const COLORS = ['#5290E0', '#52C47A', '#C9A84C', '#E05252', '#9B7DE3', '#39B8B0', '#E58B4A', '#D968A6', '#7FAF45', '#7C91B8'];
+    const token = ++_scanChartToken;
+    const titleEl = document.getElementById('chart-title');
+    const combos = scanChartCombos(deals);
+    if (!combos.length) return clearTrendsChart('行程價格走勢（TWD）');
+
+    // 歷史是另一支 API，篩選改一下就要重打；先掛 spinner，回來的如果已經不是最新
+    // 的那批就直接丟掉，免得慢的回應蓋掉快的。
+    titleEl.innerHTML = '<span class="spinner"></span>正在讀取這 ' + combos.length + ' 張行程的價格歷史…';
+    let series;
+    try {
+      series = await fetchVacationHistory(combos.map(comboKey));
+    } catch (e) {
+      if (token !== _scanChartToken) return;
+      return clearTrendsChart(`行程價格走勢載入失敗：${e.message}`);
+    }
+    if (token !== _scanChartToken) return;
+
+    const tracks = combos
+      .map((deal, i) => ({ deal, points: series[i]?.points || [] }))
+      .filter(t => t.points.length);
+    if (!tracks.length) return clearTrendsChart('行程價格走勢（TWD）· 這些行程還沒有累積價格紀錄');
+
+    const days = [...new Set(tracks.flatMap(t => t.points.map(p => p.date)))].sort();
+    const datasets = tracks.map(({ deal, points }, index) => {
+      const byDate = new Map(points.map(p => [p.date, p.total_twd]));
+      const data = days.map(d => byDate.get(d) ?? null);
       const color = COLORS[index % COLORS.length];
       return {
-        label: labels[d] || d,
+        // 同一個目的地換個日期就是另一張行程，所以標籤要把日期帶上。
+        label: `${deal.dest_label || deal.dest} ${shortDay(deal.depart)}→${shortDay(deal.return)}`,
         data,
         borderColor: color,
         backgroundColor: color + '22',
@@ -7092,6 +7230,9 @@
         spanGaps: true,
       };
     });
+    titleEl.textContent =
+      `行程價格走勢（TWD）· ${tracks.length} 張行程 · ${days.length} 個記錄日`;
+    const months = days.map(shortDay);
     const chartValues = datasets.flatMap(ds => ds.data).filter(v => v != null && v > 0);
     const chartMin = chartValues.length ? Math.min(...chartValues) : null;
     const chartMax = chartValues.length ? Math.max(...chartValues) : null;
@@ -7121,15 +7262,17 @@
           },
         },
         scales: {
-          x: {
           // 幾十個掃描日全印出來會擠成一團，交給 autoSkip 抽樣、不要轉角度。
+          x: {
             ticks: { color: chartMuted(), autoSkip: true, maxTicksLimit: 16, maxRotation: 0 },
             grid: { color: chartGrid() },
           },
           y: {
+            // 用硬上下限而不是 suggested*：suggested 只是「至少要涵蓋到」，Chart.js
+            // 仍會為了湊整數刻度把軸拉到 0，幾千塊的波動就被壓成一條平線。
             beginAtZero: false,
-            suggestedMin: chartMin == null ? undefined : Math.max(1, chartMin - chartPadding),
-            suggestedMax: chartMax == null ? undefined : chartMax + chartPadding,
+            min: chartMin == null ? undefined : Math.max(1, chartMin - chartPadding),
+            max: chartMax == null ? undefined : chartMax + chartPadding,
             ticks: { color: chartMuted(), callback: v => 'NT$' + v.toLocaleString() },
             grid: { color: chartGrid() },
           },
@@ -7766,8 +7909,19 @@
   setupDateRangePair('s-date', 's-return');
   setupDateRangePair('m-date', 'm-return');
 
-  // 預設是掃描窗口；看板按鈕要先有 counts 才畫得出來，追蹤資料等選了看板才抓。
-  loadTrends();
+  // 掃描窗口現在存在 DB 裡，所以要先抓回來才有 scope 可選、才知道要查哪段日期。
+  // 看板 counts 是同一排清單的另一半，並行抓、誰先回來就先畫誰。
+  (async () => {
+    try {
+      await loadScanWindows();
+      renderScopeItems();
+      const initial = firstAvailableScope();
+      if (initial) switchTrendScope(initial);      // 這一步會接著 loadTrends()
+      else notice('trends-notice', '目前沒有任何掃描窗口，按「管理 → ＋ 新增窗口」開一個。');
+    } catch (e) {
+      notice('trends-notice', `載入資料範圍失敗：${e.message}`);
+    }
+  })();
   loadBoardCounts().catch(() => {});
   ensureTrackedIds();
 

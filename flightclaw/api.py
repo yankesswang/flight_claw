@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "scr
 try:
     from . import airports, settings
     from .database import (
-        ChatMessage, FlightOfferSnapshot, PriceHistory, TrackedFlight,
+        ChatMessage, FlightOfferSnapshot, PriceHistory, ScanWindow, TrackedFlight,
         get_session, get_setting, init_db, set_setting,
     )
     from .advice import build_price_advice
@@ -38,7 +38,7 @@ except ImportError:
     import airports
     import settings
     from database import (
-        ChatMessage, FlightOfferSnapshot, PriceHistory, TrackedFlight,
+        ChatMessage, FlightOfferSnapshot, PriceHistory, ScanWindow, TrackedFlight,
         get_session, get_setting, init_db, set_setting,
     )
     from advice import build_price_advice
@@ -150,6 +150,19 @@ class RenameBoardRequest(BaseModel):
     new_name: str
 
 
+class ScanWindowRequest(BaseModel):
+    """新增／編輯掃描窗口。PATCH 時每個欄位都可省略，只送要改的。
+
+    說明文字的欄位叫 blurb 而不是 copy：pydantic 的 BaseModel 本身有 .copy()，
+    同名欄位會蓋掉它並在 import 時噴 UserWarning。DB 欄位與回傳 JSON 仍是 copy。
+    """
+
+    name: Optional[str] = None
+    start: Optional[str] = None
+    end: Optional[str] = None
+    blurb: Optional[str] = None
+
+
 # ---------- Search ----------
 
 @app.post("/api/search")
@@ -235,6 +248,132 @@ def search_flights(req: SearchRequest):
 
 
 # ---------- Tracked flights ----------
+
+# ---------- Scan windows ----------
+# 掃描窗口與追蹤看板在趨勢頁是同一份清單（都能改名、都能刪），所以這組端點
+# 刻意做成 /api/flight-boards 的鏡像：GET 列表、PATCH 改、DELETE 刪。
+# 差別只在刪除語意 —— 刪看板會連底下的追蹤航班一起刪，刪窗口只是拿掉一個
+# 看資料的鏡頭，price_history 一列都不會少（別的窗口還在讀同一批列）。
+
+
+def _window_range(w: "ScanWindow") -> tuple[str, str]:
+    """算出窗口實際的起訖日。rolling 每次呼叫重算，所以視野永遠往前推。"""
+    from datetime import date as date_type, timedelta
+
+    if w.kind == "rolling":
+        days = w.rolling_days or 365
+        start = date_type.today() + timedelta(days=1)
+        return start.isoformat(), (start + timedelta(days=days - 1)).isoformat()
+    return w.start, w.end
+
+
+def _window_dict(w: "ScanWindow") -> dict:
+    start, end = _window_range(w)
+    from datetime import date as date_type
+
+    days = (date_type.fromisoformat(end) - date_type.fromisoformat(start)).days + 1
+    return {
+        "id": w.id, "name": w.name, "kind": w.kind,
+        "start": start, "end": end, "days": days,
+        "copy": w.copy or f"比較 {start} → {end} 這段區間裡各出發日的最低票價。",
+        "rolling_days": w.rolling_days,
+        "builtin": bool(w.builtin),
+        "sort_order": w.sort_order,
+    }
+
+
+def _valid_iso(value: str) -> bool:
+    from datetime import date as date_type
+
+    try:
+        date_type.fromisoformat(value)
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+@app.get("/api/scan-windows")
+def list_scan_windows():
+    with get_session() as session:
+        rows = (
+            session.query(ScanWindow)
+            .order_by(ScanWindow.sort_order, ScanWindow.created_at)
+            .all()
+        )
+        return [_window_dict(w) for w in rows]
+
+
+@app.post("/api/scan-windows", status_code=201)
+def create_scan_window(req: ScanWindowRequest):
+    name = (req.name or "").strip()
+    if not name:
+        raise HTTPException(400, "窗口名稱不可為空")
+    if not (req.start and req.end and _valid_iso(req.start) and _valid_iso(req.end)):
+        raise HTTPException(400, "起訖日期必須是 YYYY-MM-DD")
+    if req.end < req.start:
+        raise HTTPException(400, "結束日期不能早於起始日期")
+
+    import uuid
+
+    with get_session() as session:
+        max_sort = session.query(func.max(ScanWindow.sort_order)).scalar() or 0
+        w = ScanWindow(
+            id=uuid.uuid4().hex[:12],
+            name=name, kind="fixed",
+            start=req.start, end=req.end,
+            copy=(req.blurb or "").strip() or None,
+            sort_order=max_sort + 10, builtin=0,
+        )
+        session.add(w)
+        session.commit()
+        return _window_dict(w)
+
+
+@app.patch("/api/scan-windows/{window_id}")
+def update_scan_window(window_id: str, req: ScanWindowRequest):
+    with get_session() as session:
+        w = session.get(ScanWindow, window_id)
+        if w is None:
+            raise HTTPException(404, "找不到這個窗口")
+
+        if req.name is not None:
+            name = req.name.strip()
+            if not name:
+                raise HTTPException(400, "窗口名稱不可為空")
+            w.name = name
+
+        # rolling 窗口的起訖日是算出來的，硬塞固定日期會讓它停止滾動 —— 擋掉，
+        # 但上面的改名已經生效，所以「改名」對兩種窗口都能用。
+        if req.start is not None or req.end is not None:
+            if w.kind == "rolling":
+                raise HTTPException(400, f"「{w.name}」是滾動窗口，日期由系統每天重算，不能手動指定")
+            start = req.start if req.start is not None else w.start
+            end = req.end if req.end is not None else w.end
+            if not (_valid_iso(start) and _valid_iso(end)):
+                raise HTTPException(400, "起訖日期必須是 YYYY-MM-DD")
+            if end < start:
+                raise HTTPException(400, "結束日期不能早於起始日期")
+            w.start, w.end = start, end
+
+        if req.blurb is not None:
+            w.copy = req.blurb.strip() or None
+
+        session.commit()
+        return _window_dict(w)
+
+
+@app.delete("/api/scan-windows/{window_id}")
+def delete_scan_window(window_id: str):
+    with get_session() as session:
+        w = session.get(ScanWindow, window_id)
+        if w is None:
+            raise HTTPException(404, "找不到這個窗口")
+        if w.builtin:
+            raise HTTPException(400, f"「{w.name}」是內建的滾動窗口，不能刪除（可以改名）")
+        session.delete(w)
+        session.commit()
+    return {"ok": True}
+
 
 @app.get("/api/flight-boards")
 def list_flight_boards():

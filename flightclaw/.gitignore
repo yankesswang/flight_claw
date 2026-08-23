@@ -1,5 +1,7 @@
 data/tracked.json
 data/alert_state.json
 data/*.db
+data/*.db-wal
+data/*.db-shm
 __pycache__/
 *.pyc
