@@ -1,5 +1,5 @@
 #!/bin/bash
-# 兩條掃描排程的即時狀態：春節窗口 (03:00) + 全年 rolling 365 天 (04:30)
+# 掃描狀態：全年 rolling 365 天 (04:30，唯一排程) + 春節窗口 (已退役，僅手動執行)
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PY="$ROOT/.venv/bin/python3"; [ -x "$PY" ] || PY=python3
 
@@ -35,9 +35,11 @@ report_job() {
   echo "  軟限流冷卻: $(echo "$run" | grep -c '連續空回應') 次 ｜ 429退避: $(echo "$run" | grep -c 'HTTP Error 429') 次"
 }
 
-report_job "春節窗口 (03:00)" "$ROOT/logs/scan_fullyear.log" "===== 開始 2027 春節全球長假掃描 ====="
-echo
 report_job "全年 rolling 365 天 (04:30)" "$ROOT/logs/scan_rolling_year.log" "===== 開始全年掃描 (分區批次) ====="
+echo
+# 春節窗口掃描已無排程（rolling scan 的 365 天窗口本來就涵蓋 1/29-2/14），
+# 所以這裡的時間戳通常是舊的手動執行 —— 不代表排程掛掉。
+report_job "春節窗口 (僅手動)" "$ROOT/logs/scan_fullyear.log" "===== 開始 2027 春節全球長假掃描 ====="
 echo
 
 if [ -d "$ROOT/logs/.scan_fullyear.lock" ]; then

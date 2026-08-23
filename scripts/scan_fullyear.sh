@@ -1,6 +1,13 @@
 #!/bin/bash
-# Daily 2027 Lunar New Year long-holiday scan. Defaults to global destinations,
-# 2027-01-29 to 2027-02-14, with 9-12 nights on the main board.
+# 2027 Lunar New Year long-holiday scan. Global destinations, 2027-01-29 to
+# 2027-02-14, 9-12 nights on the main board.
+#
+# NO LONGER SCHEDULED — run by hand when you want the LNY-specific board printed.
+# The 04:30 rolling-year scan covers tomorrow → +364 days, so this window's price
+# rows land in flights.db either way; analyze_vacations() only prints (it writes
+# nothing), and the UI's 「2027 春節窗口」 scope computes live from those same rows
+# via /api/vacations. Running this on a schedule re-fetched ~196 routes nightly
+# for output that existed only in this log.
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LOG_DIR="$ROOT/logs"

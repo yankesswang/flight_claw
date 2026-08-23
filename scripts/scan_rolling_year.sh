@@ -3,8 +3,8 @@
 # directions, from tomorrow to tomorrow+364.
 #
 # This is the job that commit f5dd2fc repurposed into a 17-day Lunar New Year
-# window (scan_fullyear.sh). Both now run as separate schedules; this one keeps
-# the whole-year price series in flights.db.
+# window (scan_fullyear.sh). That window is a subset of this one, so this is now
+# the only scheduled scan and the sole writer of the price series in flights.db.
 #
 # Scanned one region at a time (--scan-only) to spread Google's rate limit over
 # the run, then ONE --analyze-only pass over all destinations at the end —
@@ -36,8 +36,9 @@ else                                              # GNU date
   END="$(date -d '+365 days' '+%Y-%m-%d')"
 fi
 
-# Shared with scan_fullyear.sh (春節窗口 03:00). That job is short and takes
-# priority, so wait up to 60 min for it rather than skipping the whole year.
+# Shared with scan_fullyear.sh, which is now manual-only. Nothing else holds the
+# lock on a schedule, so this normally acquires immediately; the 60 min wait is
+# there for the case where someone kicked off a manual scan by hand.
 # Fail loudly if the helper is missing — otherwise acquire_scan_lock returns 127
 # and reads as "busy", silently skipping the job every night.
 if [ ! -r "$ROOT/scripts/scan_lock.sh" ]; then

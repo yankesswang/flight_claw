@@ -1,5 +1,5 @@
 #!/bin/bash
-# Shared mutex for the two scan_fullyear.py schedules (春節窗口 03:00 / 全年 04:30).
+# Shared mutex for scan_fullyear.py runs (全年 rolling 04:30 排程 + 手動春節窗口掃描).
 #
 # Both jobs drive the same Google Flights price-graph endpoint, which rate-limits
 # hard (HTTP 429). Running them concurrently doubles the request rate and makes
