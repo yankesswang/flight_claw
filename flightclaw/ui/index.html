@@ -4552,6 +4552,14 @@
     updateBoardDestOptions(flights);
     renderBoardViews();
   }
+  // Chart.js 讀不到 CSS 變數，顏色只能算好餵進去。以前直接寫死深色主題的值，
+  // 改成淺色主題後圖例文字（舊的 --text 米白）在白底上等於隱形，看起來就像圖例是空的，
+  // 格線也變成一片死黑。改成從主題現值讀，之後再換色就不用回來補。
+  const themeColor = (name, fallback) =>
+    getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+  const chartInk   = () => themeColor('--text', '#172033');
+  const chartMuted = () => themeColor('--muted', '#64748B');
+  const chartGrid  = () => themeColor('--border', '#D8E1EC');
 
   // 掃描資料的趨勢圖是「每月最低價」；追蹤看板要看的是「這批航班一路以來的變化」，
   // 所以改成以掃描日為橫軸，每個目的地取當天最低的追蹤價。
@@ -4596,15 +4604,15 @@
       options: {
         responsive: true, maintainAspectRatio: false,
         plugins: {
-          legend: { labels: { color: '#EDE6D4', font: { size: 12 } } },
+          legend: { labels: { color: chartInk(), font: { size: 12 } } },
           tooltip: { callbacks: { label: ctx => `${ctx.dataset.label}: NT$${ctx.parsed.y.toLocaleString()}` } },
         },
         scales: {
-          x: { ticks: { color: '#6E84A3' }, grid: { color: '#1A2740' } },
+          x: { ticks: { color: chartMuted() }, grid: { color: chartGrid() } },
           y: {
             beginAtZero: false,
-            ticks: { color: '#6E84A3', callback: v => 'NT$' + v.toLocaleString() },
-            grid: { color: '#1A2740' },
+            ticks: { color: chartMuted(), callback: v => 'NT$' + v.toLocaleString() },
+            grid: { color: chartGrid() },
           },
         },
       },
@@ -5697,13 +5705,13 @@
           },
         },
         scales: {
-          x: { grid: { color: '#1A2740' }, ticks: { color: '#6E84A3', font: { size: 11 } } },
+          x: { grid: { color: chartGrid() }, ticks: { color: chartMuted(), font: { size: 11 } } },
           y: {
             beginAtZero: false,
             min: Math.max(1, minP - padding),
             max: maxP + padding,
-            grid: { color: '#1A2740' },
-            ticks: { color: '#6E84A3', font: { size: 11 }, callback: v => fmt(v) },
+            grid: { color: chartGrid() },
+            ticks: { color: chartMuted(), font: { size: 11 }, callback: v => fmt(v) },
           },
         },
       },
@@ -7103,7 +7111,7 @@
         responsive: true,
         maintainAspectRatio: false,
         plugins: {
-          legend: { labels: { color: '#EDE6D4', font: { size: 12 } } },
+          legend: { labels: { color: chartInk(), font: { size: 12 } } },
           tooltip: {
             callbacks: {
               label: ctx => ctx.parsed.y > 0
@@ -7113,13 +7121,17 @@
           },
         },
         scales: {
-          x: { ticks: { color: '#6E84A3' }, grid: { color: '#1A2740' } },
+          x: {
+          // 幾十個掃描日全印出來會擠成一團，交給 autoSkip 抽樣、不要轉角度。
+            ticks: { color: chartMuted(), autoSkip: true, maxTicksLimit: 16, maxRotation: 0 },
+            grid: { color: chartGrid() },
+          },
           y: {
             beginAtZero: false,
             suggestedMin: chartMin == null ? undefined : Math.max(1, chartMin - chartPadding),
             suggestedMax: chartMax == null ? undefined : chartMax + chartPadding,
-            ticks: { color: '#6E84A3', callback: v => 'NT$' + v.toLocaleString() },
-            grid: { color: '#1A2740' },
+            ticks: { color: chartMuted(), callback: v => 'NT$' + v.toLocaleString() },
+            grid: { color: chartGrid() },
           },
         },
       },
