@@ -21,33 +21,21 @@ SCRIPTS    = os.path.join(FLIGHTCLAW, "scripts")
 sys.path.insert(0, FLIGHTCLAW)
 sys.path.insert(0, SCRIPTS)
 
+from airports import label as _airport_label
 from database import PriceHistory, TrackedFlight, get_session, init_db
 from advice import build_price_advice
 from helpers import build_filters
-from search_utils import search_with_currency
+from search_utils import cheapest_offer, offer_total, search_with_currency
+
+from env_config import load_env
 
 
-# ---------- .env loader ----------
+# ---------- .env ----------
 
-def _load_env(env_path: str):
-    """Parse key=value lines from a .env file into os.environ (no override)."""
-    try:
-        with open(env_path) as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                key, _, val = line.partition("=")
-                key = key.strip()
-                val = val.strip().strip('"').strip("'")
-                os.environ.setdefault(key, val)
-    except FileNotFoundError:
-        pass
-
-
-# Load root .env (two levels up from this script)
-_load_env(os.path.join(ROOT, "..", ".env"))
-_load_env(os.path.join(ROOT, ".env"))
+# Shared loader: Arthur_App/.env then flight_claw/.env, real env vars win.
+# Previously duplicated here; the scan and API paths need the same values now
+# that proxy/fetcher settings live in .env too.
+load_env()
 
 
 # ---------- Telegram helpers ----------
@@ -55,47 +43,34 @@ _load_env(os.path.join(ROOT, ".env"))
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
 TELEGRAM_CHAT_ID = os.environ.get("ADMIN_ID", "")
 
-_AIRPORT_NAMES = {
-    # Taiwan
-    "TPE": "台北",
-    # Japan
-    "NRT": "東京成田", "HND": "東京羽田", "KIX": "大阪",   "NGO": "名古屋",
-    "CTS": "札幌",     "FUK": "福岡",     "OKA": "沖繩",   "SDJ": "仙台",
-    "HIJ": "廣島",     "KOJ": "鹿兒島",   "FKS": "福島",   "AXT": "秋田",
-    "HNA": "花卷",     "KIJ": "新潟",     "KMQ": "小松",   "TOY": "富山",
-    "YGJ": "米子",     "OKJ": "岡山",     "TAK": "高松",   "MYJ": "松山",
-    "KCZ": "高知",     "KMI": "宮崎",     "KMJ": "熊本",   "OIT": "大分",
-    "HKD": "函館",     "AKJ": "旭川",     "IBR": "茨城",   "HSG": "佐賀",
-    # Korea
-    "ICN": "首爾",
-    # Europe
-    "LHR": "倫敦",     "LGW": "倫敦蓋威克", "MAN": "曼徹斯特", "EDI": "愛丁堡",
-    "CDG": "巴黎",     "ORY": "巴黎奧利",   "LYS": "里昂",    "NCE": "尼斯",
-    "FRA": "法蘭克福", "MUC": "慕尼黑",     "BER": "柏林",    "HAM": "漢堡",
-    "DUS": "杜塞爾多夫","STR": "斯圖加特",  "NUE": "紐倫堡",
-    "AMS": "阿姆斯特丹","BRU": "布魯塞爾",  "LUX": "盧森堡",
-    "ZRH": "蘇黎世",   "GVA": "日內瓦",
-    "MAD": "馬德里",   "BCN": "巴塞隆納",   "LIS": "里斯本",  "OPO": "波爾圖",
-    "FCO": "羅馬",     "MXP": "米蘭",       "VCE": "威尼斯",
-    "VIE": "維也納",   "PRG": "布拉格",     "BUD": "布達佩斯","WAW": "華沙",
-    "KRK": "克拉科夫", "SOF": "索菲亞",     "BEG": "貝爾格勒","ZAG": "薩格勒布",
-    "OTP": "布加勒斯特","ATH": "雅典",      "SKG": "塞薩洛尼基","HER": "赫拉克利翁",
-    "RHO": "羅德島",   "LCA": "拉納卡",     "MLA": "馬爾他",
-    "HEL": "赫爾辛基", "TLL": "塔林",       "RIX": "里加",    "VNO": "維爾紐斯",
-    "CPH": "哥本哈根", "ARN": "斯德哥爾摩", "OSL": "奧斯陸",  "GOT": "哥德堡",
-    "BGO": "卑爾根",   "SVG": "斯塔萬格",   "TRD": "特倫赫姆","TOS": "特羅姆瑟",
-    "BLL": "比隆",     "KEF": "雷克雅維克",
-    "DUB": "都柏林",   "LJU": "盧比安納",   "SKP": "斯科普里","PRN": "普里斯提納",
-    "TIA": "地拉那",   "TGD": "波德哥里察", "SJJ": "塞拉耶佛","PMI": "帕爾馬",
-    "IST": "伊斯坦堡", "SAW": "伊斯坦堡薩比哈",
-}
-
-
-def _airport_label(code: str) -> str:
-    name = _AIRPORT_NAMES.get(code.upper())
-    return f"{name}({code})" if name else code
 _DROP_THRESHOLD_PCT = 8.0   # flag when price drops ≥ this %
-_MAX_ALERTS = 5              # cap on flagged flights per digest
+_MAX_ALERTS = 5             # cap on flagged flights per digest
+
+# Alert priority tiers (higher = more actionable, shown first)
+_TIER_TARGET = 3            # 🎯 hit target price
+_TIER_BUY    = 2           # 🔥 BUY_NOW signal
+_TIER_DROP   = 1           # 📉 big day-over-day drop
+
+# Persisted "last alerted" state, so the same BUY_NOW / target flight doesn't
+# scream every single day. Keyed by flight_id -> {"tier": int, "price": float}.
+_STATE_PATH = os.path.join(FLIGHTCLAW, "data", "alert_state.json")
+
+
+def _load_alert_state() -> dict:
+    try:
+        with open(_STATE_PATH) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _save_alert_state(state: dict):
+    try:
+        os.makedirs(os.path.dirname(_STATE_PATH), exist_ok=True)
+        with open(_STATE_PATH, "w") as f:
+            json.dump(state, f)
+    except Exception as e:
+        print(f"  [state] 儲存提醒狀態失敗: {e}")
 
 
 def _valid_price(price) -> bool:
@@ -122,81 +97,70 @@ def _tg_send(text: str) -> bool:
         return False
 
 
-def _fmt_timing(outbound, ret) -> str:
-    """Extract dep→arr times from flight legs. Returns e.g. '去 08:30→13:45  回 18:00→22:15'"""
-    def _leg_times(f):
-        if not f or not getattr(f, "legs", None):
-            return None
-        dep = f.legs[0].departure_datetime.strftime("%H:%M")
-        arr = f.legs[-1].arrival_datetime.strftime("%H:%M")
-        return f"{dep}→{arr}"
-
-    out_t = _leg_times(outbound)
-    if ret is None:
-        return f"出發 {out_t}" if out_t else ""
-    ret_t = _leg_times(ret)
-    parts = []
-    if out_t:
-        parts.append(f"去 {out_t}")
-    if ret_t:
-        parts.append(f"回 {ret_t}")
-    return "  ".join(parts)
+def _short_date(d: str | None) -> str:
+    """'2026-12-19' -> '12/19'."""
+    return d[5:].replace("-", "/") if d else ""
 
 
-def _check_alert(price: float, currency: str, airline,  # noqa: ARG001
-                 prev_price: float | None, advice: dict,
-                 target_price: float | None) -> list[str]:
-    """Return list of alert reason strings, empty if nothing notable."""
-    reasons = []
+def _evaluate_alert(flight_id: str, price: float, prev_price: float | None,
+                    advice: dict, target_price: float | None,
+                    state: dict) -> tuple[int, str] | None:
+    """Decide if this flight warrants an alert *today*.
+
+    Returns (tier, tag) for a genuinely new/actionable event, or None.
+    Uses persisted state so a flight that's been BUY_NOW / below-target for
+    days doesn't re-fire every run — it only speaks up on first crossing or
+    when it makes a fresh new low below the last alerted price.
+    """
     action = advice.get("action", "WAIT")
     score = advice.get("score", 0)
 
-    if prev_price and prev_price > 0:
+    # Pick the single most important reason (highest tier wins).
+    tier, tag = 0, ""
+    if target_price and price <= target_price:
+        tier, tag = _TIER_TARGET, "🎯達標"
+    elif action == "BUY_NOW":
+        tier, tag = _TIER_BUY, f"🔥可買{score}"
+    elif prev_price and prev_price > 0:
         drop_pct = ((prev_price - price) / prev_price) * 100
         if drop_pct >= _DROP_THRESHOLD_PCT:
-            reasons.append(f"📉 跌 {drop_pct:.0f}%（{prev_price:,.0f}→{price:,.0f} {currency}）")
+            tier, tag = _TIER_DROP, f"📉跌{drop_pct:.0f}%"
 
-    if target_price and price <= target_price:
-        reasons.append(f"🎯 達目標價 {target_price:,.0f} {currency}")
+    if tier == 0:
+        return None
 
-    if action == "BUY_NOW":
-        reasons.append(f"🔥 BUY NOW（{score}分）")
+    prev = state.get(flight_id) or {}
+    prev_tier = prev.get("tier", 0)
+    prev_price_alerted = prev.get("price")
+    new_low = prev_price_alerted is not None and price < prev_price_alerted
 
-    return reasons
+    # Suppress repeats: same-or-lower tier already alerted, and not a new low.
+    if tier <= prev_tier and not new_low:
+        return None
+    if new_low and tier <= prev_tier:
+        tag += "・再低"
+
+    state[flight_id] = {"tier": tier, "price": price}
+    return tier, tag
 
 
-def _send_digest(alerts: list[dict], ok: int, skipped: int, errors: int):
-    """Send one batched digest message. alerts is a list of dicts."""
+def _send_digest(alerts: list[dict]):
+    """Send one terse, priority-sorted digest. Silent when nothing's new."""
     if not alerts:
-        # No notable events — still send a quiet daily summary
-        msg = (
-            f"✈️ <b>FlightClaw 每日報告</b> {datetime.now().strftime('%m/%d')}\n"
-            f"已更新 {ok} 筆，{skipped} 查無結果，{errors} 錯誤\n"
-            f"今日無特別提醒。"
-        )
-        _tg_send(msg)
-        return
+        return  # quiet days stay quiet — no noise to train you into ignoring it
 
-    lines = [
-        f"✈️ <b>FlightClaw 每日報告</b> {datetime.now().strftime('%m/%d')}",
-        f"更新 {ok} 筆 ｜ {len(alerts)} 則提醒",
-        "",
-    ]
+    alerts.sort(key=lambda a: a["tier"], reverse=True)
+    lines = [f"✈️ <b>FlightClaw</b> {datetime.now().strftime('%m/%d')} ｜ {len(alerts)} 則"]
     for a in alerts[:_MAX_ALERTS]:
         orig, dest = a["route"].split(" → ")
-        label = f"{_airport_label(orig)} → {_airport_label(dest)}"
-        lines.append(f"<b>{label}</b>")
-        lines.append(f"  {a['trip_type']}")
-        if a.get("timing"):
-            lines.append(f"  🕐 {a['timing']}")
-        lines.append(f"  {a['price']:,.0f} {a['currency']} • {a['airline'] or '?'}")
-        for r in a["reasons"]:
-            lines.append(f"  {r}")
-        lines.append(f'  <a href="{a["url"]}">Google Flights</a>')
-        lines.append("")
-
+        route = f"{_airport_label(orig)}→{_airport_label(dest)}"
+        lines.append(
+            f'{a["tag"]} <b>{route}</b> {a["dates"]} '
+            f'{a["price"]:,.0f}{a["currency"]} '
+            f'<a href="{a["url"]}">訂</a>'
+        )
     if len(alerts) > _MAX_ALERTS:
-        lines.append(f"…及另外 {len(alerts) - _MAX_ALERTS} 則（詳見 check.log）")
+        lines.append(f"…另 {len(alerts) - _MAX_ALERTS} 則（詳見 check.log）")
 
     _tg_send("\n".join(lines))
 
@@ -233,6 +197,7 @@ def run():
         return
 
     now = datetime.now(timezone.utc)
+    state = _load_alert_state()
     ok = 0
     skipped = 0
     errors = 0
@@ -257,16 +222,14 @@ def run():
             skipped += 1
             continue
 
-        result, _token = results[0]
-        if isinstance(result, tuple):
-            outbound, ret = result
-            price = round(outbound.price + ret.price, 2)
-            airline = outbound.legs[0].airline.name if outbound.legs else None
-            timing = _fmt_timing(outbound, ret)
-        else:
-            price = round(result.price, 2)
-            airline = result.legs[0].airline.name if result.legs else None
-            timing = _fmt_timing(result, None)
+        result, _token = cheapest_offer(results)
+        if result is None:
+            print(f"  — {route}: 查無有效價格，略過寫入")
+            skipped += 1
+            continue
+        outbound = result[0] if isinstance(result, tuple) else result
+        price = offer_total(result)
+        airline = outbound.legs[0].airline.name if outbound.legs else None
         if not _valid_price(price):
             print(f"  — {route}: 無效價格（{price}），略過寫入")
             skipped += 1
@@ -308,23 +271,26 @@ def run():
         )
         ok += 1
 
-        # Collect alerts (no per-flight sends)
-        reasons = _check_alert(price, currency, airline, prev_price, advice, flight.target_price)
-        if reasons:
-            trip_type = f"去 {flight.date} 回 {flight.return_date}" if flight.return_date else f"單趟 {flight.date}"
+        # Collect alerts (deduped against persisted state; no per-flight sends)
+        evaluated = _evaluate_alert(flight.id, price, prev_price, advice, flight.target_price, state)
+        if evaluated:
+            tier, tag = evaluated
+            dates = _short_date(flight.date)
+            if flight.return_date:
+                dates += f"-{_short_date(flight.return_date)}"
             alerts.append({
+                "tier": tier,
+                "tag": tag,
                 "route": f"{flight.origin} → {flight.destination}",
-                "trip_type": trip_type,
-                "timing": timing,
+                "dates": dates,
                 "price": price,
                 "currency": currency,
-                "airline": airline,
-                "reasons": reasons,
                 "url": url,
             })
 
-    # One digest message at the end
-    _send_digest(alerts, ok, skipped, errors)
+    # One terse, priority-sorted digest at the end (silent if nothing new)
+    _send_digest(alerts)
+    _save_alert_state(state)
     print(f"\n完成：✓ {ok}  — {skipped} 查無結果  ✗ {errors} 錯誤  📨 {len(alerts)} 則提醒（已彙整發送）")
 
 

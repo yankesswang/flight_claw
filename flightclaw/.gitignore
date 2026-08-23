@@ -1,0 +1,5 @@
+data/tracked.json
+data/alert_state.json
+data/*.db
+__pycache__/
+*.pyc

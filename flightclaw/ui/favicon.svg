@@ -1,0 +1,20 @@
+<svg width="32" height="32" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="fcBg" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1E3A8A"/>
+      <stop offset="0.52" stop-color="#3B82F6"/>
+      <stop offset="0.53" stop-color="#F97316"/>
+      <stop offset="1" stop-color="#FB923C"/>
+    </linearGradient>
+  </defs>
+
+  <!-- brand tile -->
+  <rect width="32" height="32" rx="8" fill="url(#fcBg)"/>
+
+  <!-- three swooping claw slashes (flight arc) -->
+  <g fill="none" stroke="#FFFFFF" stroke-linecap="round">
+    <path d="M6.5 22 Q 13 12 24 7.5"  stroke-width="3.4"/>
+    <path d="M9 25.5 Q 16 16 26 12"   stroke-width="2.9"/>
+    <path d="M13 27 Q 19.5 20 27.5 17" stroke-width="2.3"/>
+  </g>
+</svg>

@@ -1,0 +1,38 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "flightclaw"
+version = "0.1.0"
+description = "Flight price tracking and search via Google Flights"
+requires-python = ">=3.10"
+
+dependencies = [
+    # PyPI "flights" is punitarani/fli (imported as `fli`) — NOT AWeirdDev/flights,
+    # which publishes as "fast-flights". Two unrelated projects, colliding names.
+    "flights>=0.8.0",
+    "mcp[cli]>=1.14.1",
+    "fastapi>=0.135.0",
+    "uvicorn>=0.36.0",
+    "sqlalchemy>=2.0.0",
+    # Fallback RPC transport (fetchers.PlaywrightFetcher) — a real browser
+    # context carries Google's consent cookies when the HTTP client is blocked.
+    "playwright>=1.58.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pyright",
+]
+# Second-opinion one-way price source over Google's public flights page, used
+# when fli's RPC endpoint goes quiet. See flightclaw/scripts/oneway_sources.py.
+fallback = [
+    "fast-flights>=3.1.0",
+]
+
+[project.scripts]
+flightclaw-api = "flightclaw.api:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["flightclaw"]

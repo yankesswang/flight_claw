@@ -11,5 +11,11 @@ logs/
 *.db
 flightclaw/data/tracked.json
 
+# Local config (see .env.example)
+.env
+
 # OS
 .DS_Store
+
+# 世界地圖底圖的原始 TopoJSON 快取（build_world_map.py 會自己重抓）
+scripts/.cache/

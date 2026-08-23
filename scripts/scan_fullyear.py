@@ -12,14 +12,17 @@ import json as _json
 import random
 import time
 import urllib.request
-from datetime import date, timedelta
+from datetime import date, datetime, time as datetime_time, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "flightclaw"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "flightclaw", "scripts"))
 
+import airports
+import settings
 from database import TrackedFlight, PriceHistory, get_session, init_db
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from fli.models import (
@@ -27,49 +30,43 @@ from fli.models import (
     MaxStops, PassengerInfo, SeatType, TripType,
 )
 from fli.search import SearchDates
-from search_utils import search_with_currency
+from helpers import build_filters as build_roundtrip_filters
+from search_utils import cheapest_offer, offer_total, search_with_currency
 
-# Destinations scanned daily (TPE ⇄ each, both directions) over a rolling year,
-# organised by region. Scan one region at a time with --region to spread load and
-# survive Google's rate-limiting (47 dests = ~34k requests/day is too heavy for a
-# single back-to-back run). Edit a city by adding/removing it from its region.
-REGIONS = {
-    "東北亞": {
-        "NRT": "東京成田", "HND": "東京羽田", "KIX": "大阪", "ICN": "首爾",
-        "FUK": "福岡", "OKA": "沖繩那霸", "CTS": "札幌新千歲", "NGO": "名古屋",
-        "KOJ": "鹿兒島", "HIJ": "廣島", "KMJ": "熊本", "OIT": "大分",
-        "TAK": "高松", "MYJ": "松山", "FSZ": "靜岡", "SDJ": "仙台",
-        "KMQ": "小松", "TOY": "富山",
-    },
-    "東南亞": {
-        "BKK": "曼谷", "SIN": "新加坡", "KUL": "吉隆坡", "HAN": "河內",
-        "SGN": "胡志明", "MNL": "馬尼拉", "DPS": "峇里島", "HKT": "普吉",
-    },
-    "南亞中東": {
-        "DEL": "德里", "BOM": "孟買", "CMB": "可倫坡", "MLE": "馬爾地夫",
-        "KTM": "加德滿都", "DXB": "杜拜", "DOH": "多哈", "AUH": "阿布達比",
-        "IST": "伊斯坦堡", "TLV": "特拉維夫",
-    },
-    "北美": {
-        "LAX": "洛杉磯", "SFO": "舊金山", "JFK": "紐約", "SEA": "西雅圖",
-        "YVR": "溫哥華", "YYZ": "多倫多", "HNL": "檀香山",
-    },
-    "大洋洲": {
-        "SYD": "雪梨", "MEL": "墨爾本", "BNE": "布里斯本", "AKL": "奧克蘭",
-    },
-}
-DEST_LABELS = {code: lbl for cities in REGIONS.values() for code, lbl in cities.items()}
-REGION_OF = {code: reg for reg, cities in REGIONS.items() for code in cities}
-DESTINATIONS = list(DEST_LABELS.keys())
+import oneway_sources
+from env_config import env_int
+from fetchers import install_fli_proxy_rotation
+
+# fli's SearchDates (the price-graph call below) goes straight to fli's own HTTP
+# client instead of through FetcherChain, and that is the bulk of scan traffic.
+# Route it through the proxy pool too. No-op unless FLIGHTCLAW_PROXIES is set.
+install_fli_proxy_rotation()
+
+# Destinations scanned daily (TPE ⇄ each, both directions) over a rolling year.
+# Names, regions and countries all come from the airports table (seeded from
+# data/airports.csv) instead of a dict duplicated across five files; the
+# `scan_default` flag marks the 98 destinations this scan has always covered.
+# Scan one region at a time with --region to spread load and survive Google's
+# rate-limiting -- 98 dests back-to-back is too heavy for a single run.
+#
+# These are looked up per call rather than at import: the airports table may not
+# exist yet when this module loads, and init_db() runs in main().
+
 # 2027 Lunar New Year + leave window from the uploaded calendar.
 # User can travel as early as 1/29 and return as late as 2/14.
 START = date(2027, 1, 29)
 END   = date(2027, 2, 14)
 # Google Flights rate-limits aggressively (HTTP 429). 10 concurrent workers
-# tripped it constantly; 3 keeps throughput while staying under the limit.
-WORKERS = 3
+# tripped it constantly from a single IP; 3 keeps throughput while staying under
+# the limit. That ceiling is per-exit-IP, so once FLIGHTCLAW_PROXIES spreads
+# requests across a pool it can rise — set FLIGHTCLAW_SCAN_WORKERS to roughly
+# 3 x (pool size) and watch for empty-response streaks in the log.
+WORKERS = env_int("FLIGHTCLAW_SCAN_WORKERS", 3)
 KRW_TO_TWD = 0.0215
-TRIP_DURATIONS = list(range(3, 17))  # 3-16 nights, capped by START/END
+TRIP_DURATIONS = list(range(9, 13))  # main long-holiday board: 9-12 nights
+BACKUP_DURATIONS = [7, 8]
+EXTENDED_DURATIONS = list(range(13, 17))
+TAIPEI_TZ = ZoneInfo("Asia/Taipei")
 
 
 def all_dates(start: date, end: date):
@@ -101,6 +98,32 @@ def build_filters(origin: str, dest: str, travel_date: str) -> FlightSearchFilte
     )
 
 
+# Currency requested from the fallback source. Deliberately NOT inherited from
+# search_with_currency(): that returns "USD" both when it genuinely detected USD
+# and when it simply had no data to decode a currency from, and the fallback only
+# ever runs in the second case. Asking Google for TWD directly also skips a
+# to_twd() conversion and the rate error that comes with it.
+SCAN_CURRENCY = os.environ.get("FLIGHTCLAW_SCAN_CURRENCY", "TWD").upper()
+
+
+def _oneway_fallback(origin: str, dest: str, travel_date: str):
+    """Second opinion from fast-flights when fli comes back empty.
+
+    fli and fast-flights hit different Google endpoints, so an empty answer from
+    one is not an empty answer from the other — that is the whole reason this
+    exists. Only safe for one-way rows; see oneway_sources for why round trips
+    must not use it. Off unless FLIGHTCLAW_ONEWAY_FALLBACK=1.
+    """
+    if not oneway_sources.available():
+        return None
+    quote = oneway_sources.fetch_oneway_cheapest(
+        origin, dest, travel_date, currency=SCAN_CURRENCY
+    )
+    if quote is None:
+        return None
+    return origin, dest, travel_date, quote.price, quote.airline, quote.currency
+
+
 def fetch_cheapest(origin: str, dest: str, travel_date: str):
     # Stagger concurrent requests so the worker pool doesn't burst against
     # Google's endpoint all at once (helps avoid HTTP 429).
@@ -109,7 +132,8 @@ def fetch_cheapest(origin: str, dest: str, travel_date: str):
     try:
         results, currency = search_with_currency(filters, top_n=1)
         if not results:
-            return origin, dest, travel_date, None, None, currency
+            return (_oneway_fallback(origin, dest, travel_date)
+                    or (origin, dest, travel_date, None, None, currency))
         item = results[0]
         flight = item[0] if isinstance(item, tuple) else item
         if isinstance(flight, tuple):
@@ -120,7 +144,8 @@ def fetch_cheapest(origin: str, dest: str, travel_date: str):
             airline = getattr(flight.legs[0].airline, "name", None) or getattr(flight.legs[0].airline, "value", None)
         return origin, dest, travel_date, price, airline, currency
     except Exception:
-        return origin, dest, travel_date, None, None, "KRW"
+        return (_oneway_fallback(origin, dest, travel_date)
+                or (origin, dest, travel_date, None, None, "KRW"))
 
 
 def build_date_filters(origin: str, dest: str, from_date: str, to_date: str) -> DateSearchFilters:
@@ -184,6 +209,11 @@ def flight_id_for(origin: str, dest: str, date_str: str) -> str:
     return f"{origin}-{dest}-{date_str}-OW"
 
 
+def search_results_url(origin: str, dest: str, date_str: str, currency: str | None):
+    cur = (currency or "TWD").upper()
+    return f"https://www.google.com/travel/flights?hl=zh-TW&curr={cur}#flt={origin}.{dest}.{date_str}"
+
+
 def upsert_result(session: Session, origin, dest, date_str, price, airline, currency):
     if not _valid_price(price):
         return False
@@ -211,6 +241,7 @@ def upsert_result(session: Session, origin, dest, date_str, price, airline, curr
         timestamp=datetime.now(timezone.utc),
         best_price=price,
         airline=airline,
+        booking_url=search_results_url(origin, dest, date_str, currency),
     )
     session.add(ph)
     session.commit()
@@ -273,14 +304,33 @@ def to_twd(price, currency):
     return round(price * rate)
 
 
-def analyze_vacations(session: Session, top_n: int = 20):
-    """Find cheapest round-trip vacation windows by pairing outbound + return prices."""
+def _latest_scan_start(session: Session) -> datetime | None:
+    """Return midnight UTC for the latest OW scan's Taipei-local calendar day."""
+    latest = (
+        session.query(func.max(PriceHistory.timestamp))
+        .join(TrackedFlight, PriceHistory.flight_id == TrackedFlight.id)
+        .filter(TrackedFlight.id.like("%-OW"))
+        .scalar()
+    )
+    if latest is None:
+        return None
+    latest_utc = latest.replace(tzinfo=timezone.utc) if latest.tzinfo is None else latest.astimezone(timezone.utc)
+    local_day = latest_utc.astimezone(TAIPEI_TZ).date()
+    local_midnight = datetime.combine(local_day, datetime_time.min, tzinfo=TAIPEI_TZ)
+    return local_midnight.astimezone(timezone.utc).replace(tzinfo=None)
 
-    # Load all one-way prices into memory: {(origin, dest, date_str) -> (price, currency, airline)}
+
+def _load_fresh_prices(session: Session, fresh_since: datetime | None = None):
+    """Load only prices from one scan day so missing routes cannot reuse stale fares."""
+    fresh_since = fresh_since or _latest_scan_start(session)
+    if fresh_since is None:
+        return {}, None
+
     rows = (
         session.query(TrackedFlight, PriceHistory)
         .join(PriceHistory, PriceHistory.flight_id == TrackedFlight.id)
         .filter(TrackedFlight.id.like("%-OW"))
+        .filter(PriceHistory.timestamp >= fresh_since)
         .filter(PriceHistory.best_price.isnot(None))
         .filter(PriceHistory.best_price > 0)
         .all()
@@ -289,14 +339,17 @@ def analyze_vacations(session: Session, top_n: int = 20):
     prices: dict[tuple, tuple] = {}
     for tf, ph in rows:
         key = (tf.origin, tf.destination, tf.date)
-        # Keep the most recently recorded price
         if key not in prices or ph.timestamp > prices[key][3]:
             prices[key] = (ph.best_price, tf.currency, ph.airline, ph.timestamp)
+    return prices, fresh_since
 
+
+def _build_vacation_results(prices: dict, destinations: list[str], durations: list[int]):
+    home = settings.home_origin()
     results = []
-    for dest in DESTINATIONS:
-        for d in all_dates(START, END):
-            out_key = ("TPE", dest, d.isoformat())
+    for dest in destinations:
+        for depart in all_dates(START, END):
+            out_key = (home, dest, depart.isoformat())
             if out_key not in prices:
                 continue
             out_price, out_cur, out_airline, _ = prices[out_key]
@@ -304,99 +357,180 @@ def analyze_vacations(session: Session, top_n: int = 20):
             if out_twd is None:
                 continue
 
-            for nights in TRIP_DURATIONS:
-                ret_date = d + timedelta(days=nights)
-                if ret_date > END:
+            for nights in durations:
+                return_date = depart + timedelta(days=nights)
+                if return_date > END:
                     break
-                ret_key = (dest, "TPE", ret_date.isoformat())
+                ret_key = (dest, home, return_date.isoformat())
                 if ret_key not in prices:
                     continue
                 ret_price, ret_cur, ret_airline, _ = prices[ret_key]
                 ret_twd = to_twd(ret_price, ret_cur)
                 if ret_twd is None:
                     continue
-
-                total = out_twd + ret_twd
                 results.append({
                     "dest": dest,
-                    "depart": d.isoformat(),
-                    "return": ret_date.isoformat(),
+                    "country": airports.country_of(dest) or airports.region_of(dest) or "其他",
+                    "depart": depart.isoformat(),
+                    "return": return_date.isoformat(),
                     "nights": nights,
                     "out_twd": out_twd,
                     "ret_twd": ret_twd,
-                    "total_twd": total,
+                    "total_twd": out_twd + ret_twd,
                     "out_airline": out_airline,
                     "ret_airline": ret_airline,
                 })
+    return sorted(results, key=lambda item: (item["total_twd"], item["depart"], item["return"]))
 
-    results.sort(key=lambda x: x["total_twd"])
 
-    dest_labels = DEST_LABELS
-
-    print(f"\n{'='*80}")
-    print(f"最便宜假期組合 TOP {top_n}  （單程+單程，台幣）")
-    print(f"{'='*80}")
-    print(f"{'#':>3} {'目的地':<8} {'出發':>10} {'回程':>10} {'天數':>4} {'去程':>8} {'回程':>8} {'總計':>8}  航空")
-    print(f"{'-'*80}")
-
-    seen = set()
-    rank = 0
-    for r in results:
-        # Deduplicate same dest+depart+return combos (different nights already unique)
-        key = (r["dest"], r["depart"], r["return"])
-        if key in seen:
+def _best_per_destination(results: list[dict], top_n: int) -> list[dict]:
+    best = []
+    seen_destinations = set()
+    for result in results:
+        if result["dest"] in seen_destinations:
             continue
-        seen.add(key)
-        rank += 1
-        if rank > top_n:
+        seen_destinations.add(result["dest"])
+        best.append(result)
+        if len(best) >= top_n:
             break
-        label = dest_labels.get(r["dest"], r["dest"])
-        airlines = f"{r['out_airline'] or '?'} / {r['ret_airline'] or '?'}"
-        print(f"{rank:>3} {label:<8} {r['depart']:>10} {r['return']:>10} {r['nights']:>3}晚 "
-              f"{r['out_twd']:>7,} {r['ret_twd']:>7,} {r['total_twd']:>7,}  {airlines}")
+    return best
 
-    # Per-destination summary
-    print(f"\n{'='*80}")
-    print("各目的地最便宜來回（最佳天數）")
-    print(f"{'='*80}")
-    for dest in DESTINATIONS:
-        dest_results = [r for r in results if r["dest"] == dest]
-        if not dest_results:
-            continue
-        best = dest_results[0]
-        label = dest_labels.get(dest, dest)
-        print(f"  {label:<8} {best['depart']} → {best['return']} ({best['nights']}晚)  "
-              f"NT${best['total_twd']:,}  ({best['out_airline'] or '?'} / {best['ret_airline'] or '?'})")
 
-    # Monthly cheapest summary
-    print(f"\n{'='*80}")
-    print("每月最便宜來回（任意目的地）")
-    print(f"{'='*80}")
-    monthly: dict[str, dict] = {}
-    for r in results:
-        m = r["depart"][:7]
-        if m not in monthly or r["total_twd"] < monthly[m]["total_twd"]:
-            monthly[m] = r
-    for m in sorted(monthly):
-        r = monthly[m]
-        label = dest_labels.get(r["dest"], r["dest"])
-        print(f"  {m}  {label:<8} {r['depart']} ~ {r['return']} ({r['nights']}晚)  NT${r['total_twd']:,}")
+def _print_board(title: str, results: list[dict], top_n: int) -> list[dict]:
+    selected = _best_per_destination(results, top_n)
+    print(f"\n{'='*88}")
+    print(f"{title} TOP {top_n}（每個目的地一組；單程價格圖參考價）")
+    print(f"{'='*88}")
+    print(f"{'#':>3} {'目的地':<10} {'出發':>10} {'回程':>10} {'晚數':>4} {'去程':>9} {'回程':>9} {'合計':>9}")
+    if not selected:
+        print("  本次掃描沒有同日、雙向完整的新鮮資料。")
+        return []
+    for rank, result in enumerate(selected, 1):
+        label = airports.name(result["dest"])
+        print(
+            f"{rank:>3} {label:<10} {result['depart']:>10} {result['return']:>10} "
+            f"{result['nights']:>3}晚 {result['out_twd']:>8,} {result['ret_twd']:>8,} "
+            f"{result['total_twd']:>8,}"
+        )
+    return selected
+
+
+def _validate_round_trip(result: dict) -> dict:
+    """Validate a price-graph candidate with an exact round-trip flight search."""
+    filters = build_roundtrip_filters(
+        settings.home_origin(), result["dest"], result["depart"], result["return"],
+        "ECONOMY", "ANY",
+    )
+    offers, currency = search_with_currency(filters, top_n=1)
+    offer, _token = cheapest_offer(offers)
+    if offer is None:
+        return {**result, "validated": False, "validation_error": "查無可訂來回票"}
+    outbound = offer[0] if isinstance(offer, tuple) else offer
+    price = offer_total(offer)
+    airline = outbound.legs[0].airline.name if outbound.legs else None
+    return {
+        **result,
+        "validated": True,
+        "validated_twd": to_twd(price, currency),
+        "validated_currency": currency,
+        "validated_airline": airline,
+    }
+
+
+def _print_validated_candidates(country: str, candidates: list[dict], validate_top: int):
+    if validate_top <= 0 or not candidates:
+        return []
+    candidates = candidates[:validate_top]
+    validated_results = []
+    failures = []
+    print(f"\n正在驗證 {country}主榜前 {len(candidates)} 名的真正來回票…")
+    for index, candidate in enumerate(candidates):
+        try:
+            validated = _validate_round_trip(candidate)
+            if validated["validated"]:
+                validated_results.append(validated)
+            else:
+                failures.append((candidate, validated["validation_error"]))
+        except Exception as exc:
+            failures.append((candidate, str(exc)))
+        if index < len(candidates) - 1:
+            time.sleep(random.uniform(0.8, 1.5))
+
+    validated_results.sort(key=lambda item: item["validated_twd"])
+    print(f"\n{country}正式主榜（真正來回票驗證價）")
+    print("-" * 88)
+    for rank, result in enumerate(validated_results, 1):
+        print(
+            f"{rank:>3} {airports.name(result['dest']):<10} "
+            f"{result['depart']}→{result['return']} {result['nights']:>2}晚  "
+            f"NT${result['validated_twd']:,} ({result['validated_airline'] or '?'})"
+        )
+    if not validated_results:
+        print("  本次沒有成功驗證的可訂來回票。")
+    for candidate, error in failures:
+        print(f"  ⚠ {airports.name(candidate['dest'])} 未列榜：{error}")
+    return validated_results
+
+
+def analyze_vacations(
+    session: Session,
+    top_n: int = 10,
+    destinations: list[str] | None = None,
+    fresh_since: datetime | None = None,
+    validate_top: int = 0,
+):
+    """Build fresh, destination-deduplicated long-holiday boards."""
+    destinations = airports.codes(scan_default=True) if destinations is None else destinations
+    prices, fresh_since = _load_fresh_prices(session, fresh_since=fresh_since)
+    if fresh_since is None:
+        print("沒有單程掃描資料可分析。")
+        return
+    local_day = fresh_since.replace(tzinfo=timezone.utc).astimezone(TAIPEI_TZ).date()
+    print(f"\n榜單資料日：{local_day.isoformat()}（去回程都必須為本日新資料）")
+
+    duration_groups = [
+        ("主榜 9-12 晚", TRIP_DURATIONS),
+        ("短版備選 7-8 晚", BACKUP_DURATIONS),
+        ("特長假備選 13-16 晚", EXTENDED_DURATIONS),
+    ]
+    destination_set = set(destinations)
+    japan = set(airports.resolve("日本", scan_default=True))
+    korea = set(airports.resolve("韓國", scan_default=True))
+    if destination_set == japan:
+        scope_label = "日本"
+    elif destination_set == korea:
+        scope_label = "韓國"
+    elif destination_set == japan | korea:
+        scope_label = "日本＋韓國"
+    else:
+        scope_label = "全球"
+
+    main_candidates = []
+    for title, durations in duration_groups:
+        results = _build_vacation_results(prices, destinations, durations)
+        selected = _print_board(f"{scope_label} {title}", results, top_n)
+        if durations == TRIP_DURATIONS:
+            main_candidates = selected
+
+    _print_validated_candidates(scope_label, main_candidates, validate_top)
 
 
 def scan(session: Session, destinations=None):
-    """Scan both directions (TPE↔dest) for the whole year using the price-graph API.
+    """Scan both directions (TPE↔dest) for the selected holiday window.
 
-    Each route is ONE fetch_date_prices() call covering all 365 days (~6 internal
-    requests), instead of 365 separate per-date searches. 47 dests × 2 directions
-    ≈ 94 routes ≈ 564 requests/day total (vs ~34k with per-date scanning).
+    Each route is ONE fetch_date_prices() call covering the window (~6 internal
+    requests), instead of N separate per-date searches. ~85 global dests × 2
+    directions ≈ 170 routes ≈ ~1k requests/day total (vs ~60k with per-date
+    scanning). Use --region to scan one continent at a time if rate-limited.
 
-    destinations: optional subset of DESTINATIONS (e.g. one region's airports).
+    destinations: optional subset of the scanned set (e.g. one region's airports).
     """
-    dests = destinations or DESTINATIONS
+    dests = airports.codes(scan_default=True) if destinations is None else destinations
+    home = settings.home_origin()
     routes = []
     for dest in dests:
-        routes.append(("TPE", dest))   # outbound
-        routes.append((dest, "TPE"))   # return
+        routes.append((home, dest))   # outbound
+        routes.append((dest, home))   # return
 
     total = len(routes)
     print(f"Routes to scan: {total} (price-graph mode, ~6 calls each)")
@@ -430,12 +564,17 @@ def main():
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--analyze-only", action="store_true", help="Skip scan, just analyze existing data")
-    parser.add_argument("--top", type=int, default=20, help="Top N vacation combos to show")
-    parser.add_argument("--region", help="只掃描指定區域，逗號分隔 (例如: 東南亞,北美)。可選: " + "、".join(REGIONS))
+    parser.add_argument("--top", type=int, default=10, help="每個國家榜單最多顯示幾個目的地")
+    # Scope values are validated against the airports table after init_db(); the
+    # help text stays static so --help works before the DB exists.
+    parser.add_argument("--countries", default="全球",
+                        help="掃描範圍，逗號分隔。可用 全球／區域／國家／自訂群組／IATA 代碼（例：日本、東北亞,泰國）")
+    parser.add_argument("--region", help="進階覆寫：只掃描指定區域，逗號分隔（例：東北亞,歐洲）")
     parser.add_argument("--scan-only", action="store_true", help="只掃描不分析 (分區批次掃描時用)")
+    parser.add_argument("--validate-top", type=int, default=10, help="主榜前 N 名再查真正來回票；設 0 可停用")
     parser.add_argument("--start", default=START.isoformat(), help="掃描開始日期 YYYY-MM-DD，預設 2027 春節特休 1/29")
     parser.add_argument("--end", default=END.isoformat(), help="掃描結束日期 YYYY-MM-DD，預設 2027 春節特休 2/14")
-    parser.add_argument("--nights", default=",".join(str(n) for n in TRIP_DURATIONS), help="分析晚數，逗號分隔；預設 3-16")
+    parser.add_argument("--nights", default=",".join(str(n) for n in TRIP_DURATIONS), help="主榜晚數，逗號分隔；預設 9-12")
     args = parser.parse_args()
 
     START = _parse_date(args.start)
@@ -445,28 +584,57 @@ def main():
     try:
         TRIP_DURATIONS = sorted({int(n) for n in args.nights.split(",") if n.strip()})
     except ValueError as exc:
-        raise SystemExit("--nights 必須是逗號分隔數字，例如 3,4,5") from exc
-    print(f"掃描區間：{START.isoformat()} → {END.isoformat()}；分析晚數：{TRIP_DURATIONS[0]}-{TRIP_DURATIONS[-1]} 晚")
+        raise SystemExit("--nights 必須是逗號分隔數字，例如 9,10,11,12") from exc
+    if not TRIP_DURATIONS or any(nights < 1 or nights > 16 for nights in TRIP_DURATIONS):
+        raise SystemExit("--nights 必須包含 1-16 之間的晚數")
+    if args.validate_top < 0:
+        raise SystemExit("--validate-top 不能小於 0")
+    print(
+        f"掃描區間：{START.isoformat()} → {END.isoformat()}；"
+        f"主榜晚數：{TRIP_DURATIONS}；短版：{BACKUP_DURATIONS}；特長假：{EXTENDED_DURATIONS}"
+    )
 
     init_db()
     session = get_session()
 
-    dests = None
+    # scan_default keeps the scanned set identical to the hardcoded list this
+    # replaced, even though the airports table now knows about more airports.
+    scopes = [scope.strip() for scope in args.countries.split(",") if scope.strip()]
+    try:
+        dests = airports.resolve(*scopes, scan_default=True)
+    except airports.UnknownScope as exc:
+        session.close()
+        raise SystemExit(f"未知範圍「{exc}」，可選: {airports.scope_help()}")
+    if not dests:
+        session.close()
+        raise SystemExit(f"範圍 {scopes} 沒有對應到任何掃描目的地")
+    if airports.ALL in scopes:
+        scopes = [airports.ALL]
+    print(f"掃描範圍：{scopes} → {len(dests)} 個目的地、{len(dests) * 2} 條方向航線")
+
     if args.region:
         regs = [r.strip() for r in args.region.split(",") if r.strip()]
-        unknown = [r for r in regs if r not in REGIONS]
-        if unknown:
-            print(f"未知區域 {unknown}，可選: {list(REGIONS)}")
+        try:
+            dests = airports.resolve(*regs, scan_default=True)
+        except airports.UnknownScope as exc:
+            print(f"未知區域「{exc}」，可選: {'、'.join(airports.region_names())}")
             session.close()
             return
-        dests = [code for r in regs for code in REGIONS[r]]
-        print(f"只掃描區域 {regs} → {len(dests)} 個目的地")
+        print(f"區域參數覆寫國家設定：{regs} → {len(dests)} 個目的地")
 
+    scan_started_at = None
     if not args.analyze_only:
+        scan_started_at = datetime.now(timezone.utc).replace(tzinfo=None)
         scan(session, destinations=dests)
 
     if not args.scan_only:
-        analyze_vacations(session, top_n=args.top)
+        analyze_vacations(
+            session,
+            top_n=args.top,
+            destinations=dests,
+            fresh_since=scan_started_at,
+            validate_top=args.validate_top,
+        )
     session.close()
 
 
