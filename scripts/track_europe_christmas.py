@@ -17,6 +17,7 @@ sys.path.insert(0, FLIGHTCLAW)
 sys.path.insert(0, SCRIPTS)
 
 import settings
+from flight_links import search_results_url
 from database import PriceHistory, TrackedFlight, get_session, init_db
 from helpers import build_filters
 from search_utils import cheapest_offer, offer_total, search_with_currency
@@ -105,9 +106,7 @@ def flight_id(dest: str) -> str:
 
 
 def booking_url(dest: str, currency: str | None) -> str:
-    cur = (currency or "TWD").upper()
-    flt = f"{ORIGIN}.{dest}.{DEPART}*{dest}.{ORIGIN}.{RETURN}"
-    return f"https://www.google.com/travel/flights?hl=zh-TW&curr={cur}#flt={flt}"
+    return search_results_url(ORIGIN, dest, DEPART, RETURN, currency)
 
 
 def fetch_price(dest: str):

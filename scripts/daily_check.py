@@ -1,8 +1,20 @@
 #!/usr/bin/env python3
 """
-Standalone daily price checker — runs independently of the FastAPI server.
-Reads tracked flights from DB, fetches latest prices, and saves history back.
-Sends Telegram alerts when BUY_NOW, price drops ≥ threshold, or target reached.
+Daily price refresh for manually-tracked routes — runs from launchd, independent
+of the API server.
+
+This script used to own a private copy of everything: its own retry-free search
+loop, its own Telegram helpers, its own alert thresholds as module constants,
+and its own dedup state in a JSON file. That meant the rules you saw in the UI
+and the rules that actually fired could drift apart, and a broken notification
+channel was invisible outside a log file.
+
+It now drives the same modules the API does:
+
+    scan_ops.refresh_flight  一次刷新的重試、分類、來源健康與 provenance
+    alerts.evaluate          每條追蹤自己的通知條件（不再是全域常數）
+    notify                   送出並記錄結果，壞掉的通道會出現在系統狀態頁
+    status.record_run        這次跑完的成敗數字，首頁與狀態頁都讀這張表
 
 Usage:
     python3 scripts/daily_check.py
@@ -10,288 +22,306 @@ Usage:
 
 import os
 import sys
-import json
-import urllib.request
 from datetime import datetime, timezone
 
 # Resolve paths
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FLIGHTCLAW = os.path.join(ROOT, "flightclaw")
-SCRIPTS    = os.path.join(FLIGHTCLAW, "scripts")
+SCRIPTS = os.path.join(FLIGHTCLAW, "scripts")
 sys.path.insert(0, FLIGHTCLAW)
 sys.path.insert(0, SCRIPTS)
+# This script's own directory, so `import stay_check` works however this module
+# is loaded. Running it as __main__ puts it on the path implicitly; importlib
+# (tests, some schedulers) does not, and the failure is an ImportError at the
+# top of the daily job rather than anywhere useful.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import alerts
+import notify
+import scan_ops
+import signals
+import source_health
+import status as run_status
+from advice import build_price_advice
 from airports import label as _airport_label
 from database import PriceHistory, TrackedFlight, get_session, init_db
-from advice import build_price_advice
-from helpers import build_filters
-from search_utils import cheapest_offer, offer_total, search_with_currency
 
+import stay_check
 from env_config import load_env
 
-
-# ---------- .env ----------
-
 # Shared loader: Arthur_App/.env then flight_claw/.env, real env vars win.
-# Previously duplicated here; the scan and API paths need the same values now
-# that proxy/fetcher settings live in .env too.
 load_env()
 
+_MAX_ALERTS = 5  # cap on flagged items per digest, across flights *and* stays
 
-# ---------- Telegram helpers ----------
-
-TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
-TELEGRAM_CHAT_ID = os.environ.get("ADMIN_ID", "")
-
-_DROP_THRESHOLD_PCT = 8.0   # flag when price drops ≥ this %
-_MAX_ALERTS = 5             # cap on flagged flights per digest
-
-# Alert priority tiers (higher = more actionable, shown first)
-_TIER_TARGET = 3            # 🎯 hit target price
-_TIER_BUY    = 2           # 🔥 BUY_NOW signal
-_TIER_DROP   = 1           # 📉 big day-over-day drop
-
-# Persisted "last alerted" state, so the same BUY_NOW / target flight doesn't
-# scream every single day. Keyed by flight_id -> {"tier": int, "price": float}.
-_STATE_PATH = os.path.join(FLIGHTCLAW, "data", "alert_state.json")
+# Stays get a reserved slice rather than competing for the same five slots.
+# Without it a night where five fares fire pushes a free-cancellation deadline
+# off the bottom of the message — and that is the one item that expires.
+_STAY_SLOTS = 2
 
 
-def _load_alert_state() -> dict:
-    try:
-        with open(_STATE_PATH) as f:
-            return json.load(f)
-    except Exception:
-        return {}
-
-
-def _save_alert_state(state: dict):
-    try:
-        os.makedirs(os.path.dirname(_STATE_PATH), exist_ok=True)
-        with open(_STATE_PATH, "w") as f:
-            json.dump(state, f)
-    except Exception as e:
-        print(f"  [state] 儲存提醒狀態失敗: {e}")
-
-
-def _valid_price(price) -> bool:
-    return price is not None and price > 0
-
-
-def _tg_send(text: str) -> bool:
-    """Send a Telegram message. Returns True on success."""
-    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
-        return False
-    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    payload = json.dumps({
-        "chat_id": TELEGRAM_CHAT_ID,
-        "text": text,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": True,
-    }).encode()
-    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            return resp.status == 200
-    except Exception as e:
-        print(f"  [Telegram] 發送失敗: {e}")
-        return False
-
-
-def _short_date(d: str | None) -> str:
+def _short_date(value: str | None) -> str:
     """'2026-12-19' -> '12/19'."""
-    return d[5:].replace("-", "/") if d else ""
+    return value[5:].replace("-", "/") if value else ""
 
 
-def _evaluate_alert(flight_id: str, price: float, prev_price: float | None,
-                    advice: dict, target_price: float | None,
-                    state: dict) -> tuple[int, str] | None:
-    """Decide if this flight warrants an alert *today*.
+def _allocate(flights: list[dict], stays: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Split the digest's five lines between fares and stays.
 
-    Returns (tier, tag) for a genuinely new/actionable event, or None.
-    Uses persisted state so a flight that's been BUY_NOW / below-target for
-    days doesn't re-fire every run — it only speaks up on first crossing or
-    when it makes a fresh new low below the last alerted price.
+    Not a straight top-5: the two kinds are not interchangeable. A fare that
+    dropped 8% can wait for tomorrow's digest; a free-cancellation deadline
+    three days out cannot, so anything flagged `bypass_cap` is shown whatever
+    else is competing. Unused slots flow both ways so a quiet night on one side
+    is not wasted.
     """
-    action = advice.get("action", "WAIT")
-    score = advice.get("score", 0)
-
-    # Pick the single most important reason (highest tier wins).
-    tier, tag = 0, ""
-    if target_price and price <= target_price:
-        tier, tag = _TIER_TARGET, "🎯達標"
-    elif action == "BUY_NOW":
-        tier, tag = _TIER_BUY, f"🔥可買{score}"
-    elif prev_price and prev_price > 0:
-        drop_pct = ((prev_price - price) / prev_price) * 100
-        if drop_pct >= _DROP_THRESHOLD_PCT:
-            tier, tag = _TIER_DROP, f"📉跌{drop_pct:.0f}%"
-
-    if tier == 0:
-        return None
-
-    prev = state.get(flight_id) or {}
-    prev_tier = prev.get("tier", 0)
-    prev_price_alerted = prev.get("price")
-    new_low = prev_price_alerted is not None and price < prev_price_alerted
-
-    # Suppress repeats: same-or-lower tier already alerted, and not a new low.
-    if tier <= prev_tier and not new_low:
-        return None
-    if new_low and tier <= prev_tier:
-        tag += "・再低"
-
-    state[flight_id] = {"tier": tier, "price": price}
-    return tier, tag
+    forced = [s for s in stays if s.get("bypass_cap")]
+    optional = [s for s in stays if not s.get("bypass_cap")]
+    stay_room = max(0, min(len(stays), _STAY_SLOTS + max(0, _MAX_ALERTS - _STAY_SLOTS - len(flights))))
+    shown_stays = forced[:_MAX_ALERTS]
+    for item in optional:
+        if len(shown_stays) >= max(stay_room, len(forced)):
+            break
+        shown_stays.append(item)
+    flight_room = max(0, _MAX_ALERTS - len(shown_stays))
+    return flights[:flight_room], shown_stays
 
 
-def _send_digest(alerts: list[dict]):
-    """Send one terse, priority-sorted digest. Silent when nothing's new."""
-    if not alerts:
+def _send_digest(items: list[dict], stays: list[dict] | None = None) -> None:
+    """One terse, priority-sorted digest. Silent when nothing is new.
+
+    One message, not two. A separate 「住宿」 push would double the volume of a
+    channel whose entire value depends on being worth opening every time.
+
+    Every send is recorded per subject, which is both what enforces each
+    route's max_per_day and what lets the status page notice a dead channel —
+    the old code printed the failure to a log nobody reads.
+    """
+    stays = stays or []
+    if not items and not stays:
         return  # quiet days stay quiet — no noise to train you into ignoring it
 
-    alerts.sort(key=lambda a: a["tier"], reverse=True)
-    lines = [f"✈️ <b>FlightClaw</b> {datetime.now().strftime('%m/%d')} ｜ {len(alerts)} 則"]
-    for a in alerts[:_MAX_ALERTS]:
-        orig, dest = a["route"].split(" → ")
-        route = f"{_airport_label(orig)}→{_airport_label(dest)}"
+    items.sort(key=lambda item: item["tier"], reverse=True)
+    shown_flights, shown_stays = _allocate(items, stays)
+
+    total = len(items) + len(stays)
+    lines = [f"✈️ <b>FlightClaw</b> {datetime.now().strftime('%m/%d')} ｜ {total} 則"]
+    for item in shown_flights:
+        origin, dest = item["route"].split(" → ")
+        route = f"{_airport_label(origin)}→{_airport_label(dest)}"
         lines.append(
-            f'{a["tag"]} <b>{route}</b> {a["dates"]} '
-            f'{a["price"]:,.0f}{a["currency"]} '
-            f'<a href="{a["url"]}">訂</a>'
+            f'{item["tag"]} <b>{route}</b> {item["dates"]} '
+            f'{item["price"]:,.0f}{item["currency"]} '
+            f'<a href="{item["url"]}">訂</a>'
         )
-    if len(alerts) > _MAX_ALERTS:
-        lines.append(f"…另 {len(alerts) - _MAX_ALERTS} 則（詳見 check.log）")
+        if item.get("reason"):
+            lines.append(f'　<i>↳ {item["reason"]}</i>')
+    hidden_flights = len(items) - len(shown_flights)
+    if hidden_flights > 0:
+        lines.append(f"…另 {hidden_flights} 則機票（詳見系統狀態頁）")
 
-    _tg_send("\n".join(lines))
+    if shown_stays:
+        lines.extend(stay_check.format_lines(shown_stays, limit=len(shown_stays)))
+        hidden_stays = len(stays) - len(shown_stays)
+        if hidden_stays > 0:
+            lines.append(f"…另 {hidden_stays} 則住宿（詳見今日機會）")
+
+    # 旅程層的訊號：整趟成本變化、出發近了還沒訂、住宿免費取消到期、行前待辦
+    # 逾期。這四種都有硬截止日，而且都不是「某條航線今天多少錢」——票價迴圈
+    # 看不到它們，所以要在這裡補上。同一則訊息，不是第二則推播。
+    trip_lines, trip_signals = _trip_signal_lines()
+    if trip_lines:
+        lines.extend(trip_lines)
+        total += len(trip_signals)
+        lines[0] = f"✈️ <b>FlightClaw</b> {datetime.now().strftime('%m/%d')} ｜ {total} 則"
+
+    delivered, error = notify.send("\n".join(lines))
+    if not delivered:
+        print(f"  [Telegram] 發送失敗: {error}")
+    for item in items:
+        notify.record(item["flight_id"], item["tier"], item["tag"], item["price"],
+                      delivered=delivered, error=error)
+    for item in stays:
+        notify.record(item["subject_id"], item["tier"], item["tag"], item.get("price"),
+                      delivered=delivered, error=error, kind="stay")
+    for signal in trip_signals:
+        notify.record(signal["subject"], signal["rank"], signal["label"],
+                      signal.get("amount"), delivered=delivered, error=error, kind="trip")
 
 
-# ---------- Booking URL ----------
-
-def booking_url(origin: str, destination: str, date: str, return_date: str | None, currency: str | None):
-    cur = (currency or "TWD").upper()
-    if return_date:
-        flt = f"{origin}.{destination}.{date}*{destination}.{origin}.{return_date}"
-    else:
-        flt = f"{origin}.{destination}.{date}"
-    return f"https://www.google.com/travel/flights?hl=zh-TW&curr={cur}#flt={flt}"
+# 只取旅程層的四種。票價類的訊號（達標、新低、跌幅）已經由上面的 alerts.evaluate
+# 迴圈處理過，兩邊都送就會是同一件事說兩次 —— 而重複正是這個頻道最快失去信任的
+# 方式。
+_TRIP_SIGNAL_KINDS = (signals.TRIP_DOWN, signals.UNBOOKED,
+                      signals.STAY_DEADLINE, signals.CHECKLIST)
+_TRIP_SIGNAL_MAX = 4
 
 
-# ---------- Main ----------
+def _trip_signal_lines() -> tuple[list[str], list[dict]]:
+    """旅程層的提醒，每一則都帶著它的「為什麼現在」。"""
+    try:
+        found = [s for s in signals.collect() if s["kind"] in _TRIP_SIGNAL_KINDS]
+    except Exception as exc:  # noqa: BLE001
+        print(f"  [旅程] 訊號評估失敗，本次日報略過這一段: {exc}")
+        return [], []
+    if not found:
+        return [], []
+    picked = found[:_TRIP_SIGNAL_MAX]
+    lines = ["", "<b>旅程</b>"]
+    for signal in picked:
+        lines.append(f'{signal["icon"]} {signal["title"]}')
+        lines.append(f'　<i>↳ {signal["why_now"]}</i>')
+    if len(found) > len(picked):
+        lines.append(f"…另 {len(found) - len(picked)} 則（詳見「我的旅程」）")
+    return lines, picked
 
-def run():
+
+def _previous_price(flight_id: str) -> float | None:
+    with get_session() as session:
+        row = (
+            session.query(PriceHistory)
+            .filter(PriceHistory.flight_id == flight_id, PriceHistory.best_price.isnot(None))
+            .order_by(PriceHistory.timestamp.desc())
+            .first()
+        )
+        return row.best_price if row else None
+
+
+def _history_low(flight_id: str) -> float | None:
+    with get_session() as session:
+        row = (
+            session.query(PriceHistory.best_price)
+            .filter(PriceHistory.flight_id == flight_id, PriceHistory.best_price > 0)
+            .order_by(PriceHistory.best_price.asc())
+            .first()
+        )
+        return row[0] if row else None
+
+
+def run() -> dict:
     init_db()
+    started = datetime.now(timezone.utc)
 
     with get_session() as session:
-        # Only check manually-tracked flights. The thousands of "-OW" rows are
-        # full-year scan data owned by scan_fullyear.py (03:00); re-querying them
-        # here every day at 09:00 multiplied request volume ~17x and was the main
-        # driver of Google Flights HTTP 429 rate-limiting.
-        flights = (
-            session.query(TrackedFlight)
-            .filter(~TrackedFlight.id.like("%-OW"))
-            .all()
-        )
+        # Only manually-tracked routes. The thousands of "-OW" rows belong to the
+        # nightly full-year scan; re-querying them here multiplied request volume
+        # ~17x and was the main driver of Google Flights HTTP 429s.
+        flights = [
+            {
+                "id": f.id, "origin": f.origin, "destination": f.destination,
+                "date": f.date, "return_date": f.return_date,
+                "target_price": f.target_price,
+            }
+            for f in session.query(TrackedFlight).filter(~TrackedFlight.id.like("%-OW")).all()
+        ]
 
     if not flights:
         print("No flights tracked.")
-        return
+        run_status.record_run("daily_check", "ok", started)
+        return {"ok": 0, "skipped": 0, "failed": 0}
 
-    now = datetime.now(timezone.utc)
-    state = _load_alert_state()
-    ok = 0
-    skipped = 0
-    errors = 0
-    alerts: list[dict] = []
+    ok = skipped = failed = rate_limited = archived = 0
+    failures: list[dict] = []
+    pending: list[dict] = []
 
     for flight in flights:
-        route = f"{flight.origin} → {flight.destination} ({flight.date})"
-        try:
-            filters = build_filters(
-                flight.origin, flight.destination,
-                flight.date, flight.return_date,
-                str(flight.cabin), str(flight.stops),
-            )
-            results, currency = search_with_currency(filters, top_n=1)
-        except Exception as e:
-            print(f"  ✗ {route}: {e}")
-            errors += 1
+        route = f"{flight['origin']} → {flight['destination']} ({flight['date']})"
+        rule = alerts.get_rule(flight["id"])
+
+        # A departed route with auto-archive on stops costing requests entirely.
+        if alerts.is_archived(flight["date"], rule):
+            archived += 1
             continue
 
-        if not results:
-            print(f"  — {route}: 查無結果（票尚未開賣）")
-            skipped += 1
+        prev_price = _previous_price(flight["id"])
+        low_before = _history_low(flight["id"])
+        outcome = scan_ops.refresh_flight(flight["id"], source="daily_check")
+
+        if not outcome.ok:
+            label = source_health.label(outcome.category)
+            if outcome.category in (source_health.NO_FLIGHTS, source_health.NOT_ON_SALE):
+                skipped += 1
+                print(f"  — {route}: {label}")
+                continue
+            failed += 1
+            if outcome.category in (source_health.RATE_LIMITED, source_health.SOFT_BLOCKED):
+                rate_limited += 1
+            stale = ""
+            if outcome.last_known and outcome.last_known.get("observed_at"):
+                # Say out loud that the number on screen is now a held-over one.
+                stale = f"（保留 {outcome.last_known['observed_at'][:16]} 的價格）"
+            print(f"  ✗ {route}: {label} {outcome.message or ''}{stale}")
+            failures.append({
+                "flight_id": flight["id"], "route": outcome.route,
+                "category": outcome.category, "category_label": label,
+                "message": outcome.message, "retryable": True,
+            })
             continue
 
-        result, _token = cheapest_offer(results)
-        if result is None:
-            print(f"  — {route}: 查無有效價格，略過寫入")
-            skipped += 1
-            continue
-        outbound = result[0] if isinstance(result, tuple) else result
-        price = offer_total(result)
-        airline = outbound.legs[0].airline.name if outbound.legs else None
-        if not _valid_price(price):
-            print(f"  — {route}: 無效價格（{price}），略過寫入")
-            skipped += 1
-            continue
-        url = booking_url(flight.origin, flight.destination, flight.date, flight.return_date, currency)
-
-        # Grab previous price before writing
+        ok += 1
         with get_session() as session:
-            prev_histories = (
-                session.query(PriceHistory)
-                .filter(PriceHistory.flight_id == flight.id, PriceHistory.best_price.isnot(None))
-                .order_by(PriceHistory.timestamp.desc())
-                .limit(1)
-                .all()
-            )
-            prev_price = prev_histories[0].best_price if prev_histories else None
-
-        with get_session() as session:
-            history_row = PriceHistory(
-                flight_id=flight.id,
-                timestamp=now,
-                best_price=price,
-                airline=airline,
-                booking_url=url,
-            )
-            session.add(history_row)
-            tracked = session.get(TrackedFlight, flight.id)
-            if tracked:
-                tracked.currency = currency
-                tracked.price_history.append(history_row)
-                advice = build_price_advice(tracked.date, tracked.target_price, tracked.price_history, now=now)
-            else:
-                advice = {"action": "WAIT", "score": 0, "reasons": []}
-            session.commit()
+            tracked = session.get(TrackedFlight, flight["id"])
+            advice = build_price_advice(
+                tracked.date, tracked.target_price, tracked.price_history,
+            ) if tracked else {"action": "WAIT", "score": 0}
 
         print(
-            f"  ✓ {route}: {price:,.0f} {currency} ({airline})"
+            f"  ✓ {route}: {outcome.price:,.0f} {outcome.currency} ({outcome.airline})"
             f" | 建議: {advice['action']} ({advice['score']})"
         )
-        ok += 1
 
-        # Collect alerts (deduped against persisted state; no per-flight sends)
-        evaluated = _evaluate_alert(flight.id, price, prev_price, advice, flight.target_price, state)
-        if evaluated:
-            tier, tag = evaluated
-            dates = _short_date(flight.date)
-            if flight.return_date:
-                dates += f"-{_short_date(flight.return_date)}"
-            alerts.append({
-                "tier": tier,
-                "tag": tag,
-                "route": f"{flight.origin} → {flight.destination}",
+        decision = alerts.evaluate(
+            flight["id"], outcome.price, prev_price, advice,
+            flight["target_price"], depart_date=flight["date"],
+            rule=rule, history_low=low_before,
+        )
+        if decision.fire:
+            dates = _short_date(flight["date"])
+            if flight["return_date"]:
+                dates += f"-{_short_date(flight['return_date'])}"
+            pending.append({
+                "flight_id": flight["id"],
+                "tier": decision.tier,
+                "tag": decision.tag,
+                # 「為什麼現在通知」——一則說不出這句話的提醒，就是訓練你忽略
+                # 這個頻道的那一則。alerts.evaluate 一直都算得出這個理由，
+                # 只是以前沒有送出去。
+                "reason": decision.reason,
+                "route": f"{flight['origin']} → {flight['destination']}",
                 "dates": dates,
-                "price": price,
-                "currency": currency,
-                "url": url,
+                "price": outcome.price,
+                "currency": outcome.currency,
+                "url": outcome.booking_url,
             })
 
-    # One terse, priority-sorted digest at the end (silent if nothing new)
-    _send_digest(alerts)
-    _save_alert_state(state)
-    print(f"\n完成：✓ {ok}  — {skipped} 查無結果  ✗ {errors} 錯誤  📨 {len(alerts)} 則提醒（已彙整發送）")
+    # Stays are evaluated here, not fetched here: the 05:30 stay_check run owns
+    # the requests. If it failed, this reports on stored quotes rather than
+    # quietly presenting yesterday's prices as today's.
+    stay_pending: list[dict] = []
+    try:
+        stay_pending = stay_check.pending_alerts()
+    except Exception as exc:  # noqa: BLE001
+        print(f"  [住宿] 提醒評估失敗，本次日報只含機票: {exc}")
+
+    _send_digest(pending, stay_pending)
+
+    outcome_status = "ok" if failed == 0 else ("failed" if ok == 0 else "partial")
+    run_status.record_run(
+        "daily_check", outcome_status, started,
+        ok_count=ok, skipped_count=skipped, failed_count=failed,
+        rate_limited_count=rate_limited, failures=failures,
+        meta={"archived": archived, "alerts": len(pending),
+              "stay_alerts": len(stay_pending)},
+    )
+
+    print(
+        f"\n完成：✓ {ok}  — {skipped} 查無結果  ✗ {failed} 失敗"
+        f"  📦 {archived} 已封存  📨 {len(pending)} 則機票提醒"
+        f"  🏨 {len(stay_pending)} 則住宿提醒"
+    )
+    if failed:
+        print("  失敗項目可在系統狀態頁一鍵重跑。")
+    return {"ok": ok, "skipped": skipped, "failed": failed, "alerts": len(pending),
+            "stay_alerts": len(stay_pending)}
 
 
 if __name__ == "__main__":

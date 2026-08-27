@@ -31,6 +31,7 @@ from fli.models import (
 )
 from fli.search import SearchDates
 from helpers import build_filters as build_roundtrip_filters
+from flight_links import search_results_url
 from search_utils import cheapest_offer, offer_total, search_with_currency
 
 import oneway_sources
@@ -209,11 +210,6 @@ def flight_id_for(origin: str, dest: str, date_str: str) -> str:
     return f"{origin}-{dest}-{date_str}-OW"
 
 
-def search_results_url(origin: str, dest: str, date_str: str, currency: str | None):
-    cur = (currency or "TWD").upper()
-    return f"https://www.google.com/travel/flights?hl=zh-TW&curr={cur}#flt={origin}.{dest}.{date_str}"
-
-
 def upsert_result(session: Session, origin, dest, date_str, price, airline, currency):
     if not _valid_price(price):
         return False
@@ -241,7 +237,7 @@ def upsert_result(session: Session, origin, dest, date_str, price, airline, curr
         timestamp=datetime.now(timezone.utc),
         best_price=price,
         airline=airline,
-        booking_url=search_results_url(origin, dest, date_str, currency),
+        booking_url=search_results_url(origin, dest, date_str, None, currency),
     )
     session.add(ph)
     session.commit()

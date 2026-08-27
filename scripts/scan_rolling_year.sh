@@ -48,6 +48,8 @@ fi
 source "$ROOT/scripts/scan_lock.sh"
 if ! acquire_scan_lock 3600; then
   echo "$(date '+%Y-%m-%d %H:%M:%S') ⚠️ 等待 60 分鐘仍有掃描在執行，跳過本次以免重疊。" >> "$LOG"
+  "$PYTHON" "$ROOT/scripts/record_run.py" rolling_scan --status failed --ok 0 \
+    --error "另一個掃描仍在執行，等待 60 分鐘後跳過" >> "$LOG" 2>&1 || true
   exit 0
 fi
 
@@ -72,15 +74,31 @@ PYEOF
 fi
 
 echo "" >> "$LOG"
-echo "$(date '+%Y-%m-%d %H:%M:%S') ===== 開始全年掃描 (分區批次) =====" >> "$LOG"
+RUN_STARTED="$(date '+%Y-%m-%d %H:%M:%S')"
+echo "$RUN_STARTED ===== 開始全年掃描 (分區批次) =====" >> "$LOG"
 echo "掃描區間：$START → $END" >> "$LOG"
 
+# The app cannot read this log, and until it could there was no way for the UI
+# to answer 「昨晚的掃描跑完了嗎？」. Every exit path below records a job_runs
+# row; the 系統狀態 page reads only that.
+record_run() {
+  "$PYTHON" "$ROOT/scripts/record_run.py" rolling_scan \
+    --status "$1" --ok "$2" --failed "$3" --rate-limited "$4" \
+    --started-at "$RUN_STARTED" \
+    --meta "{\"start\":\"$START\",\"end\":\"$END\",\"regions\":$5}" \
+    ${6:+--error "$6"} >> "$LOG" 2>&1 || true
+}
+
 failed_regions=0
+ok_regions=0
+total_regions=0
 while IFS= read -r region; do
   [ -z "$region" ] && continue
+  total_regions=$((total_regions + 1))
   echo "$(date '+%Y-%m-%d %H:%M:%S') 區域 $region 開始" >> "$LOG"
   if "$PYTHON" "$ROOT/scripts/scan_fullyear.py" \
       --region "$region" --scan-only --start "$START" --end "$END" >> "$LOG" 2>&1; then
+    ok_regions=$((ok_regions + 1))
     echo "$(date '+%Y-%m-%d %H:%M:%S') 區域 $region 結束" >> "$LOG"
   else
     status=$?
@@ -91,16 +109,23 @@ while IFS= read -r region; do
   sleep "$REGION_PAUSE"
 done <<< "$REGION_LIST"
 
+# Count the throttling this run actually hit, so the status page can show
+# 「Google 429 次數」 without anyone grepping a log.
+rate_limited=$(grep -c 'HTTP Error 429\|連續空回應' "$LOG" 2>/dev/null || echo 0)
+
 echo "$(date '+%Y-%m-%d %H:%M:%S') ── 全年榜單分析 ──" >> "$LOG"
 if "$PYTHON" "$ROOT/scripts/scan_fullyear.py" \
     --analyze-only --countries 全球 --start "$START" --end "$END" >> "$LOG" 2>&1; then
   if [ "$failed_regions" -gt 0 ]; then
     echo "$(date '+%Y-%m-%d %H:%M:%S') ===== 完成 ($failed_regions 個區域失敗) =====" >> "$LOG"
+    record_run partial "$ok_regions" "$failed_regions" "$rate_limited" "$total_regions"
   else
     echo "$(date '+%Y-%m-%d %H:%M:%S') ===== 完成 =====" >> "$LOG"
+    record_run ok "$ok_regions" 0 "$rate_limited" "$total_regions"
   fi
 else
   status=$?
   echo "$(date '+%Y-%m-%d %H:%M:%S') ===== 分析失敗 (exit $status) =====" >> "$LOG"
+  record_run failed "$ok_regions" "$failed_regions" "$rate_limited" "$total_regions" "分析階段失敗 (exit $status)"
   exit "$status"
 fi
