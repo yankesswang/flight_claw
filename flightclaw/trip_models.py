@@ -1,0 +1,186 @@
+"""Tables for the trip layer: one plan, its cost history, its checklist.
+
+Deliberately a separate module from `database.py`. Everything here hangs off
+one idea that the flight tables do not have — **the trip**, as opposed to the
+route. `tracked_flights` answers 「這條航線多少錢」; nothing in it can answer
+「這趟要花多少、我要請幾天假、訂完之後還有什麼沒辦」, because those are
+properties of a journey rather than of a fare.
+
+`Trip` spans both sides of the purchase on purpose. A row starts as
+`planning`（在追價、在算總成本）, becomes `booked` the moment you enter a PNR,
+and the same row then drives the countdown and the checklist. Two tables would
+mean re-entering the whole trip at the exact moment you least want to — and
+would lose the price history that says whether you booked well.
+
+Registered with the shared `Base`, so `init_db()`'s `create_all` builds them;
+importing this module anywhere before init_db runs is all that is required.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from sqlalchemy import Column, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
+
+try:
+    from .database import Base
+except ImportError:  # loaded via sys.path, which is how every entry point runs
+    from database import Base
+
+
+def _utcnow():
+    return datetime.now(timezone.utc)
+
+
+class ClimateNormal(Base):
+    """Observed monthly climate for one city, averaged over real past years.
+
+    Not a curated table of 「東京春天很舒服」. Every row is computed from daily
+    observations pulled from Open-Meteo's archive (ERA5 reanalysis), so
+    `sample_years` is a real number and a city with no row reports
+    「尚無氣候資料」 rather than a plausible-sounding invention — the same rule
+    holidays.py applies to unpublished calendars.
+
+    `rain_days` is the count of days with ≥1mm precipitation, which is the
+    figure that actually changes a plan: 200mm falling in three storms and
+    200mm drizzling over twenty days are different holidays.
+    """
+
+    __tablename__ = "climate_normals"
+
+    city_code: Mapped[str] = mapped_column(String, primary_key=True)
+    month: Mapped[int] = mapped_column(Integer, primary_key=True)
+    temp_max: Mapped[float | None] = mapped_column(Float, nullable=True)
+    temp_min: Mapped[float | None] = mapped_column(Float, nullable=True)
+    temp_mean: Mapped[float | None] = mapped_column(Float, nullable=True)
+    precip_mm: Mapped[float | None] = mapped_column(Float, nullable=True)
+    rain_days: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Days at or below 0°C — the difference between "cold" and "you need boots".
+    freeze_days: Mapped[float | None] = mapped_column(Float, nullable=True)
+    sample_years: Mapped[int] = mapped_column(Integer, default=0)
+    source: Mapped[str | None] = mapped_column(String, nullable=True)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+
+class Trip(Base):
+    """One journey being decided on, or already booked.
+
+    The fields that look redundant against `tracked_flights` are not: a trip
+    can outlive the tracked route (you booked, the route stopped being
+    scanned), and `adults`/`rooms` exist here because occupancy is a property
+    of the journey — it is what turns 「機票 8,000」 into 「兩個人一共 46,000」,
+    and it is the single number that most changes the answer.
+    """
+
+    __tablename__ = "trips"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    origin: Mapped[str] = mapped_column(String, nullable=False)
+    destination: Mapped[str] = mapped_column(String, nullable=False)
+    city_code: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
+    depart_date: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    return_date: Mapped[str | None] = mapped_column(String, nullable=True)
+    adults: Mapped[int] = mapped_column(Integer, default=2)
+    rooms: Mapped[int] = mapped_column(Integer, default=1)
+    # planning → booked → done. `travelling` is derived from the dates rather
+    # than stored, because nobody remembers to update a status at the airport.
+    status: Mapped[str] = mapped_column(String, default="planning", index=True)
+    # Which tracked route and stay this trip is watching. Nullable: a trip
+    # entered after booking elsewhere has neither, and still deserves a
+    # countdown and a checklist.
+    flight_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
+    stay_track_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    # ---- booking facts, entered by the user when they actually buy ----
+    booked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    booked_flight_twd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    booked_stay_twd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pnr: Mapped[str | None] = mapped_column(String, nullable=True)
+    airline: Mapped[str | None] = mapped_column(String, nullable=True)
+    platform: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Local times as strings ("2027-01-15 09:20"), because they are facts about
+    # a clock on a wall in another country, not instants to be re-zoned.
+    outbound_dep: Mapped[str | None] = mapped_column(String, nullable=True)
+    outbound_arr: Mapped[str | None] = mapped_column(String, nullable=True)
+    inbound_dep: Mapped[str | None] = mapped_column(String, nullable=True)
+    inbound_arr: Mapped[str | None] = mapped_column(String, nullable=True)
+    outbound_terminal: Mapped[str | None] = mapped_column(String, nullable=True)
+    stay_name: Mapped[str | None] = mapped_column(String, nullable=True)
+    stay_free_cancel_until: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Whatever the user corrected in the cost estimate, as {key: twd}. An
+    # estimate the user has overridden must never drift back to the guess.
+    cost_overrides_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+
+
+class TripCostSnapshot(Base):
+    """The whole-trip total as it stood at one moment.
+
+    This table is the reason 「機票降 1,100、住宿漲 900，整趟只便宜 200」 can be
+    said at all. Watching the fare alone cannot produce that sentence, and a
+    notification that omits the other half is worse than silence: it prompts a
+    purchase on half the evidence.
+    """
+
+    __tablename__ = "trip_cost_snapshots"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    trip_id: Mapped[str] = mapped_column(String, ForeignKey("trips.id", ondelete="CASCADE"),
+                                         nullable=False, index=True)
+    captured_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, index=True)
+    flight_twd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    stay_twd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    other_twd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    total_twd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # observed | mixed | estimated — how much of the total is real quotes.
+    basis: Mapped[str | None] = mapped_column(String, nullable=True)
+
+
+class TripChecklistItem(Base):
+    """One thing to do before or during the trip, with a clock on it.
+
+    `key` is stable and unique per trip so regenerating the auto items after a
+    date change updates them instead of stacking a second copy — the failure
+    mode that makes generated checklists useless by the third edit.
+    """
+
+    __tablename__ = "trip_checklist"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    trip_id: Mapped[str] = mapped_column(String, ForeignKey("trips.id", ondelete="CASCADE"),
+                                         nullable=False, index=True)
+    key: Mapped[str] = mapped_column(String, nullable=False)
+    label: Mapped[str] = mapped_column(String, nullable=False)
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # doc | checkin | transport | stay | weather | money | pack | custom
+    kind: Mapped[str] = mapped_column(String, default="custom")
+    due_date: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
+    done: Mapped[int] = mapped_column(Integer, default=0)
+    # 1 = generated from the trip's own facts; user edits to an auto item set
+    # this to 0 so regeneration stops overwriting them.
+    auto: Mapped[int] = mapped_column(Integer, default=1)
+    sort_order: Mapped[int] = mapped_column(Integer, default=100)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+
+class CalendarBlock(Base):
+    """A date range the user has already spoken for.
+
+    The leave optimiser is worthless if it keeps proposing the week of a
+    wedding. Two kinds, and the distinction matters: `busy` removes candidate
+    windows entirely, while `leave_taken` still allows the window but tells the
+    optimiser those days are already paid for out of the annual balance.
+    """
+
+    __tablename__ = "calendar_blocks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    start: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    end: Mapped[str] = mapped_column(String, nullable=False)
+    # busy | leave_taken | prefer
+    kind: Mapped[str] = mapped_column(String, default="busy")
+    label: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)

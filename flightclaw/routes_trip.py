@@ -1,0 +1,292 @@
+"""HTTP surface for 旅程：總成本、訂票前檢查、我的旅程、氣候、當地活動、訊號。
+
+Same call as routes_plan: a router, not more lines in api.py.
+
+這些端點覆蓋的是「決定之後」的那一半 —— 從按下訂票前的最後一次檢查，到出發前
+一晚的行前清單。它們共用一個假設：**使用者已經知道要去哪，現在需要的是別出錯**。
+"""
+
+from __future__ import annotations
+
+from typing import Optional
+
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel
+
+try:
+    from . import (
+        cities, climate, costs, events, preflight, pricebook, settings, signals,
+        trip_cost, trips,
+    )
+except ImportError:  # loaded via sys.path, which is how every entry point runs
+    import cities
+    import climate
+    import costs
+    import events
+    import preflight
+    import pricebook
+    import settings
+    import signals
+    import trip_cost
+    import trips
+
+router = APIRouter(tags=["trip"])
+
+
+# ---------- 整趟成本 ----------
+
+@router.get("/api/trip-cost")
+def trip_cost_estimate(
+    destination: str,
+    depart: str,
+    return_date: Optional[str] = None,
+    origin: Optional[str] = None,
+    adults: int = 2,
+    rooms: int = 1,
+    style: str = "standard",
+    flight_twd: Optional[float] = None,
+    airline: Optional[str] = None,
+    stay_track_id: Optional[str] = None,
+):
+    return trip_cost.estimate(
+        origin or settings.home_origin(), destination, depart, return_date,
+        adults=adults, rooms=rooms, style=style, flight_twd=flight_twd,
+        airline=airline, stay_track_id=stay_track_id,
+    )
+
+
+# ---------- 訂票前檢查 ----------
+
+class PreflightRequest(BaseModel):
+    origin: Optional[str] = None
+    destination: str
+    depart: str
+    return_date: Optional[str] = None
+    legs: Optional[list[dict]] = None
+    return_legs: Optional[list[dict]] = None
+    airline: Optional[str] = None
+    price_twd: Optional[float] = None
+    price_basis: Optional[str] = None
+    adults: int = 1
+    booking_url: Optional[str] = None
+
+
+@router.post("/api/preflight")
+def preflight_check(req: PreflightRequest):
+    origin = req.origin or settings.home_origin()
+    basis = req.price_basis
+    price = req.price_twd
+    # 沒帶價格來源就自己查一次：使用者最需要知道「這是不是來回總價」的時候，
+    # 正是他從一個只顯示一個數字的地方點進來的時候。
+    if basis is None:
+        quote = pricebook.RoutePrices(
+            origin, req.destination,
+            [d for d in (req.depart, req.return_date) if d],
+        ).quote(req.depart, req.return_date)
+        if quote:
+            basis = quote.get("basis")
+            price = price or quote.get("twd")
+    return preflight.check(
+        origin, req.destination, req.depart, req.return_date,
+        legs=req.legs, return_legs=req.return_legs, airline=req.airline,
+        price_basis=basis, price_twd=price, adults=req.adults,
+        booking_url=req.booking_url,
+    )
+
+
+# ---------- 氣候與活動 ----------
+
+@router.get("/api/climate")
+def climate_outlook(city: str, start: str, end: str, fetch: bool = False):
+    """`fetch=false` 不碰網路 —— 畫面渲染永遠不該卡在外部服務上。"""
+    return climate.outlook(city.upper(), start, end, fetch=fetch)
+
+
+@router.post("/api/climate/{city_code}/fetch")
+def climate_fetch(city_code: str, force: bool = False):
+    result = climate.ensure(city_code.upper(), force=force)
+    if not result.get("ok"):
+        raise HTTPException(503, result.get("error") or "抓不到氣候資料")
+    return result
+
+
+@router.get("/api/events")
+def local_events(city: str, start: str, end: str):
+    code = city.upper()
+    return {
+        "city_code": code,
+        "city_name": cities.name(code),
+        "events": events.during(code, start, end),
+        "pressure": events.pressure(code, start, end),
+    }
+
+
+@router.get("/api/events/upcoming")
+def upcoming_events(city: str, days: int = 365):
+    code = city.upper()
+    return {"city_code": code, "city_name": cities.name(code),
+            "events": events.upcoming(code, days)}
+
+
+@router.get("/api/city-costs/{city_code}")
+def city_costs(city_code: str, style: str = "standard"):
+    code = city_code.upper()
+    profile = costs.city_profile(code)
+    if not profile:
+        raise HTTPException(404, "這個城市還沒有當地花費資料")
+    low, high = costs.daily_band(profile, style)
+    return {**profile, "daily_low": low, "daily_high": high,
+            "stay_estimate": costs.stay_estimate(code),
+            "confidence_label": costs.CONFIDENCE_LABEL.get(profile["confidence"])}
+
+
+# ---------- 我的旅程 ----------
+
+class TripRequest(BaseModel):
+    origin: Optional[str] = None
+    destination: str
+    depart_date: str
+    return_date: Optional[str] = None
+    name: Optional[str] = None
+    adults: int = 2
+    rooms: int = 1
+    flight_id: Optional[str] = None
+    stay_track_id: Optional[str] = None
+    status: str = "planning"
+
+
+class TripPatch(BaseModel):
+    """全部欄位可選 —— PATCH 語義。空值代表「不要動」，不是「清空」。"""
+
+    name: Optional[str] = None
+    depart_date: Optional[str] = None
+    return_date: Optional[str] = None
+    adults: Optional[int] = None
+    rooms: Optional[int] = None
+    status: Optional[str] = None
+    pnr: Optional[str] = None
+    airline: Optional[str] = None
+    platform: Optional[str] = None
+    outbound_dep: Optional[str] = None
+    outbound_arr: Optional[str] = None
+    inbound_dep: Optional[str] = None
+    inbound_arr: Optional[str] = None
+    outbound_terminal: Optional[str] = None
+    stay_name: Optional[str] = None
+    stay_free_cancel_until: Optional[str] = None
+    booked_flight_twd: Optional[float] = None
+    booked_stay_twd: Optional[float] = None
+    flight_id: Optional[str] = None
+    stay_track_id: Optional[str] = None
+    notes: Optional[str] = None
+    cost_overrides: Optional[dict] = None
+
+
+@router.get("/api/trips")
+def list_trips(status: Optional[str] = None, include_past: bool = False):
+    return {"trips": trips.listing(status=status, include_past=include_past)}
+
+
+@router.post("/api/trips", status_code=201)
+def create_trip(req: TripRequest):
+    return trips.create(
+        req.origin or settings.home_origin(), req.destination,
+        req.depart_date, req.return_date, name=req.name,
+        adults=req.adults, rooms=req.rooms,
+        flight_id=req.flight_id, stay_track_id=req.stay_track_id,
+        status=req.status,
+    )
+
+
+@router.post("/api/trips/from-tracked/{flight_id:path}", status_code=201)
+def trip_from_tracked(flight_id: str, adults: int = 2, rooms: int = 1):
+    """把一條追蹤變成一趟旅程。已經有了就回傳既有的那一趟，不重複建立。"""
+    try:
+        return trips.from_tracked(flight_id, adults=adults, rooms=rooms)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc))
+
+
+@router.get("/api/trips/{trip_id}")
+def read_trip(trip_id: str, style: str = "standard"):
+    data = trips.dashboard(trip_id, style=style)
+    if data is None:
+        raise HTTPException(404, "找不到這趟旅程")
+    return data
+
+
+@router.patch("/api/trips/{trip_id}")
+def patch_trip(trip_id: str, req: TripPatch):
+    fields = {k: v for k, v in req.model_dump().items() if v is not None}
+    updated = trips.update(trip_id, **fields)
+    if updated is None:
+        raise HTTPException(404, "找不到這趟旅程")
+    return updated
+
+
+@router.delete("/api/trips/{trip_id}")
+def remove_trip(trip_id: str):
+    if not trips.delete(trip_id):
+        raise HTTPException(404, "找不到這趟旅程")
+    return {"deleted": trip_id}
+
+
+@router.post("/api/trips/{trip_id}/snapshot", status_code=201)
+def snapshot(trip_id: str):
+    result = trips.snapshot_cost(trip_id)
+    if result is None:
+        raise HTTPException(404, "找不到這趟旅程")
+    return result
+
+
+@router.get("/api/trips/{trip_id}/cost-history")
+def cost_history(trip_id: str):
+    return {"history": trips.cost_history(trip_id),
+            "movement": trips.cost_movement(trip_id)}
+
+
+@router.post("/api/trips/{trip_id}/checklist/regenerate")
+def regenerate(trip_id: str):
+    return {"checklist": trips.regenerate_checklist(trip_id)}
+
+
+class ChecklistItemRequest(BaseModel):
+    label: str
+    due_date: Optional[str] = None
+    detail: Optional[str] = None
+
+
+@router.post("/api/trips/{trip_id}/checklist", status_code=201)
+def add_checklist(trip_id: str, req: ChecklistItemRequest):
+    return trips.add_checklist_item(trip_id, req.label, req.due_date, req.detail)
+
+
+class ChecklistDoneRequest(BaseModel):
+    done: bool = True
+
+
+@router.put("/api/trips/checklist/{item_id}")
+def set_done(item_id: int, req: ChecklistDoneRequest):
+    if not trips.set_checklist_done(item_id, req.done):
+        raise HTTPException(404, "找不到這個項目")
+    return {"id": item_id, "done": req.done}
+
+
+@router.delete("/api/trips/checklist/{item_id}")
+def remove_checklist(item_id: int):
+    if not trips.delete_checklist_item(item_id):
+        raise HTTPException(404, "找不到這個項目")
+    return {"deleted": item_id}
+
+
+# ---------- 訊號 ----------
+
+@router.get("/api/signals")
+def list_signals(all: bool = Query(False, description="true 時不套每類上限")):
+    items = signals.collect_all() if all else signals.collect()
+    return {"count": len(items), "signals": items}
+
+
+@router.get("/api/signals/digest")
+def signal_digest(limit: int = 8):
+    return signals.digest(limit=limit)
