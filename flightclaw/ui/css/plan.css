@@ -1,0 +1,345 @@
+/* 行程規劃與我的旅程。
+ *
+ * Deliberately built on the tokens and component classes already in
+ * styles.css (.panel / .btn / .tag / .form-grid) — a second visual language
+ * for half the app would make the two halves look like two products, and the
+ * whole point is that they are one flow: 看到便宜票 → 值不值得請假 → 整趟多少
+ * → 訂之前檢查 → 訂完之後還有用。
+ *
+ * The one genuinely new pattern here is the **evidence row**: every number
+ * this half of the app produces is either observed or estimated, and the two
+ * must never look the same. `.basis-observed` is solid, `.basis-estimated` is
+ * dashed and dimmer. That distinction is load-bearing, not decorative.
+ */
+
+/* ---- 自然語言輸入 ---- */
+.nl-box { display: flex; gap: 10px; align-items: flex-start; }
+.nl-box textarea {
+  flex: 1; min-height: 46px; resize: vertical;
+  font-family: 'Fira Sans', sans-serif; font-size: 14px; line-height: 1.5;
+}
+.nl-confirm {
+  margin-top: 12px; padding: 12px 14px; border-radius: var(--radius);
+  border: 1px solid rgba(201,168,76,0.34); background: rgba(201,168,76,0.07);
+}
+.nl-confirm .nl-line { color: var(--gold2); font-size: 14px; }
+.nl-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.nl-chip {
+  font-size: 11px; padding: 3px 9px; border-radius: 999px;
+  background: var(--faint); color: var(--muted); border: 1px solid var(--border);
+}
+.nl-chip b { color: var(--text); font-weight: 500; }
+.nl-missing { margin-top: 8px; font-size: 12px; color: var(--muted); }
+.nl-missing li { margin-left: 16px; }
+
+/* ---- 可選取的條件 chip（想看什麼／同行對象） ----
+ * 原生 checkbox 藏起來（styles.css 的全域 input 樣式會把它撐成 42px 的大方塊），
+ * 整個 label 才是點擊目標；選中狀態沿用導覽列 active 的實心 navy pill 語言。 */
+.opt-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.opt-chip {
+  position: relative; display: inline-flex; align-items: center; gap: 7px;
+  min-height: 38px; padding: 8px 15px; border-radius: 999px;
+  background: var(--surface); border: 1px solid var(--border);
+  color: #475569; font-size: 13px; font-weight: 600; line-height: 1;
+  text-transform: none; letter-spacing: 0; margin: 0;
+  cursor: pointer; user-select: none; -webkit-user-select: none;
+  transition: background .15s ease, border-color .15s ease, color .15s ease, box-shadow .15s ease;
+}
+.opt-chip:hover { border-color: var(--blue); color: var(--gold2); background: #EFF6FF; }
+.opt-chip input {
+  position: absolute; width: 1px; height: 1px; min-height: 0;
+  opacity: 0; margin: 0; padding: 0; pointer-events: none;
+}
+.opt-chip .tick { display: none; width: 13px; height: 13px; flex: none; }
+.opt-chip:has(input:checked) {
+  background: var(--gold2); border-color: var(--gold2); color: #FFFFFF;
+  box-shadow: 0 6px 14px rgba(30, 58, 138, 0.18);
+}
+.opt-chip:has(input:checked) .tick { display: block; }
+.opt-chip:has(input:focus-visible) { outline: 2px solid var(--blue); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .opt-chip { transition: none; } }
+
+/* ---- 一般 checkbox 列（預算含住宿／只要直飛） ----
+ * 蓋掉全域 input 的 42px 大方塊，換成 19px 的自訂勾選框。 */
+.check-row {
+  display: flex; align-items: center; gap: 9px;
+  cursor: pointer; font-size: 13px; color: var(--text); margin: 0;
+  text-transform: none; letter-spacing: 0;
+}
+.check-row input {
+  appearance: none; -webkit-appearance: none;
+  width: 19px; height: 19px; min-height: 0; flex: none;
+  border: 1.5px solid var(--border2); border-radius: 6px;
+  background: var(--surface); margin: 0; padding: 0;
+  display: grid; place-content: center; cursor: pointer;
+  transition: background .15s ease, border-color .15s ease;
+}
+.check-row input:checked { background: var(--gold2); border-color: var(--gold2); }
+.check-row input:checked::before {
+  content: ""; width: 11px; height: 11px; background: #FFFFFF;
+  clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 82% 0%, 43% 66%);
+}
+.check-row input:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.check-row:hover input:not(:checked) { border-color: var(--blue); }
+
+/* ---- 情境模板 ---- */
+.tpl-grid {
+  display: grid; gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+}
+.tpl-card {
+  text-align: left; cursor: pointer; padding: 14px;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--card); color: var(--text);
+  transition: border-color .15s, transform .15s;
+}
+.tpl-card:hover { border-color: var(--gold); transform: translateY(-1px); }
+.tpl-card .t { font-size: 15px; font-weight: 600; margin-bottom: 4px; }
+.tpl-card .t .i { margin-right: 6px; }
+.tpl-card .b { font-size: 12px; color: var(--muted); line-height: 1.45; }
+.tpl-card .n {
+  font-size: 11px; color: var(--blue); margin-top: 6px;
+}
+.tpl-card .w {
+  font-size: 11px; color: var(--gold); margin-top: 8px;
+  padding-top: 8px; border-top: 1px dashed var(--border);
+}
+
+/* ---- 請假分組 ---- */
+.leave-group { margin-bottom: 18px; }
+.leave-group-head {
+  display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap;
+  padding: 10px 0 8px; border-bottom: 1px solid var(--border);
+}
+.leave-group-head .g-title {
+  font-size: 16px; font-weight: 600; color: var(--gold2);
+  padding: 3px 12px; border-radius: 999px;
+  background: rgba(201,168,76,0.1); border: 1px solid rgba(201,168,76,0.3);
+}
+.leave-group-head .g-line { font-size: 12px; color: var(--muted); flex: 1; }
+
+.leave-row {
+  display: grid; gap: 10px; align-items: center; padding: 11px 12px;
+  grid-template-columns: 168px 62px 96px 1fr auto;
+  border-bottom: 1px solid var(--faint);
+}
+.leave-row:hover { background: rgba(255,255,255,0.02); }
+.leave-row .dates { font-family: 'Fira Code', monospace; font-size: 13px; }
+.leave-row .dates .arrow { color: var(--muted); margin: 0 4px; }
+.leave-row .days { font-size: 13px; color: var(--text); }
+.leave-row .price { font-family: 'Fira Code', monospace; font-size: 14px; }
+.leave-row .price.none { color: var(--muted); font-size: 12px; }
+.leave-row .meta { font-size: 12px; color: var(--muted); }
+.leave-row .meta .delta.up { color: var(--red); }
+.leave-row .meta .delta.down { color: var(--green); }
+.leave-row.best { background: rgba(201,168,76,0.06); }
+.leave-hol {
+  display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 999px;
+  background: rgba(82,144,224,0.14); color: var(--blue); margin-right: 4px;
+}
+.leave-warn { color: var(--red); font-size: 11px; }
+.leave-note { color: var(--gold); font-size: 11px; }
+
+/* 一天假值多少錢的滑桿 —— 這是整個功能的核心參數，所以它不能藏在設定裡。 */
+.leave-value {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 12px 14px; margin-bottom: 14px;
+  border: 1px dashed var(--border2); border-radius: var(--radius);
+  background: rgba(201,168,76,0.04);
+}
+.leave-value label { font-size: 13px; color: var(--text); margin: 0; }
+.leave-value input[type=range] { flex: 1; min-width: 180px; accent-color: var(--gold); }
+.leave-value .v {
+  font-family: 'Fira Code', monospace; font-size: 15px; color: var(--gold2);
+  min-width: 88px; text-align: right;
+}
+.leave-value .why { flex-basis: 100%; font-size: 11px; color: var(--muted); }
+
+/* ---- 目的地推薦 ----
+ * 每張卡片是「在某個面向上真的最好的那一個」，所以 angle 徽章是卡片的標題，
+ * 用實心 navy 讓它先被看到；價格區塊 margin-top:auto 貼底，整排卡片等高對齊。 */
+.dest-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+.dest-card {
+  border: 1px solid var(--border); border-radius: 14px;
+  background: var(--card); padding: 18px; display: flex; flex-direction: column; gap: 10px;
+  box-shadow: var(--shadow-soft);
+  transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease;
+}
+.dest-card:hover { transform: translateY(-2px); box-shadow: var(--shadow); border-color: var(--border2); }
+@media (prefers-reduced-motion: reduce) { .dest-card { transition: none; } .dest-card:hover { transform: none; } }
+.dest-card .angle {
+  display: inline-flex; align-items: center; align-self: flex-start;
+  font-size: 11px; font-weight: 700; letter-spacing: .05em;
+  padding: 5px 12px; border-radius: 999px;
+  background: var(--gold2); color: #FFFFFF; border: 0;
+  box-shadow: 0 5px 12px rgba(30, 58, 138, 0.16);
+}
+.dest-card .city { font-size: 21px; font-weight: 700; letter-spacing: -0.01em; color: var(--text); }
+.dest-card .city small {
+  color: var(--muted); font-weight: 500; font-size: 12px; margin-left: 8px;
+  font-family: 'Fira Code', monospace; letter-spacing: 0;
+}
+.dest-card .why { font-size: 13px; color: #475569; line-height: 1.6; }
+.dest-card .facts { display: flex; flex-wrap: wrap; gap: 6px; }
+.dest-card .fact {
+  font-size: 11.5px; font-weight: 600; padding: 4px 10px; border-radius: 999px;
+  background: var(--faint); color: #475569;
+}
+.dest-card .fact.warn { background: #FEF2F2; color: var(--red); }
+.dest-card .fact.good { background: #ECFDF3; color: var(--green); }
+.dest-card .total {
+  font-family: 'Fira Code', monospace; font-size: 19px; font-weight: 600; color: var(--gold2);
+  margin-top: auto; padding-top: 12px; border-top: 1px solid var(--faint);
+}
+.dest-card .total small {
+  display: block; font-family: 'Fira Sans', sans-serif; font-weight: 400;
+  font-size: 11.5px; color: var(--muted); margin-top: 3px;
+}
+.dest-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
+.dest-actions .btn-track { margin-left: auto; }
+
+/* 為什麼某個城市沒有出現 —— 篩掉的理由跟結果一樣重要。 */
+.rejected-list { font-size: 12px; color: var(--muted); }
+.rejected-list li { margin: 3px 0 3px 16px; }
+
+/* ---- 成本明細 ---- */
+.cost-lines { display: flex; flex-direction: column; gap: 1px; }
+.cost-line {
+  display: grid; grid-template-columns: 1fr auto; gap: 12px;
+  padding: 9px 11px; align-items: baseline; background: var(--card);
+}
+.cost-line .l { font-size: 13px; }
+.cost-line .n { font-family: 'Fira Code', monospace; font-size: 13px; white-space: nowrap; }
+.cost-line .note { display: block; font-size: 11px; color: var(--muted); margin-top: 2px; }
+.cost-line.basis-observed .n { color: var(--text); }
+.cost-line.basis-estimated .n { color: var(--muted); }
+.cost-line.basis-estimated { border-left: 2px dashed var(--border2); }
+.cost-line.basis-observed  { border-left: 2px solid var(--green); }
+.cost-line.basis-fixed     { border-left: 2px solid var(--blue); }
+.cost-total {
+  display: flex; justify-content: space-between; align-items: baseline;
+  gap: 12px; padding: 12px 11px; margin-top: 6px;
+  border-top: 1px solid var(--border2);
+}
+.cost-total .k { font-size: 13px; color: var(--muted); }
+.cost-total .v { font-family: 'Fira Code', monospace; font-size: 19px; color: var(--gold2); }
+.cost-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 11px; color: var(--muted); margin-top: 8px; }
+.cost-legend i { display: inline-block; width: 16px; height: 2px; margin-right: 5px; vertical-align: middle; }
+.cost-legend .obs i { background: var(--green); }
+.cost-legend .est i { border-top: 2px dashed var(--border2); }
+.cost-legend .fix i { background: var(--blue); }
+
+/* ---- 比較 ---- */
+.cmp-verdict {
+  padding: 13px 15px; border-radius: var(--radius); margin-bottom: 14px;
+  background: rgba(82,196,122,0.08); border: 1px solid rgba(82,196,122,0.3);
+  color: var(--text); font-size: 14px; line-height: 1.55;
+}
+.cmp-cols { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.cmp-col { border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); padding: 12px; }
+.cmp-col.win { border-color: var(--green); }
+.cmp-col .h { font-size: 15px; font-weight: 600; margin-bottom: 8px; }
+.cmp-col .h .badge { font-size: 10px; color: var(--green); margin-left: 6px; }
+
+/* ---- 訂票前檢查 ---- */
+.pf-verdict { padding: 12px 14px; border-radius: var(--radius); margin-bottom: 12px; }
+.pf-verdict.warn { background: rgba(224,82,82,0.09); border: 1px solid rgba(224,82,82,0.35); }
+.pf-verdict.caution { background: rgba(201,168,76,0.08); border: 1px solid rgba(201,168,76,0.32); }
+.pf-verdict.ok { background: rgba(82,196,122,0.08); border: 1px solid rgba(82,196,122,0.3); }
+.pf-verdict .t { font-size: 15px; font-weight: 600; margin-bottom: 3px; }
+.pf-verdict .d { font-size: 12px; color: var(--muted); }
+.pf-item {
+  display: grid; grid-template-columns: 22px 1fr; gap: 10px;
+  padding: 11px 12px; border-bottom: 1px solid var(--faint);
+}
+.pf-item .dot { font-size: 14px; line-height: 1.4; }
+.pf-item .t { font-size: 13px; font-weight: 500; }
+.pf-item.warn .t { color: var(--red); }
+.pf-item.caution .t { color: var(--gold2); }
+.pf-item .d { font-size: 12px; color: var(--muted); margin-top: 3px; line-height: 1.5; }
+.pf-item .a { font-size: 12px; color: var(--green); margin-top: 4px; }
+.pf-item .src { font-size: 11px; color: var(--faint2, #5a614f); margin-top: 3px; }
+
+/* ---- 我的旅程 ---- */
+.trip-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+.trip-card {
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--card); padding: 15px; cursor: pointer;
+  transition: border-color .15s, transform .15s;
+  position: relative;
+}
+.trip-card:hover { border-color: var(--gold); transform: translateY(-1px); }
+.trip-card .trip-del {
+  position: absolute; top: 8px; right: 8px;
+  background: none; border: 0; cursor: pointer;
+  color: var(--muted); font-size: 13px; line-height: 1;
+  padding: 4px 6px; border-radius: 6px;
+  opacity: 0; transition: opacity .15s, color .15s, background .15s;
+}
+.trip-card:hover .trip-del { opacity: 1; }
+.trip-card .trip-del:hover { color: var(--red); background: rgba(224,82,82,0.12); }
+/* 觸控裝置沒有 hover，按鈕要一直看得到 */
+@media (hover: none) { .trip-card .trip-del { opacity: 1; } }
+.trip-card.phase-travelling { border-color: var(--green); }
+.trip-card .cd {
+  font-family: 'Fira Code', monospace; font-size: 13px; color: var(--gold2); margin-bottom: 6px;
+}
+.trip-card.phase-done .cd { color: var(--muted); }
+.trip-card .n { font-size: 17px; font-weight: 600; }
+.trip-card .r { font-size: 12px; color: var(--muted); margin-top: 3px; font-family: 'Fira Code', monospace; }
+.trip-card .bar { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.trip-card .pill {
+  font-size: 11px; padding: 2px 8px; border-radius: 999px;
+  background: var(--faint); color: var(--muted);
+}
+.trip-card .pill.due { background: rgba(224,82,82,0.14); color: var(--red); }
+.trip-card .pill.ok { background: rgba(82,196,122,0.13); color: var(--green); }
+
+.trip-cols { display: grid; gap: 16px; grid-template-columns: minmax(0,1.15fr) minmax(0,1fr); }
+@media (max-width: 900px) { .trip-cols { grid-template-columns: 1fr; } }
+
+.ck-item {
+  display: grid; grid-template-columns: 20px 1fr auto; gap: 10px;
+  padding: 9px 4px; border-bottom: 1px solid var(--faint); align-items: start;
+}
+.ck-item input { margin-top: 3px; accent-color: var(--green); cursor: pointer; }
+.ck-item .l { font-size: 13px; }
+.ck-item.done .l { color: var(--muted); text-decoration: line-through; }
+.ck-item .d { font-size: 11px; color: var(--muted); margin-top: 3px; line-height: 1.5; }
+.ck-item .due { font-family: 'Fira Code', monospace; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.ck-item.overdue .due { color: var(--red); }
+.ck-item .x { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 13px; }
+.ck-item .x:hover { color: var(--red); }
+
+/* ---- 訊號 ---- */
+.sig-item {
+  display: grid; grid-template-columns: 26px 1fr; gap: 10px;
+  padding: 12px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--card); margin-bottom: 8px;
+}
+.sig-item .ic { font-size: 17px; }
+.sig-item .t { font-size: 14px; font-weight: 600; }
+.sig-item .why { font-size: 12px; color: var(--gold2); margin-top: 5px; line-height: 1.5; }
+.sig-item .why b { color: var(--gold); font-weight: 500; }
+.sig-item .act { font-size: 12px; color: var(--green); margin-top: 4px; }
+.sig-item .amt { font-family: 'Fira Code', monospace; font-size: 13px; color: var(--muted); margin-top: 3px; }
+
+/* ---- 天氣與活動 ---- */
+.wx-row { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+.wx-stat { text-align: center; padding: 8px 14px; border-radius: var(--radius); background: var(--faint); }
+.wx-stat .k { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.wx-stat .v { font-family: 'Fira Code', monospace; font-size: 17px; color: var(--text); }
+.wx-caveat { font-size: 11px; color: var(--muted); margin-top: 8px; }
+.ev-item { padding: 9px 0; border-bottom: 1px solid var(--faint); }
+.ev-item .h { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.ev-item .d { font-family: 'Fira Code', monospace; font-size: 12px; color: var(--muted); }
+.ev-item .n { font-size: 13px; font-weight: 500; }
+.ev-item .imp { font-size: 11px; padding: 1px 7px; border-radius: 999px; }
+.ev-item .imp.warn { background: rgba(224,82,82,0.14); color: var(--red); }
+.ev-item .imp.caution { background: rgba(201,168,76,0.13); color: var(--gold2); }
+.ev-item .imp.good { background: rgba(82,196,122,0.13); color: var(--green); }
+.ev-item .note { font-size: 12px; color: var(--muted); margin-top: 3px; line-height: 1.5; }
+.ev-item .src { font-size: 10px; color: var(--border2); margin-top: 2px; }
+
+.plan-empty { padding: 26px; text-align: center; color: var(--muted); font-size: 13px; }
+.plan-sub-nav { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 16px; }

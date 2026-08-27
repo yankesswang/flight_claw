@@ -1,0 +1,659 @@
+/* Components introduced with the 今日機會 / 系統狀態 pages and the toast system.
+ * Kept separate from styles.css so the pre-existing sheet stays diffable —
+ * everything here is new surface, not a restyle of what was there. */
+
+/* ---------- toasts ---------- */
+
+#toast-host {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 9000;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: min(420px, calc(100vw - 36px));
+  pointer-events: none;
+}
+
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px 11px 13px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: 0 10px 30px rgba(15, 23, 42, .16);
+  font-size: 13px;
+  line-height: 1.5;
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity .2s ease, transform .2s ease;
+}
+.toast.in { opacity: 1; transform: none; }
+.toast-icon { font-weight: 700; flex: none; line-height: 1.45; }
+.toast-msg { flex: 1 1 auto; min-width: 0; word-break: break-word; }
+.toast-success { border-left: 3px solid var(--green); }
+.toast-success .toast-icon { color: var(--green); }
+.toast-error { border-left: 3px solid var(--red); }
+.toast-error .toast-icon { color: var(--red); }
+.toast-warn { border-left: 3px solid var(--gold); }
+.toast-warn .toast-icon { color: var(--gold); }
+.toast-info { border-left: 3px solid var(--accent, #2563EB); }
+.toast-info .toast-icon { color: var(--accent, #2563EB); }
+
+.toast-action {
+  flex: none;
+  border: 1px solid var(--border);
+  background: var(--faint);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 3px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.toast-action:hover { background: var(--surface); }
+.toast-close {
+  flex: none;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+/* ---------- modal ---------- */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 8500;
+  background: rgba(15, 23, 42, .42);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.modal-backdrop.open { display: flex; }
+
+.modal {
+  width: min(560px, 100%);
+  max-height: min(80vh, 720px);
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 24px 64px rgba(15, 23, 42, .28);
+  padding: 20px 22px 18px;
+}
+.modal-title { font-size: 16px; font-weight: 700; margin-bottom: 10px; }
+.modal-detail { color: var(--muted); font-size: 13px; line-height: 1.65; white-space: pre-wrap; }
+.modal-input {
+  width: 100%;
+  margin-top: 12px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+}
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.modal-scroll { max-height: 46vh; overflow: auto; }
+.btn-danger { background: var(--red); border-color: var(--red); color: #fff; }
+.restore-help {
+  font-family: 'Fira Code', ui-monospace, monospace;
+  font-size: 12px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  background: var(--faint);
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin: 0;
+}
+
+/* ---------- background job bar ---------- */
+
+#job-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translate(-50%, 130%);
+  z-index: 8000;
+  width: min(560px, calc(100vw - 32px));
+  transition: transform .24s ease;
+}
+#job-bar.open { transform: translate(-50%, 0); }
+.job-bar-inner {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 34px rgba(15, 23, 42, .18);
+  padding: 11px 14px 10px;
+}
+.job-bar-head { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.job-count { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--muted); }
+.job-chip {
+  font-size: 11px; font-weight: 600; padding: 1px 7px;
+  border-radius: 999px; background: var(--faint); color: var(--muted);
+}
+.job-chip-ok { color: var(--green); }
+.job-chip-bad { color: var(--red); }
+.job-progress { height: 4px; border-radius: 999px; background: var(--faint); margin: 9px 0 6px; overflow: hidden; }
+.job-progress-fill { height: 100%; background: var(--accent, #2563EB); transition: width .3s ease; }
+.job-current {
+  font-size: 11px; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* ---------- price freshness ---------- */
+
+/* Three states must never look alike: a live quote, today's scan, and a
+ * held-over figure from a scan that failed are different kinds of claim. */
+.price-state {
+  font-size: 10px; font-weight: 700; letter-spacing: .02em;
+  padding: 1px 7px; border-radius: 999px; flex: none;
+  border: 1px solid transparent;
+}
+.state-live   { background: rgba(21, 128, 61, .12); color: var(--green); }
+.state-today  { background: rgba(37, 99, 235, .12); color: var(--accent, #2563EB); }
+.state-recent { background: var(--faint); color: var(--muted); }
+.state-cached { background: rgba(249, 115, 22, .13); color: var(--gold); border-color: rgba(249, 115, 22, .3); }
+.state-unknown{ background: var(--faint); color: var(--muted); }
+
+/* ---------- icons ---------- */
+
+.icon {
+  flex: none;
+  vertical-align: -0.16em;
+  /* Optical size: a 14px stroke icon reads heavier than 14px text, so it sits
+     slightly smaller than the type it labels. */
+  opacity: .85;
+}
+.freshness-chip .icon,
+.meta-cell .icon,
+.today-age .icon { margin-right: 4px; }
+.btn .icon { margin-right: 5px; opacity: 1; }
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+  transition: color .12s, border-color .12s, background .12s;
+}
+.icon-btn:hover { color: var(--text); border-color: var(--border2); background: var(--faint); }
+.icon-btn .icon { opacity: 1; }
+.icon-btn.is-muted { color: var(--muted); opacity: .55; }
+
+/* ---------- 今日機會 ---------- */
+
+.today-headline {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  padding: 16px 18px;
+  margin-bottom: 12px;
+  background: var(--surface);
+}
+.today-headline.tone-act   { border-left: 4px solid var(--green); }
+.today-headline.tone-watch { border-left: 4px solid var(--gold); }
+.today-headline.tone-quiet { border-left: 4px solid var(--border2); }
+.today-headline-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--faint);
+  color: var(--muted);
+}
+.tone-act .today-headline-mark   { background: rgba(21, 128, 61, .12); color: var(--green); }
+.tone-watch .today-headline-mark { background: rgba(249, 115, 22, .13); color: var(--gold); }
+.today-headline-title { font-size: 18px; font-weight: 700; line-height: 1.35; }
+.today-headline-detail { color: var(--muted); font-size: 12.5px; margin-top: 3px; }
+
+.today-data { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; margin-bottom: 16px; }
+.freshness-chip {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11.5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--faint);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.freshness-chip.ok    { color: var(--green); }
+.freshness-chip.warn,
+.freshness-chip.stale { color: var(--gold); background: rgba(249, 115, 22, .1); }
+
+/* ---------- filters ---------- */
+
+.today-filters {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.tf-row { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.tf-row-end { border-top: 1px solid var(--faint); padding-top: 9px; margin-top: 2px; }
+.tf-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: .04em;
+  /* Fixed width so the three rows' chips start on the same column — a ragged
+     left edge is what makes a filter bar read as clutter. */
+  flex: none;
+  width: 30px;
+}
+.tf-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.tf-none { font-size: 12px; color: var(--muted); }
+.tf-select {
+  width: auto;
+  min-width: 130px;
+  flex: none;
+  padding: 5px 28px 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.tf-count { font-size: 11.5px; color: var(--muted); margin-left: auto; }
+.tf-count b { color: var(--text); font-variant-numeric: tabular-nums; }
+.tf-chips .btn .icon { margin-right: 4px; }
+
+/* ---------- region groups ---------- */
+
+.today-group { margin-bottom: 18px; }
+.today-group:last-child { margin-bottom: 0; }
+
+.today-group-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 2px 8px;
+  margin-bottom: 10px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+.today-group-head:hover .rg-name { color: var(--blue); }
+.rg-caret { color: var(--muted); font-size: 11px; width: 10px; flex: none; }
+.rg-name { font-size: 14px; font-weight: 700; }
+.rg-count {
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--faint);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-variant-numeric: tabular-nums;
+}
+.rg-badges { display: flex; gap: 6px; }
+.rg-sig {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.rg-sig.sig-target { color: var(--green); }
+.rg-sig.sig-low    { color: var(--blue); }
+.rg-sig.sig-drop   { color: var(--gold); }
+.rg-low {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.today-group.is-collapsed .today-group-head { margin-bottom: 0; }
+
+.today-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+.today-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 13px 15px 11px;
+  border-left-width: 3px;
+}
+.today-card.sig-target { border-left-color: var(--green); }
+.today-card.sig-low    { border-left-color: var(--blue); }
+.today-card.sig-drop   { border-left-color: var(--gold); }
+
+.today-card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; }
+.today-signal {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.sig-target .today-signal { color: var(--green); }
+.sig-low .today-signal    { color: var(--blue); }
+.sig-drop .today-signal   { color: var(--gold); }
+.today-fresh { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.today-age {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* The route is the card's identity, so it gets the second-largest type on it —
+   codes and dates drop to a supporting line rather than sharing that weight. */
+.today-route {
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.3;
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.today-arrow { color: var(--muted); font-weight: 400; }
+.today-sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.today-codes { font-family: 'Fira Code', ui-monospace, monospace; letter-spacing: -.01em; }
+
+.today-price-row { display: flex; align-items: baseline; gap: 8px; margin: 10px 0 8px; flex-wrap: wrap; }
+.today-price { font-size: 23px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+.today-delta { font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.today-delta.down { color: var(--green); }
+.today-delta.up { color: var(--red); }
+.today-target { font-size: 11.5px; color: var(--muted); margin-left: auto; }
+
+/* ---------- price position bar ----------
+   Where this fare sits between its own low and high. The gradient encodes the
+   axis itself (left = cheap), so the marker's position is readable without
+   consulting the end labels — which is the entire point of replacing the
+   sentence this used to be. */
+.ppb { margin: 2px 0 9px; }
+.ppb-track {
+  position: relative;
+  height: 5px;
+  border-radius: 999px;
+  background: linear-gradient(90deg,
+    rgba(21, 128, 61, .32) 0%,
+    rgba(249, 115, 22, .28) 55%,
+    rgba(220, 38, 38, .30) 100%);
+}
+.ppb-dot {
+  position: absolute;
+  top: 50%;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--text);
+  border: 2px solid var(--surface);
+  transform: translate(-50%, -50%);
+  box-shadow: 0 1px 4px rgba(23, 32, 51, .35);
+}
+.ppb-median {
+  position: absolute;
+  top: -3px;
+  width: 1.5px;
+  height: 11px;
+  background: var(--muted);
+  opacity: .65;
+  transform: translateX(-50%);
+  border-radius: 1px;
+}
+.ppb-scale {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 5px;
+  font-size: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+/* Positioned, not centred: this label names the tick above it, and a centred
+   label under an off-centre tick misreads as a different number. */
+.ppb-mid {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.today-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-top: 9px;
+  border-top: 1px solid var(--faint);
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.meta-cell { display: inline-flex; align-items: center; white-space: nowrap; }
+.meta-cell.low-conf { color: var(--gold); }
+
+.today-stale {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(249, 115, 22, .09);
+  color: var(--gold);
+}
+.today-stale .icon { margin-top: 1px; }
+
+.today-card-foot { display: flex; align-items: center; gap: 7px; margin-top: 11px; }
+.today-card-foot .btn-primary { margin-right: auto; }
+
+.today-empty { padding: 32px 4px; color: var(--muted); }
+.today-empty-title { font-size: 15px; font-weight: 600; color: var(--text); }
+.today-empty-sub { font-size: 13px; margin-top: 5px; }
+.today-footnote { font-size: 11px; color: var(--muted); margin: 12px 0 0; }
+
+/* Fuller, labelled form of the same evidence — drawer only, where one route
+   already has the reader's attention. */
+.evidence-strip {
+  display: flex; flex-wrap: wrap; gap: 12px;
+  margin-top: 10px; padding-top: 9px;
+  border-top: 1px dashed var(--border);
+}
+.evidence-cell { display: flex; flex-direction: column; line-height: 1.35; }
+.evidence-cell b { font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.evidence-cell i { font-size: 10.5px; color: var(--muted); font-style: normal; }
+.evidence-caveat { flex-basis: 100%; font-size: 10.5px; color: var(--muted); }
+
+/* ---------- 系統狀態 ---------- */
+
+/* 結論先講：這張橫幅回答「現在有沒有事要我處理」，卡片才回答「為什麼」。
+   邊框顏色是狀態本身，所以綠/金/紅三種都要撐得起整頁最上面那塊。 */
+.status-verdict {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 18px 20px 16px;
+  margin-bottom: 14px;
+}
+.status-verdict.ok   { border-color: rgba(82,196,122,.34);  background: linear-gradient(180deg, rgba(82,196,122,.07), transparent 70%), var(--surface); }
+.status-verdict.warn { border-color: rgba(201,168,76,.36);  background: linear-gradient(180deg, rgba(201,168,76,.07), transparent 70%), var(--surface); }
+.status-verdict.bad  { border-color: rgba(224,82,82,.36);   background: linear-gradient(180deg, rgba(224,82,82,.07), transparent 70%), var(--surface); }
+
+.status-verdict-head { display: flex; align-items: flex-start; gap: 13px; }
+.status-verdict-glyph {
+  flex: none; width: 26px; height: 26px; border-radius: 50%;
+  display: grid; place-items: center;
+  font-size: 14px; font-weight: 700; line-height: 1;
+  margin-top: 2px;
+}
+.status-verdict.ok   .status-verdict-glyph { background: rgba(82,196,122,.16);  color: var(--green); }
+.status-verdict.warn .status-verdict-glyph { background: rgba(201,168,76,.16);  color: var(--gold2); }
+.status-verdict.bad  .status-verdict-glyph { background: rgba(224,82,82,.16);   color: var(--red); }
+
+.status-verdict-copy { flex: 1; min-width: 0; }
+.status-verdict-copy h2 { font-size: 19px; font-weight: 600; line-height: 1.35; margin: 0; }
+.status-verdict-copy p { font-size: 12.5px; color: var(--muted); margin: 4px 0 0; }
+.status-tech-toggle { flex: none; }
+
+.status-issues { list-style: none; margin: 13px 0 0; padding: 11px 0 0; border-top: 1px solid var(--border); }
+.status-issue {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 9px;
+  padding: 7px 0; font-size: 13.5px; line-height: 1.5;
+}
+.status-issue + .status-issue { border-top: 1px solid var(--faint); }
+.status-issue-mark { flex: none; width: 6px; height: 6px; border-radius: 50%; }
+.status-issue-mark.warn { background: var(--gold); }
+.status-issue-mark.bad  { background: var(--red); }
+.status-issue-text { flex: 1; min-width: 180px; }
+.status-issue-actions { display: flex; gap: 6px; flex: none; }
+
+/* Card body rows. Sentences, not table cells: the point of the rewrite is that
+   a row reads as one statement instead of five columns to cross-reference. */
+.plain-row { padding: 10px 0; }
+.plain-row + .plain-row { border-top: 1px solid var(--faint); }
+/* The first row sits right under the card's h3, not at the top of the card. */
+.status-card h3 + .plain-row { padding-top: 2px; }
+.plain-row-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+/* .status-dot carries its own right margin for the table rows it was built
+   for; inside a flex row the gap already does that job. */
+.plain-row-head .status-dot { margin-right: 0; }
+.plain-row-head b { font-size: 13.5px; font-weight: 600; }
+.plain-row-when { margin-left: auto; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.plain-row-btn { margin-left: auto; }
+.plain-row-sub { font-size: 12.5px; color: var(--text); margin-top: 3px; padding-left: 14px; }
+.plain-row-why { font-size: 11.5px; color: var(--muted); margin-top: 2px; padding-left: 14px; }
+
+/* 技術細節：折疊而非刪除。debug 的時候原本那些數字一個都不能少。 */
+.status-tech {
+  margin-top: 7px; padding: 6px 8px; border-left: 2px solid var(--border2);
+  background: rgba(0,0,0,.16); border-radius: 0 6px 6px 0;
+  font-size: 11px; line-height: 1.65; color: var(--muted);
+  word-break: break-all;
+}
+.status-tech .mono { font-family: 'Fira Code', ui-monospace, monospace; color: var(--text); }
+.plain-row .status-tech { margin-left: 14px; }
+
+.status-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); gap: 14px; }
+.status-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 15px 17px 13px;
+}
+/* These headings are now Chinese sentences ("每天自動幫你做的事"), not field
+   labels — uppercase small-caps treatment made them read as machine output. */
+.status-card h3 {
+  font-size: 14px; letter-spacing: .01em;
+  color: var(--text); margin: 0 0 10px; font-weight: 600;
+}
+.status-dot {
+  display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  margin-right: 7px; vertical-align: middle;
+}
+.status-dot.ok { background: var(--green); }
+.status-dot.warn { background: var(--gold); }
+.status-dot.bad { background: var(--red); }
+.status-line { font-size: 12.5px; line-height: 1.9; }
+.status-action { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; margin-top: 11px; font-size: 12.5px; }
+.bad-text { color: var(--red); }
+.muted-cell { color: var(--muted); }
+
+.mini-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.mini-table th {
+  text-align: left; font-weight: 600; color: var(--muted);
+  padding: 5px 8px 5px 0; border-bottom: 1px solid var(--border); white-space: nowrap;
+}
+.mini-table td { padding: 6px 8px 6px 0; border-bottom: 1px solid var(--faint); vertical-align: top; }
+.mini-table tr:last-child td { border-bottom: 0; }
+.mini-table .mono { font-family: 'Fira Code', ui-monospace, monospace; }
+
+.chip {
+  display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 999px;
+  background: var(--faint); color: var(--muted); margin-right: 4px;
+}
+.chip.ok { color: var(--green); }
+.chip.bad { color: var(--red); }
+
+/* Failure categories are colour-coded because the whole point of classifying
+ * them is that 「被限流」 and 「票尚未開賣」 demand opposite responses. */
+.cat-chip { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--faint); color: var(--muted); }
+.cat-rate_limited, .cat-soft_blocked { background: rgba(220, 38, 38, .12); color: var(--red); }
+.cat-connection { background: rgba(249, 115, 22, .12); color: var(--gold); }
+.cat-not_on_sale, .cat-no_flights { background: var(--faint); color: var(--muted); }
+.cat-invalid_price, .cat-error { background: rgba(220, 38, 38, .1); color: var(--red); }
+
+/* ---------- alert rule editor ---------- */
+
+.alert-form { display: flex; flex-direction: column; gap: 3px; }
+.alert-row {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 8px 2px; font-size: 13.5px; cursor: pointer;
+}
+.alert-row input[type="checkbox"] { margin-top: 3px; flex: none; }
+.alert-row span { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.alert-row b { font-weight: 600; }
+.alert-row i { font-style: normal; font-size: 11.5px; color: var(--muted); flex-basis: 100%; }
+.alert-num {
+  width: 62px; padding: 3px 7px; border: 1px solid var(--border);
+  border-radius: 6px; background: var(--bg); color: var(--text); font-size: 13px;
+}
+.alert-sep { border: 0; border-top: 1px solid var(--border); margin: 8px 0; }
+.alert-foot { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; font-size: 11.5px; }
+.alert-channel.ok { color: var(--green); }
+.alert-channel.bad { color: var(--red); }
+.alert-sent { color: var(--muted); }
+
+.skeleton-block {
+  height: 160px; border-radius: var(--radius);
+  background: linear-gradient(90deg, var(--faint) 25%, var(--surface) 50%, var(--faint) 75%);
+  background-size: 200% 100%;
+  animation: skeleton 1.3s ease-in-out infinite;
+}
+@keyframes skeleton { to { background-position: -200% 0; } }
+
+/* ---------- header utilities ----------
+   樣式住在 styles.css 的 redesign 層（跟主導覽同一套膠囊語言）；
+   這裡只留手機版的收起。 */
+
+@media (max-width: 720px) {
+  .today-grid, .status-grid { grid-template-columns: 1fr; }
+  #toast-host { left: 14px; right: 14px; max-width: none; }
+  .header-utils { display: none; }
+}

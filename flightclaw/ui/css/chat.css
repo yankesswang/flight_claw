@@ -1,0 +1,232 @@
+  #fcChatFab {
+    position: fixed; right: 18px; bottom: 18px; z-index: 400;
+    width: 54px; height: 54px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 24px; cursor: pointer; user-select: none;
+    background: linear-gradient(135deg, var(--gold), var(--gold2));
+    color: #1a1a10; border: 1px solid var(--border2);
+    box-shadow: 0 6px 24px rgba(0,0,0,.45);
+    transition: transform .15s ease;
+  }
+  #fcChatFab:hover { transform: scale(1.06); }
+
+  #fcChatPanel {
+    position: fixed; right: 18px; bottom: 84px; z-index: 401;
+    width: 400px; max-width: calc(100vw - 36px);
+    height: min(72vh, 640px);
+    display: flex; flex-direction: column;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 14px; overflow: hidden;
+    box-shadow: 0 12px 48px rgba(0,0,0,.55);
+  }
+  #fcChatPanel[hidden] { display: none; }
+
+  .fc-chat-head {
+    display: flex; align-items: center; gap: 8px;
+    padding: 10px 14px; border-bottom: 1px solid var(--border);
+    background: var(--card);
+  }
+  .fc-chat-head .t { font-weight: 700; color: var(--text); font-size: 14px; }
+  .fc-chat-head .m {
+    font-size: 10px; color: var(--muted); border: 1px solid var(--border);
+    border-radius: 99px; padding: 1px 8px; margin-right: auto;
+  }
+  .fc-chat-head button {
+    background: none; border: none; color: var(--muted); cursor: pointer;
+    font-size: 14px; padding: 4px 6px; border-radius: 6px;
+  }
+  .fc-chat-head button:hover { color: var(--text); background: var(--faint); }
+
+  #fcChatMsgs {
+    flex: 1; overflow-y: auto; padding: 14px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .fc-msg { max-width: 86%; line-height: 1.55; font-size: 13px;
+            padding: 9px 12px; border-radius: 12px; word-break: break-word; }
+  .fc-msg.user {
+    align-self: flex-end; color: #1a1a10;
+    background: linear-gradient(135deg, var(--gold), var(--gold2));
+    border-bottom-right-radius: 4px;
+  }
+  .fc-msg.bot {
+    align-self: flex-start; color: var(--text);
+    background: var(--card); border: 1px solid var(--border);
+    border-bottom-left-radius: 4px;
+  }
+  .fc-msg.bot.err { border-color: var(--red); color: var(--red); }
+  .fc-msg.bot a { color: var(--gold2); text-decoration: underline; }
+  .fc-msg.bot code {
+    background: var(--faint); border-radius: 4px; padding: 0 4px; font-size: 12px;
+  }
+  .fc-acts { align-self: flex-start; display: flex; flex-wrap: wrap; gap: 4px; max-width: 86%; }
+  .fc-acts .chip {
+    font-size: 10.5px; color: var(--muted); background: var(--faint);
+    border: 1px solid var(--border); border-radius: 99px; padding: 2px 8px;
+  }
+  .fc-acts .chip.bad { color: var(--red); border-color: var(--red); }
+
+  .fc-typing { align-self: flex-start; display: flex; gap: 4px; padding: 10px 14px; }
+  .fc-typing i {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--muted);
+    animation: fcBlink 1.2s infinite;
+  }
+  .fc-typing i:nth-child(2) { animation-delay: .2s; }
+  .fc-typing i:nth-child(3) { animation-delay: .4s; }
+  @keyframes fcBlink { 0%,80%,100% { opacity: .25 } 40% { opacity: 1 } }
+
+  #fcChatSugs { display: flex; flex-direction: column; gap: 6px; padding: 0 14px 10px; }
+  #fcChatSugs button {
+    text-align: left; font-size: 12px; color: var(--muted); cursor: pointer;
+    background: var(--faint); border: 1px dashed var(--border2);
+    border-radius: 10px; padding: 8px 10px;
+  }
+  #fcChatSugs button:hover { color: var(--text); border-color: var(--gold); }
+
+  .fc-chat-input {
+    display: flex; gap: 8px; padding: 10px 12px;
+    border-top: 1px solid var(--border); background: var(--card);
+  }
+  .fc-chat-input textarea {
+    flex: 1; resize: none; max-height: 96px; font-size: 13px; line-height: 1.4;
+    background: var(--surface); color: var(--text);
+    border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px;
+    font-family: inherit; outline: none;
+  }
+  .fc-chat-input textarea:focus { border-color: var(--gold); }
+  .fc-chat-input button {
+    align-self: flex-end; height: 36px; padding: 0 14px; font-size: 13px; font-weight: 700;
+    background: linear-gradient(135deg, var(--gold), var(--gold2)); color: #1a1a10;
+    border: none; border-radius: 10px; cursor: pointer;
+  }
+  .fc-chat-input button:disabled { opacity: .45; cursor: default; }
+
+  /* 訊息複製鈕：聊天泡泡左下角（hover 顯示，觸控裝置常駐半透明） */
+  .fc-msg { position: relative; }
+  .fc-copy {
+    position: absolute; bottom: 3px; left: 3px;
+    width: 22px; height: 22px; padding: 0; border-radius: 6px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 11px; line-height: 1; cursor: pointer;
+    background: var(--surface); color: var(--muted);
+    border: 1px solid var(--border);
+    opacity: 0; transition: opacity .12s;
+  }
+  .fc-msg:hover .fc-copy, .fc-copy:focus-visible { opacity: 1; }
+  .fc-copy:hover { color: var(--text); border-color: var(--border2); }
+  .fc-msg.user .fc-copy {
+    background: rgba(255,255,255,.4); color: #1a1a10; border-color: rgba(0,0,0,.2);
+  }
+  .fc-copy.copied { opacity: 1; color: var(--green); border-color: var(--green); background: var(--surface); }
+  @media (hover: none) { .fc-copy { opacity: .55; } }
+
+  /* 主頁對話紀錄的複製鈕（帶文字標籤，時間戳旁） */
+  .ai-copy {
+    margin-left: 8px; padding: 2px 8px; font-size: 10.5px; border-radius: 6px;
+    background: var(--faint); color: var(--muted); border: 1px solid var(--border);
+    cursor: pointer; line-height: 1.4;
+  }
+  .ai-copy:hover { color: var(--text); border-color: var(--border2); }
+  .ai-copy.copied { color: var(--green); border-color: var(--green); }
+
+  /* markdown 渲染 block（聊天泡泡與主頁對話紀錄共用） */
+  .md-p { margin: 1px 0; }
+  .md-gap { height: 7px; }
+  .md-h {
+    font-weight: 700; color: var(--gold2);
+    margin: 6px 0 3px; font-size: 12.5px; letter-spacing: .02em;
+  }
+  .md-li {
+    position: relative; padding-left: 15px; margin: 2.5px 0;
+  }
+  .md-li::before {
+    content: '•'; position: absolute; left: 2px; color: var(--gold);
+  }
+  .md-li.md-num { padding-left: 2px; }
+  .md-li.md-num::before { content: none; }
+  .md-hr { height: 1px; background: var(--border); margin: 8px 0; }
+
+  /* reference 連結膠囊（聊天泡泡與主頁對話紀錄共用） */
+  .fc-refs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .fc-refs a {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 11.5px; text-decoration: none; color: var(--gold2);
+    background: rgba(201,168,76,.08); border: 1px solid var(--border2);
+    border-radius: 99px; padding: 5px 11px; line-height: 1.2;
+  }
+  .fc-refs a:hover { border-color: var(--gold); background: rgba(201,168,76,.16); }
+  .fc-msg + .fc-refs { align-self: flex-start; max-width: 86%; margin-top: -4px; }
+
+  /* ===== AI 助理主頁分頁 ===== */
+  .ai-set-actions { display: flex; gap: 10px; align-items: center; }
+  .ai-log-actions { display: flex; gap: 8px; }
+  #ai-log { display: flex; flex-direction: column; margin-top: 4px; }
+  .ai-day {
+    display: flex; align-items: center; gap: 10px;
+    margin: 16px 0 8px; color: var(--muted); font-size: 11px; letter-spacing: .08em;
+  }
+  .ai-day::before, .ai-day::after { content: ''; flex: 1; height: 1px; background: var(--border); }
+  .ai-row { display: flex; gap: 10px; padding: 8px 4px; align-items: flex-start; }
+  .ai-role {
+    flex: 0 0 auto; width: 28px; height: 28px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center; font-size: 13px;
+    border: 1px solid var(--border); background: var(--faint);
+  }
+  .ai-row.user .ai-role { background: rgba(201,168,76,.14); border-color: var(--gold); }
+  .ai-body { flex: 1; min-width: 0; }
+  .ai-text { font-size: 13px; line-height: 1.65; color: var(--text); word-break: break-word; }
+  .ai-row.user .ai-text { color: var(--gold2); font-weight: 600; }
+  .ai-text a { color: var(--gold2); }
+  .ai-text code { background: var(--faint); border-radius: 4px; padding: 0 4px; font-size: 12px; }
+  .ai-time { font-size: 10.5px; color: var(--muted); margin-top: 3px; }
+  .ai-empty {
+    padding: 36px 10px; text-align: center; color: var(--muted); font-size: 13px;
+    display: flex; flex-direction: column; gap: 14px; align-items: center;
+  }
+
+  /* 助理設定收合（不常改，預設收起） */
+  #ai-settings-fold summary { list-style: none; cursor: pointer; }
+  #ai-settings-fold summary::-webkit-details-marker { display: none; }
+  #ai-settings-fold summary:hover .panel-title { color: var(--gold2); }
+  #ai-settings-fold .panel-title .ai-sess-arrow {
+    display: inline-block; margin-right: 7px; vertical-align: 1px;
+  }
+  #ai-settings-fold[open] .panel-title .ai-sess-arrow { transform: rotate(90deg); }
+  .ai-fold-hint {
+    color: var(--muted); font-size: 11px; white-space: nowrap; align-self: center;
+  }
+  #ai-settings-fold .form-grid { margin-top: 12px; }
+
+  /* session 收合卡片：一段對話一張，點標題展開 */
+  .ai-sess {
+    border: 1px solid var(--border); border-radius: 10px;
+    margin: 8px 0; background: var(--card); overflow: hidden;
+  }
+  .ai-sess summary {
+    list-style: none; cursor: pointer;
+    display: flex; align-items: center; gap: 8px;
+    padding: 11px 13px; font-size: 12.5px; color: var(--text);
+  }
+  .ai-sess summary::-webkit-details-marker { display: none; }
+  .ai-sess summary:hover { background: var(--faint); }
+  .ai-sess-arrow {
+    color: var(--muted); font-size: 10px; flex: 0 0 auto;
+    transition: transform .15s ease;
+  }
+  .ai-sess[open] .ai-sess-arrow { transform: rotate(90deg); }
+  .ai-sess-title {
+    flex: 1; min-width: 0; font-weight: 600;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .ai-sess-live {
+    flex: 0 0 auto; font-size: 10px; color: var(--green);
+    border: 1px solid var(--green); border-radius: 99px; padding: 1px 7px;
+  }
+  .ai-sess-meta { flex: 0 0 auto; color: var(--muted); font-size: 11px; white-space: nowrap; }
+  .ai-sess-body { padding: 2px 13px 10px; border-top: 1px solid var(--border); }
+
+  @media (max-width: 640px) {
+    #fcChatPanel {
+      right: 0; bottom: 0; width: 100vw; max-width: 100vw;
+      height: 100dvh; border-radius: 0; border: none;
+    }
+  }

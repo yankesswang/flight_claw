@@ -1,0 +1,190 @@
+/* API 花費（目前只計 LLM）。
+
+   沿用系統狀態那一套（.status-verdict / .status-card / .mini-table）：兩頁回答
+   的是同一種問題 ——「有沒有事要我知道」—— 只是一頁講服務活不活著，一頁講錢。
+
+   這頁自己的東西只有四樣：KPI 磁磚、排行長條、每日直方圖（含日均虛線），
+   以及把「排程自動」染成金色 —— 跟系統狀態頁「這件事你可能要處理」同一個
+   顏色，因為它要引起的正是同一種注意。 */
+
+.usage-ranges { display: flex; gap: 6px; flex: none; }
+
+/* ---------- KPI 磁磚 ---------- */
+
+.usage-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.usage-kpi {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px 12px;
+  min-width: 0;
+}
+/* 總花費那格微微亮一點：整頁只有一個數字值得先看，就是它。 */
+.usage-kpi.accent {
+  border-color: rgba(201, 168, 76, .34);
+  background: linear-gradient(180deg, rgba(201, 168, 76, .07), transparent 70%), var(--card);
+}
+
+.usage-kpi-label {
+  font-size: 11px; color: var(--muted); letter-spacing: .05em;
+  text-transform: uppercase;
+}
+.usage-kpi-value {
+  font-family: 'Fira Code', ui-monospace, monospace;
+  font-size: 24px; font-weight: 600; line-height: 1.25;
+  margin-top: 4px; font-variant-numeric: tabular-nums;
+}
+.usage-kpi.accent .usage-kpi-value { color: var(--gold2); }
+.usage-kpi-sub {
+  font-size: 11.5px; color: var(--muted); margin-top: 3px; line-height: 1.5;
+}
+
+/* ---------- 卡片版面 ---------- */
+
+.usage-grid { margin-top: 14px; }
+/* 每日走勢與 subject 表要橫著看才有意義，不跟其他卡片並排。 */
+.usage-card-wide { grid-column: 1 / -1; }
+
+.usage-card-copy {
+  font-size: 11.5px; color: var(--muted); margin: -4px 0 10px; line-height: 1.6;
+}
+
+/* ---------- 排行長條（誰花的／用哪個模型） ---------- */
+
+.usage-rank-row { padding: 9px 0; }
+.usage-rank-row + .usage-rank-row { border-top: 1px solid var(--faint); }
+
+.usage-rank-head {
+  display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px;
+}
+.usage-rank-head b { font-size: 13px; font-weight: 600; min-width: 0; }
+.usage-rank-head b.mono { font-family: 'Fira Code', ui-monospace, monospace; font-size: 12.5px; }
+
+.usage-rank-amount {
+  margin-left: auto; flex: none;
+  font-family: 'Fira Code', ui-monospace, monospace;
+  font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.usage-rank-amount i {
+  font-style: normal; font-weight: 400; font-size: 11px;
+  color: var(--muted); margin-left: 7px;
+}
+
+.usage-rank-sub {
+  font-size: 11.5px; color: var(--muted); margin-top: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-auto {
+  background: rgba(201, 168, 76, .15);
+  color: var(--gold2);
+}
+
+.usage-bar {
+  display: block; width: 100%; height: 6px; border-radius: 999px;
+  background: var(--faint); overflow: hidden;
+}
+.usage-bar-fill {
+  display: block; height: 100%; border-radius: 999px;
+  background: var(--blue);
+}
+/* 排程自己跑掉的錢用金色 —— 要引起的注意跟狀態頁的警示同一種。 */
+.usage-bar-fill.auto { background: var(--gold); }
+.usage-bar-fill.model { background: var(--green); opacity: .85; }
+
+/* ---------- 每天 ---------- */
+
+.usage-chart-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.usage-chart-legend {
+  margin-left: auto; display: flex; gap: 14px;
+  font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.usage-dot, .usage-dash { display: inline-block; vertical-align: middle; margin-right: 5px; }
+.usage-dot { width: 7px; height: 7px; border-radius: 2px; background: var(--blue); }
+.usage-dot.peak { background: var(--gold2); }
+.usage-dash {
+  width: 12px; height: 0; border-top: 1px dashed var(--muted);
+}
+
+.usage-days {
+  position: relative;
+  display: flex; align-items: flex-end; justify-content: space-between; gap: 3px;
+  height: 92px; margin-top: 6px;
+  /* 基線：沒花錢的日子沒有柱子，有一條線才看得出那裡是一天而不是一段空白。 */
+  border-bottom: 1px solid var(--faint);
+}
+.usage-day {
+  /* max-width 是為了 7 天檢視：沒有上限的話七根會各佔 200px，變成色塊而不是
+     走勢。配上 space-between，頭尾兩根仍然貼齊下面的日期軸。 */
+  flex: 1 1 0; min-width: 3px; max-width: 56px; height: 100%;
+  display: flex; align-items: flex-end;
+  cursor: default;
+}
+.usage-day-fill {
+  width: 100%; border-radius: 2px 2px 0 0;
+  background: var(--blue); opacity: .72;
+  transition: opacity .15s ease;
+}
+.usage-day:hover .usage-day-fill { opacity: 1; }
+/* 最高的那根染成金色，跟圖例的「峰值」對得上 —— 這張圖要回答的第一個問題
+   就是「錢是不是某一天噴掉的」。 */
+.usage-day.peak .usage-day-fill { background: var(--gold2); opacity: .95; }
+
+/* 日均虛線：柱子跟日均一比，「今天算多還是算少」就不用心算。 */
+.usage-avg-line {
+  position: absolute; left: 0; right: 0; height: 0;
+  border-top: 1px dashed rgba(139, 146, 127, .55);
+  pointer-events: none;
+}
+
+.usage-days-axis {
+  display: flex; justify-content: space-between;
+  font-size: 10.5px; color: var(--muted); margin-top: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 標籤與註記 ---------- */
+
+.usage-note {
+  font-size: 11px; color: var(--muted); line-height: 1.7;
+  margin-top: 8px; padding-left: 10px; border-left: 2px solid var(--border2);
+}
+.usage-note-lead { margin: 10px 0 12px; font-size: 11.5px; }
+.usage-note .mono { font-family: 'Fira Code', ui-monospace, monospace; color: var(--text); }
+
+.usage-subject-tag {
+  font-style: normal; font-size: 10.5px; color: var(--muted);
+  margin-left: 6px;
+}
+
+/* ---------- 折疊區 ---------- */
+
+.usage-fold {
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--surface); padding: 0 17px; margin-top: 14px;
+}
+.usage-fold > summary {
+  cursor: pointer; padding: 13px 0; font-size: 13.5px; font-weight: 600;
+  list-style: none;
+}
+.usage-fold > summary::-webkit-details-marker { display: none; }
+.usage-fold > summary::before { content: '▸ '; color: var(--muted); font-size: 11px; }
+.usage-fold[open] > summary { border-bottom: 1px solid var(--border); }
+.usage-fold[open] > summary::before { content: '▾ '; }
+.usage-fold > *:last-child { margin-bottom: 15px; }
+.usage-fold .mini-table { margin-top: 11px; }
+
+.usage-recent tr.usage-failed td { opacity: .62; }
+
+@media (max-width: 720px) {
+  .usage-ranges { width: 100%; margin-top: 8px; }
+  .usage-kpis { grid-template-columns: repeat(2, 1fr); }
+  .usage-kpi-value { font-size: 20px; }
+  .usage-chart-legend { margin-left: 0; }
+}

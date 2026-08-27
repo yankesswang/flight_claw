@@ -32,13 +32,14 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 
 try:
-    from . import airports, holidays, settings
+    from . import airports, holidays, settings, usage
     from .database import get_setting
     from .scripts.env_config import env_str
 except ImportError:  # loaded via sys.path, which is how every entry point runs
     import airports
     import holidays
     import settings
+    import usage
     from database import get_setting
     from env_config import env_str
 
@@ -220,6 +221,107 @@ TOOL_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_stays",
+            "description": (
+                "找住宿。回傳依「適合度」排序的候選（位置／價格分位／評分／條件），"
+                "以及那幾天的價格帶。使用者說「找飯店」「住哪裡」「住宿多少錢」時用這個。"
+                "務必先確認人數與房數 —— 住宿是按房計價，跟機票按人計價相反。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "city": {"type": "string", "description": "城市名、城市代碼或機場代碼（東京 / TYO / NRT 都可）"},
+                    "checkin": {"type": "string", "description": "入住日 YYYY-MM-DD"},
+                    "checkout": {"type": "string", "description": "退房日 YYYY-MM-DD"},
+                    "adults": {"type": "integer", "description": "住幾個人（沒說就問，不要假設）"},
+                    "area_id": {"type": "string", "description": "住宿區域 id，如 OSA:namba。不確定就省略"},
+                    "budget_nightly": {"type": "number", "description": "每晚預算上限 TWD"},
+                    "limit": {"type": "integer", "description": "回幾間，預設 3"}
+                },
+                "required": ["city", "checkin", "checkout"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "track_stay",
+            "description": (
+                "把一間旅館加入每日追蹤（釘選）。可用 flight_id 綁到已追蹤的機票，"
+                "這樣那趟行程就能算出機票＋住宿的總成本。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "property_id": {"type": "string", "description": "search_stays 回傳的 property_id"},
+                    "city": {"type": "string"},
+                    "checkin": {"type": "string"},
+                    "checkout": {"type": "string"},
+                    "adults": {"type": "integer"},
+                    "rooms": {"type": "integer"},
+                    "target_nightly": {"type": "number", "description": "每晚目標價 TWD"},
+                    "flight_id": {"type": "string", "description": "要綁的機票追蹤 id（可省略）"}
+                },
+                "required": ["property_id", "city", "checkin", "checkout"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "record_booking",
+            "description": (
+                "記錄使用者已經訂了哪一間、訂在多少錢、免費取消到哪天。"
+                "有了這筆資料，之後價格跌破時系統才會通知「可改訂省 X 元」——"
+                "這是住宿功能最值錢的一件事。使用者說「我訂了」就呼叫。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "stay_track_id": {"type": "string", "description": "track_stay 回傳的 id；不知道就先 list_stays"},
+                    "booked_price": {"type": "number", "description": "每晚訂到的價格"},
+                    "currency": {"type": "string", "description": "幣別，預設 TWD"},
+                    "free_cancel_until": {"type": "string", "description": "免費取消截止日 YYYY-MM-DD"},
+                    "platform": {"type": "string", "description": "訂房平台，如 Booking.com、Agoda"}
+                },
+                "required": ["stay_track_id", "booked_price"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_stays",
+            "description": "列出目前的住宿追蹤，含最新每晚價、建議動作與免費取消期限。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "flight_id": {"type": "string", "description": "只列綁在這個機票追蹤上的住宿"}
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "trip_cost",
+            "description": (
+                "一趟行程的總成本：機票（按人）＋住宿（按房×晚）。"
+                "使用者問「這趟總共多少」「加住宿要多少」時用這個。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "flight_id": {"type": "string", "description": "已追蹤的機票 id"},
+                    "adults": {"type": "integer", "description": "幾個人，預設用設定值"}
+                },
+                "required": ["flight_id"],
+            },
+        },
+    },
 ]
 
 # 動作膠囊（前端顯示用）的中文標籤
@@ -238,9 +340,15 @@ _ACTION_LABELS = {
     "untrack_flight": lambda a: f"🗑️ 移除 {a.get('flight_id', '')}",
     "list_boards": lambda a: "🗂️ 讀取版面",
     "get_price_history": lambda a: f"📈 價格歷史 {a.get('flight_id', '')}",
+    "search_stays": lambda a: "🏨 找住宿 {} {}~{}".format(
+        a.get("city", "?"), a.get("checkin", ""), a.get("checkout", "")),
+    "track_stay": lambda a: f"📌 追蹤住宿 {a.get('property_id', '')}",
+    "record_booking": lambda a: "🧾 記錄訂房 NT${:,.0f}".format(a.get("booked_price") or 0),
+    "list_stays": lambda a: "🏨 讀取住宿追蹤",
+    "trip_cost": lambda a: f"🧮 總成本 {a.get('flight_id', '')}",
 }
 
-_MUTATING_TOOLS = {"track_flight", "untrack_flight"}
+_MUTATING_TOOLS = {"track_flight", "untrack_flight", "track_stay", "record_booking"}
 
 
 # ---------- System prompt ----------
@@ -288,6 +396,14 @@ def build_system_prompt() -> str:
 6. 移除追蹤前，不知道確切 flight_id 就先 list_tracked 查。
 7. 「值不值得買」用 get_price_history 的 advice 與歷史最低價回答，並說明資料點多寡。
 8. 即時查價每次要 5–20 秒，別呼叫不必要的工具。
+9. 住宿：**問住宿一定先確認人數與房數**。機票按人計價、住宿按房計價，方向相反，
+   猜錯價格會差一倍。使用者沒講就問，不要自己假設兩個人。
+10. 使用者說「我訂了 X 飯店，一晚 Y，可以免費取消到 Z」時，一定要呼叫 record_booking ——
+   沒有這筆資料，之後就算價格跌了也沒辦法告訴他「可以改訂省多少」。
+   免費取消截止日沒講就問一次，那是整個改訂機制的關鍵。
+11. 推薦住宿時把工具回傳的 reasons 照實講（步行幾分、在價格帶哪個位置、評分與評論數），
+   不要說「非常適合您」這種沒有依據的話。工具回 unverifiable 的條件要如實講「這個查不到」。
+12. 住宿報價若標了 is_demo，一定要明講「這是示範資料，不是真實房價」。
 
 輸出格式（嚴格遵守）：
 - 全部用繁體中文；航空公司一律用工具結果裡的中文名，不要自己翻譯或改回英文。
@@ -359,10 +475,23 @@ def _cost_log_path() -> str:
     return os.path.join(log_dir, "flightclaw.jsonl")
 
 
-def _log_cost(input_tokens: int, output_tokens: int, calls: int) -> None:
-    """一則 /api/chat 請求記一行。記帳失敗絕不影響回覆。"""
+def _log_cost(input_tokens: int, output_tokens: int, calls: int,
+              operation: str = "chat.completions") -> None:
+    """一次 LLM 用量記兩本帳。記帳失敗絕不影響回覆。
+
+    兩本是有意的，不是忘了刪：
+      * `flightclaw.jsonl` —— portal 的跨服務「API 花費」頁在讀，格式是跟 AI／
+        Stock digest 對齊的，這裡不能改。
+      * `api_usage` 表 —— FlightClaw 自己的帳，多了 `actor`，才答得出「誰花的」。
+        呼叫端不必說自己是誰，`usage.attribute()` 已經在進入點設好了。
+    """
     if not (input_tokens or output_tokens):
         return
+    usage.record(
+        "openai", operation,
+        units=calls, model=model_name(),
+        input_tokens=input_tokens, output_tokens=output_tokens,
+    )
     now = datetime.now(timezone.utc)
     line = {
         "ts": now.isoformat(),

@@ -1,0 +1,345 @@
+/* 匯率追蹤頁。
+ *
+ * 版面的順序就是閱讀的順序：結論（tag）→ 現在的數字 → 它在一年裡的位置 →
+ * 走勢 → 換成錢是多少 → 什麼情況會通知你。位置條與走勢圖刻意排在金額之前，
+ * 因為「0.1978」這個數字本身不帶任何意義。
+ */
+
+.fx-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 16px;
+  margin: 20px 0;
+}
+
+.fx-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px 13px;
+  box-shadow: var(--shadow-soft, none);
+}
+
+.fx-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.fx-pair { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
+.fx-flag { font-size: 17px; line-height: 1; }
+.fx-pair-code { font-weight: 700; font-size: 14px; letter-spacing: .02em; }
+.fx-pair-arrow { color: var(--muted); margin: 0 3px; font-weight: 400; }
+.fx-pair-label { color: var(--muted); font-size: 12px; }
+.fx-verdict { flex: none; }
+
+/* ---- 主數字 ----
+   一張卡片只能有一個「最大的字」。這裡是匯率本身，右邊是它最近的方向；其餘所有
+   數字都退一級，變成可以掃過去的列。 */
+.fx-hero {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.fx-hero-rate {
+  font-size: 27px;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.fx-hero-unit {
+  color: var(--muted);
+  font-size: 11px;
+  margin-top: 3px;
+}
+
+.fx-hero-side { text-align: right; }
+
+.fx-hero-delta {
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 方向永遠是「箭頭＋數字＋顏色」。只有顏色的話，色覺障礙讀不到方向，
+   而方向是這一格唯一要講的事。 */
+.is-good { color: var(--green); }
+.is-bad  { color: var(--red); }
+
+.fx-flags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+
+.fx-stale {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: rgba(249, 115, 22, .13);
+  color: var(--gold);
+  border: 1px solid rgba(249, 115, 22, .3);
+}
+
+/* ---- 位置條：左端 = 近一年最低（最划算），右端 = 最高 ---- */
+.fx-bar { margin: 0 0 10px; }
+
+.fx-bar-cap {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.fx-bar-cap b { color: var(--text); font-weight: 600; }
+
+.fx-bar-track {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--faint);
+  border: 1px solid var(--border);
+}
+.fx-bar-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--green), var(--blue));
+  opacity: .55;
+}
+.fx-bar-dot {
+  position: absolute;
+  top: 50%;
+  width: 11px;
+  height: 11px;
+  margin-left: -5.5px;
+  border-radius: 50%;
+  background: var(--text);
+  border: 2px solid var(--card);
+  transform: translateY(-50%);
+}
+.fx-bar-ends {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 小圖可點開完整走勢。游標與 hover 是唯一的提示，所以兩者都要有。 */
+.fx-spark {
+  height: 56px;
+  margin: 0 0 10px;
+  cursor: pointer;
+  border-radius: 6px;
+  transition: background .15s ease;
+}
+.fx-spark:hover { background: color-mix(in srgb, var(--faint) 60%, transparent); }
+.fx-spark:focus-visible { outline: 3px solid rgba(37, 99, 235, 0.34); }
+
+/* ---- 變動：標籤在上、數字在下的三格 ----
+   以前這裡是四顆藥丸 chip，看起來像標籤而不像數據，眼睛得逐顆讀完才知道哪個
+   是 30 天。 */
+.fx-deltas {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 1px;
+  background: var(--border);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+
+.fx-delta {
+  background: var(--card);
+  padding: 7px 8px;
+  text-align: center;
+}
+.fx-delta-k { display: block; color: var(--muted); font-size: 11px; }
+.fx-delta-v {
+  display: block;
+  margin-top: 2px;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- 事實列：一行一件事，左標籤右數值 ----
+   取代原本的三段散文（預算兩行＋目標一行＋一句把上面全部重講一遍的摘要）。
+   那句摘要仍然存在，只是搬到詳情視窗 —— 在那裡它是解釋，在卡片上它是重複。 */
+.fx-facts {
+  margin: 0 0 12px;
+  border-top: 1px solid var(--border);
+}
+
+.fx-fact {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+.fx-fact:last-child { border-bottom: 0; }
+
+.fx-fact-k {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+}
+.fx-fact-k .icon { opacity: .75; }
+
+.fx-fact-v {
+  margin: 0;
+  text-align: right;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+.fx-fact-v b { font-weight: 700; font-size: 13.5px; }
+
+.fx-fact-sub { display: block; color: var(--muted); font-size: 11.5px; margin-top: 1px; }
+.fx-fact-warn {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+  color: var(--gold);
+  font-size: 11px;
+  margin-top: 2px;
+}
+.fx-fact-rule { color: var(--text); font-size: 12px; }
+
+/* 未設定的欄位給的是動作，不是一句「你可以去設定」的提示句。 */
+.fx-fact-set {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--blue);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  border-bottom: 1px dashed currentColor;
+}
+.fx-fact-set:hover { opacity: .8; }
+
+.fx-actions { display: flex; gap: 6px; }
+.fx-actions .btn { flex: 1 1 auto; justify-content: center; }
+
+.fx-editor { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 12px; }
+.fx-editor .form-grid { gap: 10px; }
+
+/* ---- 快速換算 ---- */
+.fx-convert-panel { margin-top: 20px; }
+.fx-convert-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+.fx-convert-row input { max-width: 180px; }
+.fx-convert-row select { max-width: 200px; }
+.fx-conv-arrow { color: var(--muted); }
+.fx-convert-result { margin-top: 14px; }
+.fx-conv-main { font-size: 17px; font-variant-numeric: tabular-nums; }
+.fx-conv-rate { color: var(--muted); font-size: 12px; margin-left: 6px; }
+.fx-conv-note { color: var(--muted); font-size: 12.5px; line-height: 1.7; margin-top: 6px; }
+.fx-good { color: var(--green); }
+.fx-bad { color: var(--red); }
+
+/* ---- 即時牌價 ---- */
+.fx-board {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+.fx-board-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.fx-board-code { font-weight: 600; font-size: 13px; }
+.fx-board-label { color: var(--muted); font-size: 12px; flex: 1 1 auto; min-width: 0; }
+.fx-board-rate { font-variant-numeric: tabular-nums; font-size: 13px; }
+.fx-board-tracked { color: var(--muted); font-size: 11.5px; }
+.fx-board-rate.is-cross { color: var(--muted); }
+.fx-board-note {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+  margin-top: 2px;
+}
+
+@media (max-width: 640px) {
+  .fx-cards { grid-template-columns: 1fr; }
+  /* 手指不是游標：卡片上那排動作在手機上要有真的能按的高度。 */
+  .fx-actions .btn { min-height: 40px; }
+  .fx-fact-set { padding: 6px 0; }
+  .fx-convert-row input, .fx-convert-row select { max-width: none; flex: 1 1 140px; }
+}
+
+
+/* ---- 完整走勢視窗 ----
+   外框沿用 .cal-detail-backdrop 與機票 #track-detail 的尺寸邏輯：比卡片大一號、
+   帶座標軸與逐日清單，超過螢幕高度就自己捲。 */
+#fx-detail-backdrop { z-index: 240; }
+
+#fx-detail {
+  position: relative;
+  width: min(820px, 100%);
+  max-height: min(860px, calc(100vh - 40px));
+  overflow: auto;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 24px 70px color-mix(in srgb, var(--text) 22%, transparent);
+}
+
+#fx-detail-title { color: var(--text); font-size: 20px; font-weight: 700; }
+
+.fx-detail-ranges { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 12px; }
+
+.fx-detail-summary {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--faint) 60%, var(--surface));
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.75;
+}
+.fx-detail-summary:empty { display: none; }
+
+.fx-detail-canvas { position: relative; height: 300px; }
+
+@media (max-width: 640px) {
+  #fx-detail { width: 100%; max-height: 86vh; border-radius: 16px 16px 0 0; border-bottom: 0; }
+  .fx-detail-canvas { height: 240px; }
+}
+
+/* 動效只用來表示狀態改變（hover、開合），關掉之後功能完全不受影響。 */
+@media (prefers-reduced-motion: reduce) {
+  .fx-spark { transition: none; }
+}

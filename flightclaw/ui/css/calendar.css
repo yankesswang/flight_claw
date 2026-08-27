@@ -1,0 +1,35 @@
+.hol-list { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+.hol-year-sep {
+  margin: 14px 0 4px; color: var(--muted); font-size: 11px;
+  letter-spacing: .08em; padding-left: 2px;
+}
+.hol-year-sep:first-child { margin-top: 2px; }
+.hol-card {
+  display: flex; align-items: center; gap: 14px;
+  padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--card); cursor: pointer; transition: border-color .12s, background .12s;
+}
+.hol-card:hover, .hol-card:focus-visible { border-color: var(--border2); background: var(--faint); }
+.hol-card.past { opacity: .5; }
+.hol-card.next { border-color: var(--gold); }
+.hol-card-main { flex: 1; min-width: 0; }
+.hol-card-name {
+  font-weight: 700; font-size: 13.5px; color: var(--text);
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.hol-next-badge {
+  font-size: 10px; font-weight: 600; color: var(--green);
+  border: 1px solid var(--green); border-radius: 99px; padding: 1px 8px;
+}
+.hol-card-range { font-size: 12px; color: var(--muted); margin-top: 3px; }
+.hol-card-note { font-size: 11px; color: var(--muted); margin-top: 3px; }
+.hol-days {
+  flex: 0 0 auto; font-size: 11px; color: var(--gold2);
+  border: 1px solid var(--border2); border-radius: 99px; padding: 3px 10px; white-space: nowrap;
+}
+.hol-go { flex: 0 0 auto; }
+.hol-empty { padding: 30px 10px; text-align: center; color: var(--muted); font-size: 13px; }
+@media (max-width: 640px) {
+  .hol-card { flex-wrap: wrap; }
+  .hol-card-main { flex-basis: 100%; }
+}

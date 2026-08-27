@@ -1,0 +1,229 @@
+/* ================= 當地行程 =================
+   一天一張卡，卡裡是一條時間軸。左邊那條線不是裝飾：它把「停在一個點」和
+   「在路上」分成兩種東西，而那正是使用者在看的 —— 一天塞不塞得下，取決於
+   中間那些移動，不是取決於他列了幾個景點。
+
+   估算值一律加 ~ 並用 .itin-est 標灰。接上 Google Routes（M2）之後同一個
+   欄位變成實測值，~ 會自己消失。 */
+
+.itin-head {
+  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.itin-basis {
+  font-size: 12px; color: var(--muted); line-height: 1.6;
+  border-left: 2px solid var(--border2); padding-left: 10px; margin: 10px 0 16px;
+}
+
+/* ---- 候選池：還沒排進哪一天的點 ---- */
+.itin-pool { display: flex; flex-wrap: wrap; gap: 6px; }
+.itin-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: var(--faint); border: 1px solid var(--border);
+  border-radius: 999px; padding: 5px 10px; font-size: 12px;
+  cursor: grab; user-select: none;
+}
+.itin-chip:active { cursor: grabbing; }
+.itin-chip .x { color: var(--muted); cursor: pointer; }
+.itin-chip .x:hover { color: var(--red); }
+
+/* ---- 一天 ---- */
+.itin-day {
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--card); margin-bottom: 14px; overflow: hidden;
+}
+.itin-day.drag-over { border-color: var(--gold); }
+.itin-day-head {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 12px 14px; border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.itin-day-n { font-weight: 700; font-size: 14px; }
+.itin-day-date { font-size: 12px; color: var(--muted); }
+.itin-day-tot { margin-left: auto; font-size: 12px; color: var(--muted); }
+.itin-day-tot b { color: var(--text); font-weight: 600; }
+.itin-day-tot.over { color: var(--red); }
+.itin-win { display: inline-flex; gap: 4px; align-items: center; font-size: 12px; }
+.itin-win input {
+  width: 62px; padding: 2px 4px; font-size: 12px; text-align: center;
+  background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 4px;
+}
+
+.itin-warn {
+  font-size: 12px; line-height: 1.7; color: var(--red);
+  background: rgba(224, 82, 82, 0.08); padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+/* ---- 時間軸 ---- */
+.itin-line { padding: 6px 14px 12px; }
+.itin-stop {
+  display: grid; grid-template-columns: 52px 1fr auto; gap: 10px;
+  align-items: start; padding: 8px 0; position: relative;
+  border-left: 2px solid var(--border2); margin-left: 6px; padding-left: 14px;
+  cursor: grab;
+}
+.itin-stop:active { cursor: grabbing; }
+.itin-stop.dragging { opacity: 0.4; }
+.itin-stop::before {
+  content: ''; position: absolute; left: -6px; top: 16px;
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--gold); border: 2px solid var(--card);
+}
+.itin-stop.unrouted::before { background: var(--muted); }
+.itin-time { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.itin-time .end { display: block; color: var(--muted); font-weight: 400; }
+.itin-name { font-size: 13px; font-weight: 600; }
+.itin-meta { font-size: 11px; color: var(--muted); margin-top: 2px; line-height: 1.6; }
+.itin-flag {
+  display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 4px;
+  font-size: 10px; border: 1px solid var(--border2); color: var(--muted);
+}
+.itin-flag.warn { color: var(--red); border-color: rgba(224, 82, 82, 0.4); }
+.itin-acts { display: flex; gap: 4px; align-items: center; }
+.itin-acts button {
+  background: none; border: none; color: var(--muted); cursor: pointer;
+  font-size: 12px; padding: 2px 4px; border-radius: 4px;
+}
+.itin-acts button:hover { color: var(--text); background: var(--faint); }
+.itin-acts button.on { color: var(--gold); }
+.itin-dwell {
+  width: 46px; padding: 2px 4px; font-size: 11px; text-align: center;
+  background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 4px;
+}
+
+/* 兩個點之間那段路。縮排到圓點右邊，讀起來就是「從這裡走到下一個」。 */
+.itin-leg {
+  margin-left: 6px; padding: 2px 0 2px 14px; border-left: 2px dashed var(--border2);
+  font-size: 11px; color: var(--muted);
+}
+.itin-est { opacity: 0.85; }
+
+.itin-overflow {
+  border-top: 1px dashed var(--border); padding: 10px 14px;
+  background: rgba(201, 168, 76, 0.04);
+}
+.itin-overflow .h { font-size: 12px; font-weight: 600; margin-bottom: 6px; }
+.itin-over-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: 12px; padding: 3px 0;
+}
+.itin-over-row .why { color: var(--muted); font-size: 11px; }
+
+.itin-add {
+  display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
+  padding: 10px 14px; border-top: 1px solid var(--border);
+}
+.itin-add input, .itin-add select {
+  padding: 5px 8px; font-size: 12px; background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 6px;
+}
+.itin-add input.name { flex: 1 1 160px; min-width: 120px; }
+.itin-add input.ll { width: 150px; }
+
+@media (max-width: 720px) {
+  .itin-day-tot { margin-left: 0; width: 100%; }
+  .itin-stop { grid-template-columns: 46px 1fr; }
+  .itin-acts { grid-column: 2; justify-content: flex-start; margin-top: 4px; }
+}
+
+/* ---- 這一輪補上的：區域標籤、吃飯的時間塊、還空著多久 ---- */
+.itin-flag.away { border-color: var(--gold); color: var(--gold); }
+.itin-free { color: var(--muted); }
+.itin-stop.meal { opacity: 0.85; }
+.itin-stop.meal .itin-name { color: var(--muted); font-weight: 500; }
+
+/* ---- 「現在在做什麼」 ---- */
+.itin-prog { padding: 10px 0 4px; }
+.itin-prog-top {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: 12px; color: var(--muted);
+}
+.itin-prog-pct {
+  font-family: 'Fira Code', ui-monospace, monospace; font-size: 13px;
+  color: var(--text); font-variant-numeric: tabular-nums;
+}
+.itin-prog-count, .itin-prog-time { font-variant-numeric: tabular-nums; }
+.itin-prog-time { margin-left: auto; }
+/* 現在在做什麼。等寬字：這一行每 1.5 秒會換一次內容，變寬變窄會讓整塊跳動。 */
+.itin-prog-now {
+  font-size: 12px; color: var(--text); margin-top: 7px; line-height: 1.6;
+  font-family: 'Fira Code', ui-monospace, monospace;
+}
+.itin-prog-hint { font-size: 11px; color: var(--muted); margin-top: 5px; }
+/* 總量還算不出來的時候：跑馬燈，不是停在 0% 的進度條（那看起來像壞掉），
+   也不是一條假的百分比（使用者會照著它決定要不要繼續等）。 */
+.job-progress.indeterminate { position: relative; }
+.job-progress.indeterminate .job-progress-fill {
+  width: 34%; position: absolute; animation: itin-sweep 1.4s ease-in-out infinite;
+}
+@keyframes itin-sweep {
+  0%   { left: -34%; }
+  100% { left: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .job-progress.indeterminate .job-progress-fill { animation: none; width: 100%; opacity: .35; }
+}
+
+/* 編輯模式的地圖比展示模式矮一點：這裡的主角是控制項，地圖是參考。 */
+.itin-day .itmap-embed iframe { height: 240px; }
+.itin-day .itmap { margin-bottom: 10px; }
+
+/* ---- 找餐廳：候選卡 ----
+   卡片要能一眼比較，所以四張並排、每一張的資訊順序固定：
+   名字 → 評分與價位 → Google 的一句介紹 → 動作。
+   照片放左邊固定寬，不讓它撐歪高度。 */
+.meal-pick { margin: 6px 0 4px; }
+.meal-pick-basis {
+  font-size: 11px; color: var(--muted); line-height: 1.7;
+  border-left: 2px solid var(--border2); padding-left: 8px; margin-bottom: 12px;
+}
+.meal-pick-block { margin-bottom: 16px; }
+.meal-pick-head {
+  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+  font-size: 12px; margin-bottom: 7px;
+}
+.meal-pick-slot {
+  padding: 1px 8px; border-radius: 999px; border: 1px solid var(--gold);
+  color: var(--gold); font-size: 11px;
+}
+.meal-pick-near, .meal-pick-q { color: var(--muted); font-size: 11px; }
+.meal-pick-q { margin-left: auto; font-family: 'Fira Code', ui-monospace, monospace; }
+.meal-pick-none { font-size: 12px; color: var(--muted); padding: 6px 0; }
+.meal-pick-cards {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+}
+.meal-card {
+  display: flex; gap: 10px; padding: 9px;
+  border: 1px solid var(--border2); border-radius: 10px;
+}
+.meal-photo {
+  width: 68px; height: 68px; object-fit: cover; border-radius: 8px; flex: none;
+}
+.meal-card-body { min-width: 0; flex: 1; }
+.meal-name { font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+.meal-meta {
+  display: flex; flex-wrap: wrap; gap: 4px 8px; font-size: 11px;
+  align-items: baseline; margin-bottom: 5px;
+}
+.meal-rate { color: var(--gold); font-variant-numeric: tabular-nums; }
+.meal-price { color: var(--text); font-variant-numeric: tabular-nums; }
+.meal-dim { color: var(--muted); }
+/* Google 寫的那句介紹。**要看得出來是誰說的** —— 混在我們的文案裡，
+   使用者會以為兩者都查證過。 */
+.meal-sum {
+  font-size: 11px; color: var(--muted); line-height: 1.7; margin-bottom: 6px;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.meal-acts { display: flex; align-items: center; gap: 8px; }
+.meal-link { font-size: 11px; color: var(--gold); text-decoration: none; }
+.meal-link:hover { text-decoration: underline; }
+
+.meal-pick-all {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin-bottom: 12px; font-size: 11px;
+}

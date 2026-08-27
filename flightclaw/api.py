@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """FlightClaw REST API - run with: python3 api.py"""
 
-import base64
 import os
 import sys
 import time
@@ -27,87 +26,75 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "scr
 
 try:
     from . import airports, settings
+    from . import alerts, backup, fx, jobs, scan_ops, source_health, status as system_status, today as today_mod
     from .database import (
         ChatMessage, FlightOfferSnapshot, PriceHistory, ScanWindow, TrackedFlight,
         get_session, get_setting, init_db, set_setting,
     )
     from .advice import build_price_advice
     from .helpers import build_filters
+    from .flight_links import search_results_url as build_google_flights_url
     from .scripts.search_utils import cheapest_offer, offer_total, search_with_currency
+    from . import stay_api
+    from . import routes_fx, routes_itinerary, routes_plan, routes_trip, routes_usage
+    from . import usage  # noqa: F401 — 讓 create_all 看得到 api_usage
+    from .maps import models as maps_models  # noqa: F401 — 讓 create_all 看得到這三張表
 except ImportError:
     import airports
     import settings
+    import alerts
+    import backup
+    import fx
+    import jobs
+    import scan_ops
+    import source_health
+    import status as system_status
+    import today as today_mod
     from database import (
         ChatMessage, FlightOfferSnapshot, PriceHistory, ScanWindow, TrackedFlight,
         get_session, get_setting, init_db, set_setting,
     )
     from advice import build_price_advice
     from helpers import build_filters
+    from flight_links import search_results_url as build_google_flights_url
     from search_utils import cheapest_offer, offer_total, search_with_currency
+    import stay_api
+    import routes_fx
+    import routes_itinerary
+    import routes_usage
+    import usage  # noqa: F401
+    from maps import models as maps_models  # noqa: F401
+    import routes_plan
+    import routes_trip
 
-# ---------- Exchange rate cache ----------
-
-_fx_cache: dict = {}
-_fx_fetched_at: float = 0
-_FX_TTL = 3600  # refresh every hour
-_DEFAULT_TWD_RATES = {
-    # Fallback rates where 1 foreign currency = X TWD.
-    "TWD": 1.0,
-    "USD": 32.0,
-    "EUR": 35.0,
-    "GBP": 41.0,
-    "JPY": 0.21,
-    "KRW": 0.024,
-    "CNY": 4.4,
-    "HKD": 4.1,
-    "SGD": 23.6,
-    "THB": 0.88,
-}
-
+# ---------- Exchange rate ----------
+#
+# Rates and their provenance live in fx.py. This used to be a module-level dict
+# that fell back to hardcoded constants on any network error and then cached
+# that guess for an hour without telling anyone — see fx.py for why that
+# mattered enough to move.
 
 def get_twd_rates() -> dict:
-    """Return exchange rates where 1 foreign currency = X TWD."""
-    global _fx_cache, _fx_fetched_at
-    if _fx_cache and (time.time() - _fx_fetched_at) < _FX_TTL:
-        return _fx_cache
-    try:
-        req = urllib.request.Request(
-            "https://open.er-api.com/v6/latest/TWD",
-            headers={"User-Agent": "flightclaw/1.0"},
-        )
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = _json.loads(resp.read())
-        if data.get("result") == "success":
-            # data["rates"] gives 1 TWD = X foreign → invert to 1 foreign = X TWD
-            _fx_cache = {k: 1 / v for k, v in data["rates"].items() if v}
-            _fx_fetched_at = time.time()
-    except Exception:
-        pass  # keep stale cache or fallback below
-    if not _fx_cache:
-        # Populate cache with defaults so subsequent calls don't retry the network.
-        _fx_cache = dict(_DEFAULT_TWD_RATES)
-        _fx_fetched_at = time.time()
-    return _fx_cache
+    """Rates where 1 foreign currency = X TWD. Kept for existing callers."""
+    return fx.rates()
 
 
 def to_twd(price: float | None, currency: str) -> int | None:
-    if price is None:
-        return None
-    currency = (currency or "TWD").upper()
-    if currency == "TWD" or (currency == "KRW" and price < 100000):
-        return round(price)
-    rates = get_twd_rates()
-    rate = rates.get(currency)
-    if not rate:
-        return round(price)  # fallback: no conversion
-    return round(price * rate)
+    return fx.to_twd(price, currency)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
-    get_twd_rates()  # warm up cache
-    yield
+    fx.refresh()  # warm the rate cache so the first conversion isn't a fallback
+    # A process killed mid-scan leaves a `running` row that would otherwise
+    # block every future refresh as a duplicate forever.
+    jobs.reconcile_stale_jobs()
+    jobs.ensure_worker()
+    try:
+        yield
+    finally:
+        jobs.stop_worker()
 
 
 app = FastAPI(title="FlightClaw API", lifespan=lifespan)
@@ -148,6 +135,29 @@ class TrackRequest(BaseModel):
 
 class RenameBoardRequest(BaseModel):
     new_name: str
+
+
+class JobRequest(BaseModel):
+    """Queue a background scan. `kind` is one of jobs._flight_ids_for's cases."""
+
+    kind: str = "refresh_all"
+    params: Optional[dict] = None
+
+
+class AlertRuleRequest(BaseModel):
+    """Per-route notification conditions. Every field optional — PATCH semantics.
+
+    `on_drop_pct=0` is how the UI turns the percentage-drop condition off; a
+    null would be indistinguishable from "leave it alone".
+    """
+
+    on_target: Optional[bool] = None
+    on_drop_pct: Optional[float] = None
+    on_new_low: Optional[bool] = None
+    on_buy_now: Optional[bool] = None
+    max_per_day: Optional[int] = None
+    paused: Optional[bool] = None
+    auto_archive: Optional[bool] = None
 
 
 class ScanWindowRequest(BaseModel):
@@ -467,6 +477,7 @@ def list_flights(board: Optional[str] = None):
             flight_id: {"count": count, "minimum": minimum}
             for flight_id, count, minimum in aggregates
         }
+        rules_by_flight = alerts.rules_for(flight_ids)
         return [
             _serialize_tracked(
                 flight,
@@ -474,6 +485,7 @@ def list_flights(board: Optional[str] = None):
                 history_count=aggregate_by_flight.get(flight.id, {}).get("count", 0),
                 cheapest_raw=aggregate_by_flight.get(flight.id, {}).get("minimum"),
                 include_history_urls=False,
+                alert_rule=rules_by_flight[flight.id],
             )
             for flight in flights
         ]
@@ -527,16 +539,29 @@ def track_flight(req: TrackRequest):
         )
         session.add(tracked)
         if _valid_price(best_price):
+            conversion = fx.convert(best_price, currency)
             session.add(PriceHistory(
                 flight_id=route_id,
                 timestamp=now,
                 best_price=best_price,
                 airline=airline,
                 booking_url=booking_url,
+                currency=currency,
+                price_twd=conversion.twd,
+                fx_rate=conversion.rate,
+                fx_source=conversion.fx_source,
+                source="live_search",
             ))
         session.commit()
         session.refresh(tracked)
-        return _serialize_tracked(tracked)
+        payload = _serialize_tracked(tracked)
+    # Give the new route its own notification rules straight away, so the card
+    # can state what will actually notify you instead of "global defaults".
+    alerts.ensure_rule(route_id)
+    payload["alert_rule"] = alerts.get_rule(route_id)
+    payload["alert_summary"] = alerts.describe(payload["alert_rule"])
+    payload["next_scan"] = _next_scan_hint()
+    return payload
 
 
 @app.delete("/api/flights/{flight_id:path}")
@@ -634,79 +659,73 @@ def get_flight_history(flight_id: str):
         return _serialize_tracked(flight)
 
 
-@app.post("/api/flights/check")
-def check_prices():
-    with get_session() as session:
-        flights = session.query(TrackedFlight).all()
-        if not flights:
-            return {"results": []}
+@app.post("/api/flights/check", status_code=202)
+def check_prices(board: Optional[str] = None):
+    """Queue a refresh of every tracked route and return immediately.
 
-        now = datetime.now(timezone.utc)
-        output = []
+    This used to walk the routes inline — one Google Flights round-trip each,
+    with the browser holding the connection the whole time. At 273 tracked
+    routes that is minutes of held request and a guaranteed proxy timeout, and
+    nothing stopped a second click from doubling the request rate against the
+    endpoint that rate-limits hardest. Now it enqueues; poll /api/jobs/{id}.
+    """
+    kind = "refresh_board" if board and board != "全部" else "refresh_all"
+    job, created = jobs.enqueue(kind, {"board": board} if board else {})
+    return {
+        "job": job,
+        "created": created,
+        # False means an equivalent scan was already running and *that* job is
+        # returned — the UI shows its progress rather than starting a second.
+        "duplicate": not created,
+        "message": "已排入背景掃描" if created else "已有掃描在執行中，顯示該任務進度",
+    }
 
-        for flight in flights:
-            try:
-                filters = build_filters(
-                    flight.origin, flight.destination, flight.date,
-                    flight.return_date, flight.cabin, flight.stops,
-                )
-                results, currency = search_with_currency(filters, top_n=1, interactive=True)
-            except Exception as e:
-                output.append({"id": flight.id, "error": str(e)})
-                continue
 
-            if not results:
-                output.append({"id": flight.id, "error": "No results found"})
-                continue
+@app.post("/api/jobs", status_code=202)
+def create_job(req: "JobRequest"):
+    job, created = jobs.enqueue(req.kind, req.params or {})
+    return {"job": job, "created": created, "duplicate": not created}
 
-            result, token = cheapest_offer(results)
-            if result is None:
-                output.append({"id": flight.id, "error": "Invalid price returned"})
-                continue
-            price, airline = _extract_price_and_airline(result)
-            if not _valid_price(price):
-                output.append({"id": flight.id, "error": "Invalid price returned"})
-                continue
-            booking_url = _flight_link(
-                flight.origin,
-                flight.destination,
-                flight.date,
-                flight.return_date,
-                currency,
-                token,
-            )
-            # Only one-way results go into the exact-offer cache; a round-trip leg
-            # has no standalone fare to store under its own date.
-            if not isinstance(result, tuple):
-                _store_exact_offer_snapshots([
-                    (flight.origin, flight.destination, flight.date, result, currency, booking_url),
-                ])
 
-            flight.price_history.append(
-                PriceHistory(
-                    flight_id=flight.id,
-                    timestamp=now,
-                    best_price=price,
-                    airline=airline,
-                    booking_url=booking_url,
-                )
-            )
-            flight.currency = currency
-            advice = build_price_advice(flight.date, flight.target_price, flight.price_history, now=now)
-            output.append(
-                {
-                    "id": flight.id,
-                    "price": price,
-                    "currency": currency,
-                    "airline": airline,
-                    "booking_url": booking_url,
-                    "action": advice["action"],
-                    "score": advice["score"],
-                }
-            )
+@app.get("/api/jobs")
+def list_jobs(limit: int = 10):
+    return {"active": jobs.active_job(), "recent": jobs.recent_jobs(limit)}
 
-        session.commit()
-        return {"results": output}
+
+@app.get("/api/jobs/active")
+def get_active_job():
+    return {"job": jobs.active_job()}
+
+
+@app.get("/api/jobs/{job_id}")
+def read_job(job_id: str):
+    job = jobs.get_job(job_id)
+    if not job:
+        raise HTTPException(404, f"Job {job_id} not found")
+    return job
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str):
+    job = jobs.request_cancel(job_id)
+    if not job:
+        raise HTTPException(404, f"Job {job_id} not found")
+    return job
+
+
+@app.post("/api/jobs/retry-failed", status_code=202)
+def retry_failed_items():
+    """Re-run only what the latest scheduled run failed on.
+
+    Deliberately scoped to the newest run per job kind: replaying last week's
+    failures would fire a pile of requests at routes that have since succeeded.
+    """
+    failures = system_status.failed_items()
+    flight_ids = sorted({item["flight_id"] for item in failures if item.get("flight_id")})
+    if not flight_ids:
+        return {"job": None, "created": False, "message": "沒有需要重跑的失敗項目"}
+    job, created = jobs.enqueue("retry_failed", {"flight_ids": flight_ids})
+    return {"job": job, "created": created, "duplicate": not created, "count": len(flight_ids)}
 
 
 # ---------- Vacation flight detail ----------
@@ -847,36 +866,10 @@ def vacation_detail(dest: str, date: str, return_date: str, results: int = 5):
 @app.get("/api/gf-link")
 def gf_link(origin: str, dest: str, date: str, return_date: Optional[str] = None):
     """Redirect to Google Flights search results for the given route."""
-    from fli.models import Airport, FlightSearchFilters, FlightSegment, MaxStops, PassengerInfo, SeatType, TripType
-
     try:
-        segments = [FlightSegment(
-            departure_airport=[[Airport[origin.upper()], 0]],
-            arrival_airport=[[Airport[dest.upper()], 0]],
-            travel_date=date,
-        )]
-        trip_type = TripType.ONE_WAY
-        if return_date:
-            segments.append(FlightSegment(
-                departure_airport=[[Airport[dest.upper()], 0]],
-                arrival_airport=[[Airport[origin.upper()], 0]],
-                travel_date=return_date,
-            ))
-            trip_type = TripType.ROUND_TRIP
-
-        filters = FlightSearchFilters(
-            trip_type=trip_type,
-            passenger_info=PassengerInfo(adults=1),
-            flight_segments=segments,
-            seat_type=SeatType.ECONOMY,
-            stops=MaxStops.ANY,
-        )
-        encoded = filters.encode()
-        raw = urllib.parse.unquote(encoded).encode("latin-1")
-        tfs = base64.urlsafe_b64encode(raw).decode()
-        url = f"https://www.google.com/travel/flights/search?tfs={tfs}&hl=zh-TW&curr=TWD"
-    except KeyError as e:
-        raise HTTPException(400, f"Unknown airport: {e}")
+        url = build_google_flights_url(origin, dest, date, return_date, "TWD")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
     return RedirectResponse(url, status_code=302)
 
@@ -898,7 +891,8 @@ def get_config():
 
 @app.get("/api/holidays")
 def list_holidays():
-    """2026/2027 台灣國定假日連假一覽，供主頁「行事曆」分頁使用。
+    """台灣國定假日連假一覽（2026、2027，加上 116 年日曆表已公告的 2028 元旦補假），
+    供主頁「行事曆」分頁使用。
 
     資料來自 holidays.py（行政院人事行政總處官方公告，見 DESIGN-chat-agent.md）——
     跟聊天助理的 resolve_holiday 工具讀同一份表，網頁上看到的和 AI 答的保證一致。
@@ -908,7 +902,14 @@ def list_holidays():
     entries = holidays.all_entries()
     for e in entries:
         e["is_past"] = e["range_end"] < today
-    return {"today": today, "holidays": entries}
+    # published_years 不等於 holidays 裡出現過的年份：2028 有一筆跨年補假，但整份
+    # 117 年行事曆還沒公布。前端的票價日曆靠這個分辨「這個月沒連假」與「這個月
+    # 還不知道」，兩者畫成一樣會讓人白白放棄一段可能存在的假期。
+    return {
+        "today": today,
+        "holidays": entries,
+        "published_years": list(holidays.PUBLISHED_YEARS),
+    }
 
 
 # ---------- Airport reference data ----------
@@ -1608,12 +1609,7 @@ def _booking_url(token):
 
 
 def _search_results_url(origin: str, destination: str, date: str, return_date: str | None, currency: str | None):
-    cur = (currency or "TWD").upper()
-    if return_date:
-        flt = f"{origin}.{destination}.{date}*{destination}.{origin}.{return_date}"
-    else:
-        flt = f"{origin}.{destination}.{date}"
-    return f"https://www.google.com/travel/flights?hl=zh-TW&curr={urllib.parse.quote(cur, safe='')}#flt={flt}"
+    return build_google_flights_url(origin, destination, date, return_date, currency)
 
 
 def _flight_link(
@@ -1630,12 +1626,46 @@ def _flight_link(
     return _search_results_url(origin, destination, date, return_date, currency)
 
 
+def _observation_twd(row, fallback_currency: str) -> int | None:
+    """TWD for one price row, preferring the rate frozen when it was captured.
+
+    Converting historical rows at *today's* rate silently rewrites the past —
+    a JPY fare observed in March would be re-priced every time the page loads.
+    Rows written before provenance existed have no stored rate, so those fall
+    back to converting now, which is what the app always did.
+    """
+    if row.price_twd is not None:
+        return round(row.price_twd)
+    return to_twd(row.best_price, row.currency or fallback_currency)
+
+
+def _price_provenance(row, fallback_currency: str) -> dict:
+    """Everything needed to judge one displayed price: where, when, how converted."""
+    ts = row.timestamp
+    if ts is not None and ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+    age = int((datetime.now(timezone.utc) - ts).total_seconds()) if ts else None
+    return {
+        "raw_price": row.best_price,
+        "raw_currency": row.currency or fallback_currency,
+        "price_twd": _observation_twd(row, fallback_currency),
+        "fx_rate": row.fx_rate,
+        "fx_source": row.fx_source or ("live" if row.price_twd is not None else "converted_now"),
+        "source": row.source or "legacy",
+        "fetched_at": ts.isoformat() if ts else None,
+        "age_seconds": age,
+        "age_text": today_mod.humanize_age(age),
+        "freshness": today_mod.price_state(age),
+    }
+
+
 def _serialize_tracked(
     flight,
     price_history=None,
     history_count: int | None = None,
     cheapest_raw: float | None = None,
     include_history_urls: bool = True,
+    alert_rule: dict | None = None,
 ):
     rows = list(price_history) if price_history is not None else list(flight.price_history)
     cur = flight.currency or "USD"
@@ -1648,13 +1678,14 @@ def _serialize_tracked(
     history = [
         {
             "timestamp": h.timestamp.isoformat(),
-            "best_price": valid_price(h.best_price),
+            "best_price": _observation_twd(h, cur) or None,
             "airline": h.airline,
             "booking_url": (
                 h.booking_url or _search_results_url(
                     flight.origin, flight.destination, flight.date, flight.return_date, "TWD"
                 )
             ) if include_history_urls else None,
+            "provenance": _price_provenance(h, cur),
         }
         for h in rows
     ]
@@ -1667,6 +1698,13 @@ def _serialize_tracked(
         current_price["booking_url"] = _search_results_url(
             flight.origin, flight.destination, flight.date, flight.return_date, "TWD"
         )
+    # The list endpoint passes rules in from one batched query; a single-flight
+    # caller can let this fall back to its own lookup.
+    rule = alert_rule or alerts.get_rule(flight.id)
+    freshness = (
+        current_price["provenance"]["freshness"] if current_price and current_price.get("provenance")
+        else today_mod.price_state(None)
+    )
     return {
         "id": flight.id,
         "origin": flight.origin,
@@ -1685,6 +1723,12 @@ def _serialize_tracked(
         "history_count": total_history,
         "history_truncated": total_history > len(valid_history),
         "analysis": analysis,
+        # Freshness of the figure on the card, so 即時 / 今日 / 快取 can be told
+        # apart at a glance rather than all rendering as a bare number.
+        "freshness": freshness,
+        "alert_rule": rule,
+        "alert_summary": alerts.describe(rule),
+        "archived": alerts.is_archived(flight.date, rule),
     }
 
 
@@ -1975,6 +2019,221 @@ def _agent_price_history(flight_id: str):
     }
 
 
+
+# ---------- Agent 工具：住宿 ----------
+#
+# 同一個原則：包在既有 endpoint 函式之上，不直接碰 DB。聊天加的住宿追蹤和 UI 手動
+# 加的走同一張 stay_tracks、同一個 05:30 掃描、同一套日報 —— agent 只是多一個嘴巴。
+
+def _agent_search_stays(city: str, checkin: str, checkout: str,
+                        adults: int | None = None, area_id: str | None = None,
+                        budget_nightly: float | None = None, limit: int = 3):
+    try:
+        payload = stay_api.stay_search(stay_api.StaySearchRequest(
+            city=city, checkin=checkin, checkout=checkout, adults=adults,
+            area_id=area_id, budget_nightly=budget_nightly,
+            limit=max(1, min(limit or 3, 6)),
+        ))
+    except HTTPException as e:
+        return {"error": e.detail if isinstance(e.detail, str) else _json.dumps(
+            e.detail, ensure_ascii=False)}
+
+    band = payload.get("band") or {}
+    results = []
+    refs = []
+    for entry in payload["results"]:
+        prop, quote = entry["property"], entry["quote"]
+        results.append({
+            "property_id": prop["id"],
+            "name": prop["name"],
+            "area": prop.get("area_name"),
+            "walk_min": prop.get("walk_min"),
+            "stars": prop.get("stars"),
+            "rating": prop.get("rating"),
+            "reviews": prop.get("review_count"),
+            "nightly_twd": quote.get("price_twd") or quote.get("price"),
+            "total_twd": quote.get("total_twd"),
+            "free_cancel_until": quote.get("free_cancel_until"),
+            "breakfast": quote.get("breakfast"),
+            "tax_included": quote.get("tax_included"),
+            # Handed to the model verbatim so it repeats evidence rather than
+            # inventing praise — the prompt forbids 「非常適合您」 and this is
+            # what it says instead.
+            "reasons": entry["reasons"],
+            "is_demo": prop.get("is_demo"),
+        })
+        if prop.get("deep_link"):
+            nightly = quote.get("price_twd") or quote.get("price") or 0
+            refs.append({"label": f"🏨 {prop['name']} NT${nightly:,.0f}",
+                         "url": prop["deep_link"]})
+
+    return {
+        "city": payload["city_name"],
+        "checkin": payload["checkin"],
+        "nights": payload["nights"],
+        "adults": payload["adults"],
+        "band": {"p25": band.get("p25"), "p50": band.get("p50"), "p75": band.get("p75"),
+                 "samples": band.get("sample_count"), "usable": band.get("usable")},
+        "results": results,
+        "rejected_count": payload["rejected_count"],
+        "rejected_reasons": payload["rejected_reasons"][:3],
+        # Conditions the profile asked for that no configured source reports.
+        # Surfaced so the model can say 「這個查不到」 instead of implying it checked.
+        "unverifiable": payload["unverifiable"],
+        "is_demo": bool(band.get("is_demo")),
+        "_refs": refs[:3],
+    }
+
+
+def _agent_track_stay(property_id: str, city: str, checkin: str, checkout: str,
+                      adults: int | None = None, rooms: int | None = None,
+                      target_nightly: float | None = None,
+                      flight_id: str | None = None):
+    try:
+        payload = stay_api.create_stay_track(stay_api.StayTrackRequest(
+            kind="property", city=city, checkin=checkin, checkout=checkout,
+            adults=adults, rooms=rooms, property_id=property_id,
+            target_nightly=target_nightly, flight_id=flight_id, board="AI助理",
+        ))
+    except HTTPException as e:
+        return {"error": str(e.detail)}
+    return {
+        "stay_track_id": payload["id"],
+        "city": payload["city_name"],
+        "checkin": payload["checkin"],
+        "checkout": payload["checkout"],
+        "nights": payload["nights"],
+        "created": payload.get("created"),
+        "linked_flight": payload.get("flight_id"),
+        "note": "已加入每日追蹤。訂了之後記得用 record_booking 記錄價格與免費取消期限，"
+                "跌價時才算得出可以改訂省多少。",
+    }
+
+
+def _agent_record_booking(stay_track_id: str, booked_price: float,
+                          currency: str | None = None,
+                          free_cancel_until: str | None = None,
+                          platform: str | None = None):
+    try:
+        payload = stay_api.record_stay_booking(stay_track_id, stay_api.StayBookingRequest(
+            booked_price=booked_price, currency=currency,
+            free_cancel_until=free_cancel_until, platform=platform,
+        ))
+    except HTTPException as e:
+        return {"error": str(e.detail)}
+    booking, advice = payload["booking"], payload["advice"] or {}
+    return {
+        "booked_price": booking["booked_price"],
+        "currency": booking["currency"],
+        "free_cancel_until": booking["free_cancel_until"],
+        "action": advice.get("action"),
+        "summary": advice.get("summary"),
+        "note": None if booking["free_cancel_until"] else
+        "沒有免費取消期限，之後不會有可改訂提醒 —— 如果其實可以免費取消，補一個日期給我。",
+    }
+
+
+def _agent_list_stays(flight_id: str | None = None):
+    payload = stay_api.list_stay_tracks(flight_id=flight_id)
+    rows = []
+    for entry in payload["tracks"][:20]:
+        track = entry["track"]
+        advice = entry.get("advice") or {}
+        latest = entry.get("latest") or {}
+        rows.append({
+            "stay_track_id": track["id"],
+            "name": (entry.get("property") or {}).get("name") or track["city_name"],
+            "city": track["city_name"],
+            "checkin": track["checkin"],
+            "checkout": track["checkout"],
+            "nightly_twd": latest.get("price_twd") or latest.get("price"),
+            "booked_price": (entry.get("booking") or {}).get("booked_price"),
+            "action": advice.get("action"),
+            "savings_twd": advice.get("savings_twd"),
+            "free_cancel_until": advice.get("free_cancel_until"),
+            "days_to_deadline": advice.get("days_to_deadline"),
+        })
+    return {"stays": rows, "total": payload["total"]}
+
+
+def _agent_trip_cost(flight_id: str, adults: int | None = None):
+    """機票（按人）＋住宿（按房×晚）。兩個乘數不同，這正是重點。
+
+    `adults` 是**旅客人數** —— 機票的乘數。住宿的乘數是**房數**，預設每房兩人。
+    這兩個數字一開始被寫成同一個，結果查 1 人時找不到任何價格帶：帶子是以
+    每房 2 人抓回來的，`adults=1` 當然對不上。那不是查詢寫錯，是模型錯了——
+    「幾個人飛」和「一間房住幾個人」本來就不是同一件事，硬用同一個欄位會在
+    一個人旅行時整段住宿成本消失，而那正好是住宿佔比最高的情況。
+    """
+    import math
+    with get_session() as session:
+        flight = session.get(TrackedFlight, flight_id)
+        if not flight:
+            return {"error": f"找不到追蹤 {flight_id}"}
+        route = {"origin": flight.origin, "destination": flight.destination,
+                 "date": flight.date, "return_date": flight.return_date}
+    try:
+        history = get_flight_history(flight_id)
+    except HTTPException as e:
+        return {"error": str(e.detail)}
+    valid = [h for h in history.get("history", []) if h.get("best_price")]
+    airfare = valid[-1]["best_price"] if valid else None
+
+    travellers = adults or settings.stay_adults()
+    # Occupancy the bands were captured at — the lookup key, not the party size.
+    occupancy = settings.stay_adults()
+    rooms = max(settings.stay_rooms(), math.ceil(travellers / max(1, occupancy)))
+    city = stay_api.cities.for_airport(route["destination"])
+    nights = None
+    stay_nightly = None
+    stay_source = None
+    if route["return_date"]:
+        try:
+            nights = stay_api.store.nights_between(route["date"], route["return_date"])
+        except ValueError:
+            nights = None
+
+    if city and nights:
+        for entry in stay_api.store.list_tracks(flight_id=flight_id):
+            booking = stay_api.store.active_booking(entry["id"])
+            if booking:
+                stay_nightly = booking.get("booked_twd") or booking.get("booked_price")
+                stay_source = "你訂的價格"
+                break
+            if entry.get("property_id"):
+                latest = stay_api.store.latest_quote(entry["property_id"], entry["checkin"],
+                                                     entry["nights"], entry["adults"])
+                if latest:
+                    stay_nightly = latest.get("price_twd") or latest.get("price")
+                    stay_source = "釘選旅館的最新報價"
+                    break
+        if stay_nightly is None:
+            band = stay_api.store.latest_band(city, route["date"], nights, occupancy)
+            if band and band.get("usable"):
+                stay_nightly = band.get("p50_twd") or band.get("p50")
+                stay_source = f"{stay_api.cities.name(city)}同期中位價"
+
+    flight_total = round(airfare * travellers) if airfare else None
+    stay_total = round(stay_nightly * nights * rooms) if (stay_nightly and nights) else None
+    total = (flight_total or 0) + (stay_total or 0) if (flight_total or stay_total) else None
+    return {
+        "flight_id": flight_id,
+        "route": f"{route['origin']}→{route['destination']}",
+        "dates": f"{route['date']} ~ {route['return_date']}" if route["return_date"] else route["date"],
+        "travellers": travellers, "rooms": rooms, "occupancy": occupancy,
+        "nights": nights,
+        "airfare_per_person_twd": round(airfare) if airfare else None,
+        "flight_total_twd": flight_total,
+        "stay_nightly_twd": round(stay_nightly) if stay_nightly else None,
+        "stay_total_twd": stay_total,
+        "stay_source": stay_source,
+        "total_twd": total,
+        "stay_share_pct": round(stay_total / total * 100) if (stay_total and total) else None,
+        "note": None if stay_total else
+        "這趟還沒有住宿資料 —— 用 search_stays 找一間，或等 05:30 的住宿掃描跑過這個城市。",
+    }
+
+
 _AGENT_TOOL_IMPLS = {
     "resolve_holiday": _agent_resolve_holiday,
     "resolve_airports": _agent_resolve_airports,
@@ -1985,6 +2244,11 @@ _AGENT_TOOL_IMPLS = {
     "untrack_flight": _agent_untrack_flight,
     "list_boards": _agent_list_boards,
     "get_price_history": _agent_price_history,
+    "search_stays": _agent_search_stays,
+    "track_stay": _agent_track_stay,
+    "record_booking": _agent_record_booking,
+    "list_stays": _agent_list_stays,
+    "trip_cost": _agent_trip_cost,
 }
 
 # 這個端點經由 gateway 掛上公網；滑動視窗限流擋住 API 額度被盜刷。
@@ -2109,8 +2373,11 @@ def chat(req: ChatRequest):
         )
     history = [{"role": r.role, "content": r.content} for r in reversed(rows)]
 
+    # 這一輪的 LLM 與工具花費全部算在「AI 助理」頭上，並記到這個 session。
+    # 工具裡有些會自己打 Google（查地點、查車程），歸戶要跟著整輪走。
     try:
-        result = chat_agent.run_chat(message, history, _AGENT_TOOL_IMPLS)
+        with usage.attribute("chat", sid):
+            result = chat_agent.run_chat(message, history, _AGENT_TOOL_IMPLS)
     except chat_agent.AgentError as e:
         raise HTTPException(502, str(e))
 
@@ -2128,6 +2395,194 @@ def chat(req: ChatRequest):
     return result
 
 
+# ---------- 今日機會 ----------
+
+@app.get("/api/today")
+def today_opportunities(limit: int = 3):
+    """What is worth acting on today, and how much the numbers can be trusted.
+
+    Stay cards ride in the same response rather than behind a second fetch:
+    they outrank every fare signal (a free-cancellation deadline expires; a
+    fare being 8% down does not), so the page cannot render its ordering
+    correctly while still waiting for them.
+    """
+    payload = today_mod.opportunities(limit=max(1, min(limit, 20)))
+    try:
+        stay_cards = stay_api.opportunities.cards(limit=max(1, min(limit * 3, 20)))
+    except Exception as exc:  # noqa: BLE001
+        # A stay-side failure must not take down 今日機會 — the flight cards
+        # are the page's original job and still answer without it.
+        stay_cards = {"cards": [], "total": 0, "error": str(exc)}
+    payload["stays"] = stay_cards
+    return payload
+
+
+# ---------- 每條追蹤的通知條件 ----------
+
+@app.get("/api/flights/{flight_id:path}/alerts")
+def get_flight_alerts(flight_id: str):
+    with get_session() as session:
+        flight = session.get(TrackedFlight, flight_id)
+        if not flight:
+            raise HTTPException(404, f"Flight {flight_id} not found")
+        depart = flight.date
+    rule = alerts.get_rule(flight_id)
+    return {
+        "rule": rule,
+        "summary": alerts.describe(rule),
+        "archived": alerts.is_archived(depart, rule),
+        "sent_today": notify_sent_today(flight_id),
+        "channel": _notification_channel(),
+        "next_scan": _next_scan_hint(),
+    }
+
+
+@app.put("/api/flights/{flight_id:path}/alerts")
+def put_flight_alerts(flight_id: str, req: AlertRuleRequest):
+    with get_session() as session:
+        if not session.get(TrackedFlight, flight_id):
+            raise HTTPException(404, f"Flight {flight_id} not found")
+    rule = alerts.set_rule(flight_id, **req.model_dump(exclude_none=True))
+    return {"rule": rule, "summary": alerts.describe(rule)}
+
+
+# ---------- 系統狀態 ----------
+
+@app.get("/api/system/status")
+def system_status_snapshot():
+    return system_status.snapshot()
+
+
+@app.get("/api/system/runs")
+def system_runs(kind: Optional[str] = None, limit: int = 20):
+    return {"runs": system_status.recent_runs(limit=limit, kind=kind)}
+
+
+@app.post("/api/system/sources/{name}/reset")
+def reset_source(name: str):
+    """Lift a source's cooldown by hand — the 「立即重試」 button."""
+    source_health.reset(name)
+    return {"sources": source_health.all_sources()}
+
+
+@app.post("/api/system/fx/refresh")
+def refresh_fx():
+    return fx.refresh(force=True)
+
+
+# ---------- 備份與匯出 ----------
+
+@app.get("/api/backup")
+def backup_status():
+    return {
+        "status": backup.status(),
+        "backups": backup.list_backups(),
+        "restore_instructions": backup.RESTORE_INSTRUCTIONS,
+    }
+
+
+@app.post("/api/backup", status_code=201)
+def create_backup_now():
+    started = datetime.now(timezone.utc)
+    try:
+        result = backup.run_daily()
+    except Exception as exc:
+        system_status.record_run("backup", "failed", started, error=str(exc))
+        raise HTTPException(500, f"備份失敗：{exc}")
+    system_status.record_run(
+        "backup", "ok", started, ok_count=1,
+        meta={"name": result["created"]["name"], "size_bytes": result["created"]["size_bytes"]},
+    )
+    return result
+
+
+@app.get("/api/backup/export.csv")
+def export_csv():
+    from fastapi.responses import Response
+
+    stamp = datetime.now().strftime("%Y%m%d")
+    return Response(
+        content=backup.export_csv(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="flightclaw-{stamp}.csv"'},
+    )
+
+
+@app.get("/api/backup/export.json")
+def export_json():
+    from fastapi.responses import Response
+
+    stamp = datetime.now().strftime("%Y%m%d")
+    return Response(
+        content=backup.export_json(),
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="flightclaw-{stamp}.json"'},
+    )
+
+
+def notify_sent_today(flight_id: str) -> int:
+    try:
+        from . import notify as _notify
+    except ImportError:
+        import notify as _notify
+    return _notify.sent_today(flight_id)
+
+
+def _notification_channel() -> dict:
+    try:
+        from . import notify as _notify
+    except ImportError:
+        import notify as _notify
+    health = _notify.health()
+    return {
+        "kind": "telegram",
+        "configured": health["configured"],
+        "healthy": health["healthy"],
+        "label": "Telegram" if health["configured"] else "尚未設定 Telegram",
+    }
+
+
+def _next_scan_hint() -> dict:
+    """When this route will next be refreshed — 「加入追蹤後要有明確回饋」.
+
+    Reads the same schedule table the status page does, so the answer stays
+    true if the schedule changes.
+    """
+    for entry in system_status.schedule_status():
+        if entry["kind"] == "daily_check":
+            return {
+                "at": entry["at"],
+                "next_run_at": entry["next_run_at"],
+                "label": f"每天 {entry['at']} 自動更新",
+            }
+    return {"at": None, "next_run_at": None, "label": "尚未設定排程"}
+
+
+# ---------- Stays ----------
+#
+# A router rather than another 400 lines here: a stay change should not be able
+# to break the flight endpoints, and a syntax error should name its own feature.
+app.include_router(stay_api.router)
+
+
+# ---------- 行程規劃與旅程 ----------
+#
+# Same call as stays. These two carry the half of the product that starts
+# where the fare stops: 請假最佳化、整趟成本、目的地推薦、訂票前檢查、
+# 我的旅程。Importing them also registers their tables with the shared
+# metadata, so init_db's create_all builds them on the next start.
+app.include_router(routes_plan.router)
+app.include_router(routes_trip.router)
+app.include_router(routes_itinerary.router)
+
+# ---------- 匯率追蹤 ----------
+#
+# 第三段花費。機票與住宿都已經有「觀測 → 分布 → 現在算便宜嗎」，換匯卻只有一個
+# 當下的數字 —— 而它是出發前唯一一段可以單獨行動、不必跟任何人搶的成本。
+app.include_router(routes_fx.router)
+app.include_router(routes_usage.router)
+
+
 # ---------- Serve frontend ----------
 
 app.mount("/ui", StaticFiles(directory=UI_DIR), name="ui")
@@ -2135,7 +2590,15 @@ app.mount("/ui", StaticFiles(directory=UI_DIR), name="ui")
 
 @app.get("/")
 def serve_index():
-    return FileResponse(os.path.join(UI_DIR, "index.html"))
+    # **不要快取這一份 HTML。** 這一次真的踩到了：`itinerary-map.js` 的 script
+    # 標籤是新加的，而使用者的分頁是加之前開的 —— 於是那個檔案永遠不會被載，
+    # 地圖也永遠不會出現，而畫面上看不出任何異常。
+    #
+    # JS/CSS 本身走 StaticFiles 的 ETag，重新整理會各自驗證；真正會卡住的是入口
+    # 這一份，因為它決定了「要載哪些檔案」。它只有幾十 KB，每次重新驗證的代價
+    # 遠小於一次「功能沉默消失」。
+    return FileResponse(os.path.join(UI_DIR, "index.html"),
+                        headers={"Cache-Control": "no-cache, must-revalidate"})
 
 
 @app.get("/favicon.ico")
@@ -2145,4 +2608,11 @@ def serve_favicon():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("api:app", host="0.0.0.0", port=543, reload=True)
+
+    # Loopback by default. None of these endpoints authenticate — anything that
+    # can reach the port can read every tracked route and queue scans — so
+    # binding 0.0.0.0 put the whole API on every network the laptop joined.
+    # For access from elsewhere, put it behind Tailscale / Cloudflare Access /
+    # a VPN rather than opening the port; FLIGHTCLAW_BIND exists for that.
+    host = settings.bind_host()
+    uvicorn.run("api:app", host=host, port=settings.bind_port(), reload=True)
