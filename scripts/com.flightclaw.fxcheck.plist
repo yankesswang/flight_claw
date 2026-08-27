@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  每日匯率抓取與提醒。安裝：
+
+    cp scripts/com.flightclaw.fxcheck.plist ~/Library/LaunchAgents/
+    launchctl load ~/Library/LaunchAgents/com.flightclaw.fxcheck.plist
+
+  08:30 跑：票價掃描（04:30）、備份（03:30）與住宿掃描（05:30）都結束之後。
+  匯率打的是 Yahoo，不跟 Google Flights 共用限流桶，排開只是為了讓一次失敗
+  容易歸因到單一工作。時間改了要同時改 status.SCHEDULES 的預設值，否則系統
+  狀態頁會說它逾期。
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.flightclaw.fxcheck</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/yankesswang/Projects/Arthur_App/flight_claw/.venv/bin/python3</string>
+    <string>-u</string>
+    <string>/Users/yankesswang/Projects/Arthur_App/flight_claw/scripts/fx_check.py</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PYTHONUNBUFFERED</key>
+    <string>1</string>
+  </dict>
+
+  <key>WorkingDirectory</key>
+  <string>/Users/yankesswang/Projects/Arthur_App/flight_claw</string>
+
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>8</integer>
+    <key>Minute</key>
+    <integer>30</integer>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <false/>
+
+  <key>StandardOutPath</key>
+  <string>/Users/yankesswang/Projects/Arthur_App/flight_claw/logs/fx_check.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>/Users/yankesswang/Projects/Arthur_App/flight_claw/logs/fx_check.log</string>
+</dict>
+</plist>
