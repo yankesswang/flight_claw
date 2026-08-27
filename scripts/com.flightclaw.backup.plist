@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Nightly database backup. Install with:
+
+    cp scripts/com.flightclaw.backup.plist ~/Library/LaunchAgents/
+    launchctl load ~/Library/LaunchAgents/com.flightclaw.backup.plist
+
+  Runs at 03:30, an hour before the 04:30 full-year scan, so the snapshot
+  captures a quiet database rather than one mid-write — and so a scan that
+  corrupts something still has that morning's snapshot behind it.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.flightclaw.backup</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/yankesswang/Projects/Arthur_App/flight_claw/.venv/bin/python3</string>
+    <string>-u</string>
+    <string>/Users/yankesswang/Projects/Arthur_App/flight_claw/scripts/backup_db.py</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PYTHONUNBUFFERED</key>
+    <string>1</string>
+  </dict>
+
+  <key>WorkingDirectory</key>
+  <string>/Users/yankesswang/Projects/Arthur_App/flight_claw</string>
+
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>3</integer>
+    <key>Minute</key>
+    <integer>30</integer>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <false/>
+
+  <key>StandardOutPath</key>
+  <string>/Users/yankesswang/Projects/Arthur_App/flight_claw/logs/backup.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>/Users/yankesswang/Projects/Arthur_App/flight_claw/logs/backup.log</string>
+</dict>
+</plist>
