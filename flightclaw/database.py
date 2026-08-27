@@ -5,13 +5,21 @@ import os
 from datetime import datetime, timezone
 
 from sqlalchemy import (
-    Column, DateTime, Float, ForeignKey, Integer, String, Text, create_engine, event, text,
+    Column, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint,
+    create_engine, event,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
+
+try:
+    from .migrations import run_migrations
+except ImportError:  # loaded via sys.path, which is how every entry point runs
+    from migrations import run_migrations
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 DB_PATH = os.path.join(DATA_DIR, "flights.db")
 AIRPORTS_CSV = os.path.join(DATA_DIR, "airports.csv")
+CITIES_CSV = os.path.join(DATA_DIR, "cities.csv")
+STAY_AREAS_CSV = os.path.join(DATA_DIR, "stay_areas.csv")
 
 
 def _utcnow():
@@ -72,6 +80,16 @@ class TrackedFlight(Base):
 
 
 class PriceHistory(Base):
+    """One observed price, with enough provenance to judge whether to trust it.
+
+    `best_price` is the raw figure Google returned, in `currency` — the two
+    belong together. `price_twd` / `fx_rate` freeze the conversion at capture
+    time so a fare observed six months ago is not silently re-priced at
+    today's rate, and `source` says which path produced it (a live user
+    search, the nightly scan, a cached fallback), which is the difference
+    between "this is the price" and "this was the price two days ago".
+    """
+
     __tablename__ = "price_history"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -80,8 +98,75 @@ class PriceHistory(Base):
     best_price = Column(Float, nullable=True)
     airline = Column(String, nullable=True)
     booking_url = Column(String, nullable=True)
+    # Currency `best_price` is denominated in, as detected from the response.
+    currency = Column(String, nullable=True)
+    # TWD value at capture time, plus the rate and where that rate came from
+    # ("live" = open.er-api.com, "fallback" = the hardcoded table, "stale" =
+    # a cached rate served past its TTL because the refresh failed).
+    price_twd = Column(Float, nullable=True)
+    fx_rate = Column(Float, nullable=True)
+    fx_source = Column(String, nullable=True)
+    # live_search | daily_check | scan | manual_refresh | legacy
+    source = Column(String, nullable=True)
 
     flight = relationship("TrackedFlight", back_populates="price_history")
+
+
+class City(Base):
+    """The place you actually sleep — one level above the airport.
+
+    Flights are keyed on airports; accommodation is not. NRT and HND are two
+    airports and one hotel market, and CTS is in Chitose while every traveller
+    stays in Sapporo. Without this layer a stay search either runs twice for
+    Tokyo or centres its radius on an airport 60 km from the city.
+
+    `code` is the IATA metropolitan-area code where one exists (TYO/OSA/SEL/
+    PAR/LON/NYC/SPK…), otherwise the airport's own code — a real standard
+    rather than an invented taxonomy. `lat`/`lon` are the **city centre**, not
+    the airport: they are what stay radii and walking distances are measured
+    from. Seeded from data/cities.csv.
+    """
+
+    __tablename__ = "cities"
+
+    code: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    name_en: Mapped[str | None] = mapped_column(String, nullable=True)
+    country: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
+    region: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
+    lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    lon: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # IANA zone. Check-in dates and 「免費取消剩 N 天」 are local facts; counting
+    # them in UTC is off by a day for half the world for part of every day.
+    tz: Mapped[str | None] = mapped_column(String, nullable=True)
+
+
+class StayArea(Base):
+    """A named neighbourhood people actually book in ("難波", "梅田").
+
+    Deliberately hand-curated data rather than anything derived: 難波 and
+    心齋橋 overlap on a map but are one area to a traveller, while 上野 and
+    淺草 are close together yet different answers to "do I have to drag a
+    suitcase". That is travel knowledge, not geography, so it cannot be
+    computed — but it *can* be stored, which turns 「走到車站十分鐘內」 into a
+    query instead of a reading of the hotel's own marketing copy.
+
+    Seeded from data/stay_areas.csv; `id` is "CITY:slug" (OSA:namba).
+    """
+
+    __tablename__ = "stay_areas"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    city_code: Mapped[str] = mapped_column(String, ForeignKey("cities.code"),
+                                           nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    name_en: Mapped[str | None] = mapped_column(String, nullable=True)
+    lat: Mapped[float] = mapped_column(Float, nullable=False)
+    lon: Mapped[float] = mapped_column(Float, nullable=False)
+    # How far out still counts as "in this area", in metres.
+    radius_m: Mapped[int] = mapped_column(Integer, default=1000)
+    hub_station: Mapped[str | None] = mapped_column(String, nullable=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=100)
 
 
 class Airport(Base):
@@ -108,6 +193,11 @@ class Airport(Base):
     # introduced, so scan scope stays byte-identical through the refactor.
     # The demand-driven scheduler replaces this with real watch subscriptions.
     scan_default: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # Which city you actually sleep in. Not always the airport's own town: CTS
+    # is Chitose but nobody stays there, and NRT/HND are one hotel market.
+    # Accommodation is a city-level fact, so every stay lookup goes through here.
+    city_code: Mapped[str | None] = mapped_column(String, ForeignKey("cities.code"),
+                                                  nullable=True, index=True)
 
 
 class AirportGroup(Base):
@@ -204,6 +294,466 @@ class ChatMessage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, index=True)
 
 
+class ScanJob(Base):
+    """One background scan/refresh task, queued in the DB rather than in RAM.
+
+    「刷新所有價格」used to run inline in the request: the browser held an HTTP
+    connection open for one Google Flights round-trip per tracked route, so a
+    dozen routes meant a minute of spinner and any proxy in front would time
+    out first. Now the request only writes a row here and returns the id; a
+    single worker thread drains the queue and the UI polls this table.
+
+    Being a table rather than an in-process queue buys two things a personal
+    install actually needs: a restart mid-scan leaves a visible `running` row
+    to reconcile instead of a silent disappearance, and duplicate protection
+    is a query rather than a lock — see jobs.active_job().
+    """
+
+    __tablename__ = "scan_jobs"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    # refresh_all | refresh_board | refresh_flight
+    kind: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    # queued | running | done | failed | cancelled
+    status: Mapped[str] = mapped_column(String, nullable=False, default="queued", index=True)
+    params_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    total: Mapped[int] = mapped_column(Integer, default=0)
+    done: Mapped[int] = mapped_column(Integer, default=0)
+    failed: Mapped[int] = mapped_column(Integer, default=0)
+    skipped: Mapped[int] = mapped_column(Integer, default=0)
+    # Human-readable "what is it doing right now" — e.g. "TPE → NRT 2026-12-19".
+    current: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Cooperative cancellation: the worker checks this between routes, so a
+    # cancel takes effect after the in-flight request rather than killing it.
+    cancel_requested: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # [{flight_id, route, category, message}] for the failures pane
+    errors_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, index=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class JobRun(Base):
+    """Completion record for a *scheduled* job (daily check, nightly scan).
+
+    Schedule state used to live in three places that never agreed: launchd
+    plists, shell logs under logs/, and a grep-based scan_status.sh. None of
+    them was readable from the app, so the UI could not answer "did last
+    night's scan finish?". Every scheduled entry point now writes one row here
+    when it ends, and the system status page reads only this table.
+    """
+
+    __tablename__ = "job_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # daily_check | rolling_scan | backup | manual_refresh
+    kind: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String, nullable=False)  # ok | partial | failed
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, index=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    ok_count: Mapped[int] = mapped_column(Integer, default=0)
+    skipped_count: Mapped[int] = mapped_column(Integer, default=0)
+    failed_count: Mapped[int] = mapped_column(Integer, default=0)
+    rate_limited_count: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # [{flight_id, route, category, message}] — feeds 「重跑失敗項目」
+    failures_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    meta_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class SourceHealth(Base):
+    """Rolling health of one price source, so a dead source is visible not silent.
+
+    Failure counts were previously only observable by grepping the scan log for
+    "HTTP Error 429". A source that is being soft-blocked looks exactly like a
+    route with no flights on sale, which is the single most misleading thing
+    this app can show you — hence `last_category`, which keeps those apart.
+    """
+
+    __tablename__ = "source_health"
+
+    name: Mapped[str] = mapped_column(String, primary_key=True)
+    ok_count: Mapped[int] = mapped_column(Integer, default=0)
+    fail_count: Mapped[int] = mapped_column(Integer, default=0)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
+    last_ok_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_fail_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # rate_limited | connection | no_flights | not_on_sale | invalid_price | error
+    last_category: Mapped[str | None] = mapped_column(String, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Set after a streak of hard failures; the scan skips the source until then.
+    paused_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+
+
+class AlertRule(Base):
+    """Per-route notification conditions.
+
+    These were module constants in scripts/daily_check.py (drop ≥ 8%, BUY_NOW
+    always fires, target always fires) — one global policy for every route,
+    editable only by editing Python. A route watched for a specific fare wants
+    「低於目標價才吵我」; a speculative one wants 「新低就說」. Same table also
+    carries `paused` and `auto_archive`, which is what stops a departed flight
+    from notifying forever.
+    """
+
+    __tablename__ = "alert_rules"
+
+    flight_id: Mapped[str] = mapped_column(
+        String, ForeignKey("tracked_flights.id", ondelete="CASCADE"), primary_key=True
+    )
+    on_target: Mapped[int] = mapped_column(Integer, default=1)
+    # None = disabled. Percentage drop vs the previous observation.
+    # Deliberately no column default: a Python-side default is re-applied at
+    # INSERT when the attribute is None, which silently undid "turn this
+    # condition off" on a rule row created in the same session. New rules get
+    # their starting values from alerts.DEFAULTS instead.
+    on_drop_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    on_new_low: Mapped[int] = mapped_column(Integer, default=0)
+    on_buy_now: Mapped[int] = mapped_column(Integer, default=1)
+    # Hard ceiling on notifications per calendar day for this route.
+    max_per_day: Mapped[int] = mapped_column(Integer, default=1)
+    paused: Mapped[int] = mapped_column(Integer, default=0)
+    # Stop scanning + notifying once the departure date has passed.
+    auto_archive: Mapped[int] = mapped_column(Integer, default=1)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+
+
+class AlertLog(Base):
+    """Every notification actually sent, which is what enforces max_per_day.
+
+    Replaces data/alert_state.json: a single JSON blob could answer "what tier
+    did we last alert" but not "how many times today", and it was invisible to
+    the UI. A table answers both and survives a restore alongside the rest of
+    the data.
+    """
+
+    __tablename__ = "alert_log"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # Subject of the alert. Named flight_id for history: it also holds a
+    # StayTrack id when kind='stay'. One shared table because 「今天吵了你幾次」
+    # is a question about the channel, not about flights — splitting it would
+    # let the digest quietly double its own volume when stays shipped.
+    flight_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    kind: Mapped[str] = mapped_column(String, default="flight", index=True)
+    sent_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, index=True)
+    tier: Mapped[int] = mapped_column(Integer, default=0)
+    tag: Mapped[str | None] = mapped_column(String, nullable=True)
+    price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # True when the transport accepted it; False rows are the delivery failures
+    # surfaced on the status page.
+    delivered: Mapped[int] = mapped_column(Integer, default=1)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+
+class StayProfile(Base):
+    """What "suitable" means to this user, as a spec rather than 20 columns.
+
+    Same call as the watch spec: a JSON document keeps must / nice / avoid as
+    three separate buckets, which matters because 「沒有早餐就不要」 and
+    「有早餐比較好」 are different statements — folding them into one weighted
+    field filters out the right answer.
+    """
+
+    __tablename__ = "stay_profiles"
+
+    name: Mapped[str] = mapped_column(String, primary_key=True)
+    spec_json: Mapped[str] = mapped_column(Text, nullable=False)
+    is_default: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+
+
+class StayProperty(Base):
+    """One hotel, independent of any date — the identity a price line needs.
+
+    A history of "cheapest in Osaka" measures a different building every night,
+    so its trend line tracks supply mix rather than price. Pinning a property
+    is what makes 漲跌／新低／買點 mean anything at all.
+    """
+
+    __tablename__ = "stay_properties"
+
+    # "{provider}:{provider_id}" — the same hotel from two providers is two
+    # rows on purpose: their prices are not comparable (see §1.4 tax/refund).
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    provider: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    provider_id: Mapped[str] = mapped_column(String, nullable=False)
+    city_code: Mapped[str] = mapped_column(String, ForeignKey("cities.code"),
+                                           nullable=False, index=True)
+    area_id: Mapped[str | None] = mapped_column(String, ForeignKey("stay_areas.id"),
+                                                nullable=True, index=True)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    name_en: Mapped[str | None] = mapped_column(String, nullable=True)
+    stars: Mapped[float | None] = mapped_column(Float, nullable=True)
+    rating: Mapped[float | None] = mapped_column(Float, nullable=True)
+    review_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    lon: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Minutes on foot to the area's hub station, computed from coordinates.
+    walk_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    deep_link: Mapped[str | None] = mapped_column(Text, nullable=True)
+    photo_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+
+
+class StayPropertyContent(Base):
+    """Rich page content for one property — photo gallery, guest review quotes,
+    description, address.
+
+    Separate from StayProperty because the two move on different clocks:
+    identity fields refresh on every search hit, while a gallery and reviews
+    are fetched on demand (one scrape ≈ 40s) and are fine being weeks old.
+    Keeping them apart also keeps the hot search path from dragging kilobytes
+    of JSON through every candidate row.
+    """
+
+    __tablename__ = "stay_property_content"
+
+    property_id: Mapped[str] = mapped_column(
+        String, ForeignKey("stay_properties.id", ondelete="CASCADE"), primary_key=True)
+    address: Mapped[str | None] = mapped_column(Text, nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    images_json: Mapped[str | None] = mapped_column(Text, nullable=True)   # JSON list of URLs
+    reviews_json: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON list of quotes
+    rating: Mapped[float | None] = mapped_column(Float, nullable=True)
+    review_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+
+
+class StayPropertyQuote(Base):
+    """One observed nightly price for one property on one stay.
+
+    The four booking-condition columns are the point of this table, not
+    metadata. Tax-inclusive vs not, refundable vs not — the gap between them is
+    routinely larger than the drop being tracked, so comparing across them
+    manufactures a 「可改訂」 that loses the user money when they act on it.
+    Comparisons and alerts only ever run between rows that agree on these.
+    """
+
+    __tablename__ = "stay_property_quotes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    property_id: Mapped[str] = mapped_column(String, ForeignKey("stay_properties.id"),
+                                             nullable=False, index=True)
+    checkin: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    nights: Mapped[int] = mapped_column(Integer, nullable=False)
+    adults: Mapped[int] = mapped_column(Integer, default=2)
+    rooms: Mapped[int] = mapped_column(Integer, default=1)
+    room_type: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Per night, in `currency`. Total = price * nights * rooms.
+    price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    currency: Mapped[str | None] = mapped_column(String, nullable=True)
+    price_twd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fx_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fx_source: Mapped[str | None] = mapped_column(String, nullable=True)
+    tax_included: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    refundable: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    free_cancel_until: Mapped[str | None] = mapped_column(String, nullable=True)
+    breakfast: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    provider: Mapped[str | None] = mapped_column(String, nullable=True)
+    # live_search | stay_check | manual_refresh
+    source: Mapped[str | None] = mapped_column(String, nullable=True)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, index=True)
+
+
+class StayQuote(Base):
+    """A price *band* for a city/area/date, not a minimum.
+
+    「大阪 2/4 最低價 NT$450」 is true and useless — it is one bunk in a hostel.
+    A city on a date is a supply curve, so the unit that carries meaning is a
+    percentile band over a constrained set (`tier_key` = 3★+ · 8.0+ · double),
+    which is also what makes two dates comparable: without the constraint, a
+    20% swing may only mean the cheap hostels sold out.
+    """
+
+    __tablename__ = "stay_quotes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    city_code: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    area_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
+    checkin: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    nights: Mapped[int] = mapped_column(Integer, nullable=False)
+    adults: Mapped[int] = mapped_column(Integer, default=2)
+    tier_key: Mapped[str] = mapped_column(String, nullable=False)
+    p25: Mapped[float | None] = mapped_column(Float, nullable=True)
+    p50: Mapped[float | None] = mapped_column(Float, nullable=True)
+    p75: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Below MIN_BAND_SAMPLES the band is stored but never drawn — a percentile
+    # over four hotels is a shape the data cannot support.
+    sample_count: Mapped[int] = mapped_column(Integer, default=0)
+    currency: Mapped[str | None] = mapped_column(String, nullable=True)
+    p50_twd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fx_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fx_source: Mapped[str | None] = mapped_column(String, nullable=True)
+    provider: Mapped[str | None] = mapped_column(String, nullable=True)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, index=True)
+
+
+class StayTrack(Base):
+    """A user's stay intent: pin one property, or watch one area's band.
+
+    `flight_id` is where the total-cost feature lives. A stay bound to a
+    tracked flight shares its (dest, depart, return), so the trip renders as
+    one number instead of two unrelated ones.
+    """
+
+    __tablename__ = "stay_tracks"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    # property | band
+    kind: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    city_code: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    area_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    property_id: Mapped[str | None] = mapped_column(String, ForeignKey("stay_properties.id"),
+                                                    nullable=True, index=True)
+    checkin: Mapped[str] = mapped_column(String, nullable=False)
+    checkout: Mapped[str] = mapped_column(String, nullable=False)
+    adults: Mapped[int] = mapped_column(Integer, default=2)
+    rooms: Mapped[int] = mapped_column(Integer, default=1)
+    tier_key: Mapped[str | None] = mapped_column(String, nullable=True)
+    profile_name: Mapped[str | None] = mapped_column(String, nullable=True)
+    target_nightly: Mapped[float | None] = mapped_column(Float, nullable=True)
+    board: Mapped[str] = mapped_column(String, default="住宿")
+    flight_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
+    paused: Mapped[int] = mapped_column(Integer, default=0)
+    added_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+
+class StayBooking(Base):
+    """What the user actually booked, at what price, cancellable until when.
+
+    Without this row the highest-value thing this feature can do is impossible:
+    a flight's BUY_NOW is terminal, but a refundable hotel means the right move
+    is usually 「先訂起來鎖住上限，跌了再改訂」. `free_cancel_until` is a second
+    clock — it arrives before the departure date and it is the one to act on.
+    """
+
+    __tablename__ = "stay_bookings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    stay_track_id: Mapped[str] = mapped_column(String, ForeignKey("stay_tracks.id",
+                                               ondelete="CASCADE"), nullable=False, index=True)
+    property_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    room_type: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Per night, as booked. Compared only against quotes with matching terms.
+    booked_price: Mapped[float] = mapped_column(Float, nullable=False)
+    currency: Mapped[str | None] = mapped_column(String, nullable=True)
+    booked_twd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    tax_included: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    breakfast: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    free_cancel_until: Mapped[str | None] = mapped_column(String, nullable=True)
+    confirmation_ref: Mapped[str | None] = mapped_column(String, nullable=True)
+    platform: Mapped[str | None] = mapped_column(String, nullable=True)
+    booked_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class StayAlertRule(Base):
+    """Per-stay notification conditions, mirroring alert_rules.
+
+    A separate table rather than a `kind` column on alert_rules: that table's
+    primary key is flight_id with an FK cascade to tracked_flights, so widening
+    it would mean rewriting a shipped migration. The columns are deliberately
+    near-identical so the UI can reuse one editor.
+    """
+
+    __tablename__ = "stay_alert_rules"
+
+    stay_track_id: Mapped[str] = mapped_column(
+        String, ForeignKey("stay_tracks.id", ondelete="CASCADE"), primary_key=True
+    )
+    on_target: Mapped[int] = mapped_column(Integer, default=1)
+    on_drop_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    on_new_low: Mapped[int] = mapped_column(Integer, default=0)
+    # The two stay-only conditions, and the reason this feature earns its keep.
+    on_rebook: Mapped[int] = mapped_column(Integer, default=1)
+    on_cancel_deadline: Mapped[int] = mapped_column(Integer, default=1)
+    max_per_day: Mapped[int] = mapped_column(Integer, default=1)
+    paused: Mapped[int] = mapped_column(Integer, default=0)
+    auto_archive: Mapped[int] = mapped_column(Integer, default=1)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+
+
+
+class TrackedCurrency(Base):
+    """一組要盯的貨幣對 —— 「這趟旅行的錢，現在換划不划算」。
+
+    機票與住宿都已經是「觀測 → 歷史 → 現在算便宜嗎」的形狀，但整趟花費裡有一段
+    完全沒被追蹤：**匯率**。一趟東京 20 萬日圓的行程，0.21 換到 0.195 就是
+    NT$3,000 的價差 —— 比大多數搶到的機票折扣還大，而且是在按下訂票之前就能決定
+    的事。fx.py 只回答「現在多少」，答不了「現在算便宜嗎」，因為它沒有歷史。
+
+    `base` 是你要買的外幣（JPY），`quote` 是你付出去的錢（TWD），`rate` 一律是
+    「1 base = ? quote」。方向固定成這個，是因為使用者的問題永遠是同一句：
+    「現在換日圓划算嗎」—— 數字愈小愈划算，整個模組不必再處理反向。
+
+    通知條件內嵌在這一列而不是另開 fx_alert_rules：alert_rules 會分家是因為它的
+    主鍵綁死 tracked_flights 的外鍵（見 StayAlertRule 的註解），這裡沒有那個包袱。
+    欄位名刻意跟 alert_rules 對齊，UI 才能沿用同一套「什麼時候吵我」的心智模型。
+    """
+
+    __tablename__ = "tracked_currencies"
+
+    # "JPY/TWD"。用貨幣對本身當主鍵：同一組貨幣重複追蹤沒有意義，這樣連去重
+    # 都不必寫。
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    base: Mapped[str] = mapped_column(String, nullable=False)
+    quote: Mapped[str] = mapped_column(String, nullable=False)
+    label: Mapped[str | None] = mapped_column(String, nullable=True)
+    # 低於這個匯率就值得換（買外幣的方向）。
+    target_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # 這趟預計要換多少 base 幣。有這個數字，「便宜 2%」才會變成「省 NT$3,100」——
+    # 百分比說服不了人掏錢，金額可以。
+    budget_amount: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+    # ---- 通知條件（命名對齊 alert_rules）----
+    on_target: Mapped[int] = mapped_column(Integer, default=1)
+    # None = 關閉。與前一次觀測相比的跌幅（%）。
+    on_drop_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    on_new_low: Mapped[int] = mapped_column(Integer, default=0)
+    # 落在近一年最低的 N% 區間就通知。匯率沒有「出發日」這種截止點，
+    # 所以取代 on_buy_now 的是這個百分位門檻。
+    on_cheap_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    max_per_day: Mapped[int] = mapped_column(Integer, default=1)
+    paused: Mapped[int] = mapped_column(Integer, default=0)
+
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    added_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+
+
+class FxRateHistory(Base):
+    """一天一列的匯率收盤價，這個功能的全部價值都在這張表。
+
+    刻意是**日**而不是每次抓就寫一列：匯率一天內的跳動對「要不要換錢」毫無意義，
+    但一年 250 個交易日的分布很有意義。同一天重抓就覆蓋（見 fx_track.upsert），
+    所以手動刷新十次不會把當天的權重灌成十倍，百分位也就不會被自己的按鈕污染。
+
+    `source` 跟 price_history.fx_source 是同一種東西、同一個理由：一列回填來的
+    Yahoo 收盤價、一列今天抓到的即時價、一列從 TWD 表換算出來的交叉匯率，數字
+    長得一模一樣，可信度並不一樣。
+    """
+
+    __tablename__ = "fx_rate_history"
+    __table_args__ = (
+        # 同一天同一組貨幣只有一列 —— 這是 upsert 的依據，也是百分位不被灌水的保證。
+        UniqueConstraint("pair", "date", name="uq_fx_rate_pair_date"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    pair: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    # YYYY-MM-DD（該匯率所屬的日子，不是抓取時間）。
+    date: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    rate: Mapped[float] = mapped_column(Float, nullable=False)
+    # yahoo | yahoo_backfill | cross | manual
+    source: Mapped[str | None] = mapped_column(String, nullable=True)
+    captured_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+
 def get_setting(key: str) -> str | None:
     """Read one UI-editable setting; None when unset (fall back to env)."""
     with Session(engine) as session:
@@ -250,6 +800,7 @@ def seed_airports():
                 lat=float(row["lat"]) if row.get("lat") else None,
                 lon=float(row["lon"]) if row.get("lon") else None,
                 scan_default=int(row.get("scan_default") or 0),
+                city_code=row.get("city_code") or None,
             )
             for row in rows
             if row["code"] not in known
@@ -260,104 +811,75 @@ def seed_airports():
     return len(added)
 
 
+
+def _seed_csv(path, model, key_field, build, session_known=None):
+    """Insert rows from a CSV that the DB doesn't have yet. Insert-only.
+
+    Same contract as seed_airports: a local edit to a name survives the next
+    boot, and adding a row to the CSV is all it takes to add a record. The
+    flip side, which is worth stating because it has surprised people: fixing
+    shipped data means deleting the row first.
+    """
+    if not os.path.exists(path):
+        return 0
+    with open(path, newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    if not rows:
+        return 0
+    with Session(engine) as session:
+        known = {k for (k,) in session.query(getattr(model, key_field)).all()}
+        added = [build(row) for row in rows if row[key_field] not in known]
+        if added:
+            session.add_all(added)
+            session.commit()
+    return len(added)
+
+
+def _f(value):
+    return float(value) if value not in (None, "") else None
+
+
+def seed_cities():
+    return _seed_csv(CITIES_CSV, City, "code", lambda row: City(
+        code=row["code"],
+        name=row["name"],
+        name_en=row.get("name_en") or None,
+        country=row.get("country") or None,
+        region=row.get("region") or None,
+        lat=_f(row.get("lat")),
+        lon=_f(row.get("lon")),
+        tz=row.get("tz") or None,
+    ))
+
+
+def seed_stay_areas():
+    return _seed_csv(STAY_AREAS_CSV, StayArea, "id", lambda row: StayArea(
+        id=row["id"],
+        city_code=row["city_code"],
+        name=row["name"],
+        name_en=row.get("name_en") or None,
+        lat=float(row["lat"]),
+        lon=float(row["lon"]),
+        radius_m=int(row.get("radius_m") or 1000),
+        hub_station=row.get("hub_station") or None,
+        sort_order=int(row.get("sort_order") or 100),
+    ))
+
+
 def init_db():
+    """Create any missing tables, seed reference data, then run migrations.
+
+    Schema *changes* live in migrations.py and each runs exactly once — this
+    function used to replay a pile of ALTER TABLE + full-table UPDATE
+    statements on every process start, including the price_history backfill.
+    """
     os.makedirs(DATA_DIR, exist_ok=True)
     Base.metadata.create_all(engine)
+    # Order matters: airports.city_code references cities.code.
+    seed_cities()
     seed_airports()
-    with engine.begin() as conn:
-        cols = conn.execute(text("PRAGMA table_info(price_history)")).fetchall()
-        names = {c[1] for c in cols}
-        if "booking_url" not in names:
-            conn.execute(text("ALTER TABLE price_history ADD COLUMN booking_url TEXT"))
-        # Older scanners stored only a price. Give every historical row the same
-        # stable Google Flights route/date link used by current scanners so DB,
-        # API and UI consumers all observe the same contract.
-        conn.execute(text(
-            """
-            UPDATE price_history
-               SET booking_url = (
-                   SELECT 'https://www.google.com/travel/flights?hl=zh-TW&curr='
-                          || COALESCE(NULLIF(UPPER(tf.currency), ''), 'TWD')
-                          || '#flt=' || tf.origin || '.' || tf.destination || '.' || tf.date
-                          || CASE WHEN tf.return_date IS NOT NULL AND tf.return_date != ''
-                                  THEN '*' || tf.destination || '.' || tf.origin || '.' || tf.return_date
-                                  ELSE '' END
-                     FROM tracked_flights AS tf
-                    WHERE tf.id = price_history.flight_id
-               )
-             WHERE booking_url IS NULL OR booking_url = ''
-            """
-        ))
-        cols = conn.execute(text("PRAGMA table_info(chat_messages)")).fetchall()
-        names = {c[1] for c in cols}
-        if names and "session_id" not in names:
-            conn.execute(text("ALTER TABLE chat_messages ADD COLUMN session_id VARCHAR"))
-        if names:
-            # session 機制上線前的舊訊息全部歸入 'default'
-            conn.execute(text(
-                "UPDATE chat_messages SET session_id = 'default' WHERE session_id IS NULL"
-            ))
-        cols = conn.execute(text("PRAGMA table_info(tracked_flights)")).fetchall()
-        names = {c[1] for c in cols}
-        if "board" not in names:
-            conn.execute(text("ALTER TABLE tracked_flights ADD COLUMN board VARCHAR DEFAULT '全年'"))
-        conn.execute(text(
-            """
-            UPDATE tracked_flights
-               SET board = CASE
-                   WHEN date = '2026-12-19' AND return_date = '2027-01-03' THEN '聖殿節追蹤'
-                   WHEN return_date IS NOT NULL AND date BETWEEN '2027-01-01' AND '2027-02-28' THEN '過年'
-                   ELSE '全年'
-               END
-             WHERE board IS NULL OR board = ''
-            """
-        ))
-        conn.execute(text(
-            """
-            UPDATE tracked_flights
-               SET board = '聖殿節追蹤'
-             WHERE date = '2026-12-19'
-               AND return_date = '2027-01-03'
-            """
-        ))
-        conn.execute(text(
-            """
-            UPDATE tracked_flights
-               SET board = '過年'
-             WHERE return_date IS NOT NULL
-               AND date BETWEEN '2027-01-01' AND '2027-02-28'
-               AND NOT (date = '2026-12-19' AND return_date = '2027-01-03')
-            """
-        ))
-
-        # 把原本寫死在 ui/index.html TREND_SCOPES 裡的窗口搬進 DB，這樣它們才跟
-        # 追蹤看板一樣能改名、能刪。只在表是空的時候塞一次 —— 使用者刪掉「春節
-        # 窗口」之後不該每次啟動又自己長回來。
-        existing = conn.execute(text("SELECT COUNT(*) FROM scan_windows")).scalar()
-        if not existing:
-            conn.execute(
-                text(
-                    "INSERT INTO scan_windows"
-                    " (id, name, kind, start, \"end\", rolling_days, copy, sort_order, builtin, created_at)"
-                    " VALUES (:id, :name, :kind, :start, :end, :days, :copy, :sort, :builtin, :now)"
-                ),
-                [
-                    {
-                        "id": "lny", "name": "2027 春節窗口", "kind": "fixed",
-                        "start": "2027-01-29", "end": "2027-02-14", "days": None,
-                        "copy": "用日曆、趨勢圖與列表三種視角比較 1/29-2/14 可請假區間，"
-                                "快速找出值得安排的低價出發日。",
-                        "sort": 10, "builtin": 0, "now": _utcnow(),
-                    },
-                    {
-                        "id": "year", "name": "未來一年", "kind": "rolling",
-                        "start": None, "end": None, "days": 365,
-                        "copy": "掃描未來一整年每一天的最低票價（Google 實際供給約 10 個月），"
-                                "找出全年最值得出手的出發日與目的地。",
-                        "sort": 20, "builtin": 1, "now": _utcnow(),
-                    },
-                ],
-            )
+    seed_stay_areas()
+    return run_migrations(engine)
 
 
 def get_session() -> Session:
