@@ -1,0 +1,44 @@
+id,city_code,name,name_en,lat,lon,radius_m,hub_station,sort_order
+TYO:shinjuku,TYO,新宿,Shinjuku,35.690,139.700,1200,新宿駅,10
+TYO:shibuya,TYO,澀谷,Shibuya,35.658,139.701,1000,澀谷駅,20
+TYO:tokyo-sta,TYO,東京站／丸之內,Tokyo Station,35.681,139.767,1000,東京駅,30
+TYO:ginza,TYO,銀座,Ginza,35.672,139.765,900,銀座駅,40
+TYO:ueno,TYO,上野／淺草,Ueno-Asakusa,35.712,139.777,1500,上野駅,50
+TYO:ikebukuro,TYO,池袋,Ikebukuro,35.729,139.711,1000,池袋駅,60
+OSA:namba,OSA,難波／心齋橋,Namba-Shinsaibashi,34.666,135.501,1200,難波駅,10
+OSA:umeda,OSA,梅田／大阪站,Umeda,34.702,135.496,1200,大阪駅,20
+OSA:tennoji,OSA,天王寺,Tennoji,34.646,135.514,1000,天王寺駅,30
+OSA:hommachi,OSA,本町／淀屋橋,Hommachi,34.682,135.500,900,本町駅,40
+SPK:sapporo-sta,SPK,札幌站,Sapporo Station,43.068,141.351,1000,札幌駅,10
+SPK:odori,SPK,大通／狸小路,Odori,43.061,141.354,900,大通駅,20
+SPK:susukino,SPK,薄野,Susukino,43.055,141.353,800,すすきの駅,30
+FUK:hakata,FUK,博多,Hakata,33.590,130.421,1000,博多駅,10
+FUK:tenjin,FUK,天神,Tenjin,33.591,130.399,900,天神駅,20
+FUK:nakasu,FUK,中洲,Nakasu,33.594,130.406,700,中洲川端駅,30
+NGO:nagoya-sta,NGO,名古屋站,Nagoya Station,35.171,136.882,1000,名古屋駅,10
+NGO:sakae,NGO,榮,Sakae,35.168,136.908,900,栄駅,20
+OKA:kokusai,OKA,國際通／縣廳前,Kokusai-dori,26.214,127.687,900,県庁前駅,10
+OKA:chatan,OKA,北谷／美濱,Chatan,26.315,127.756,2000,,20
+OKA:onna,OKA,恩納村,Onna,26.498,127.855,4000,,30
+SEL:myeongdong,SEL,明洞,Myeongdong,37.563,126.985,900,명동역,10
+SEL:hongdae,SEL,弘大,Hongdae,37.557,126.924,900,홍대입구역,20
+SEL:gangnam,SEL,江南,Gangnam,37.498,127.028,1000,강남역,30
+SEL:dongdaemun,SEL,東大門,Dongdaemun,37.571,127.009,900,동대문역사문화공원역,40
+PUS:seomyeon,PUS,西面,Seomyeon,35.158,129.059,900,서면역,10
+PUS:haeundae,PUS,海雲台,Haeundae,35.163,129.164,1200,해운대역,20
+PUS:nampo,PUS,南浦洞,Nampo,35.098,129.031,800,남포역,30
+BKK:sukhumvit,BKK,素坤逸,Sukhumvit,13.738,100.560,1500,Asok BTS,10
+BKK:siam,BKK,暹羅,Siam,13.746,100.534,900,Siam BTS,20
+BKK:silom,BKK,席隆／沙吞,Silom-Sathorn,13.724,100.529,1200,Sala Daeng BTS,30
+BKK:riverside,BKK,河濱／舊城,Riverside-Old Town,13.752,100.494,1500,,40
+SIN:orchard,SIN,烏節路,Orchard,1.304,103.832,1000,Orchard MRT,10
+SIN:marina,SIN,濱海灣／市政區,Marina Bay,1.284,103.855,1200,,20
+SIN:chinatown,SIN,牛車水,Chinatown,1.284,103.844,900,Chinatown MRT,30
+SIN:bugis,SIN,小印度／武吉士,Bugis,1.300,103.856,900,Bugis MRT,40
+TPE:main-sta,TPE,台北車站,Taipei Main Station,25.048,121.517,900,台北車站,10
+TPE:ximen,TPE,西門町,Ximending,25.042,121.507,700,西門站,20
+TPE:xinyi,TPE,信義,Xinyi,25.033,121.567,1200,台北101/世貿站,30
+TPE:zhongshan,TPE,中山,Zhongshan,25.053,121.520,800,中山站,40
+UKY:station,UKY,京都駅前,Kyoto Station,34.985,135.758,1200,京都駅,10
+UKY:kawaramachi,UKY,河原町／祇園,Kawaramachi-Gion,35.004,135.771,1100,京都河原町駅,20
+UKY:karasuma,UKY,烏丸／四條,Karasuma-Shijo,35.003,135.760,900,四条駅,30
