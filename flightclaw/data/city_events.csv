@@ -1,0 +1,70 @@
+scope,scope_value,name,kind,start,end,precision,impact,note,source
+country,日本,年末年始,holiday,12-28,01-04,exact,stay_spike,日本全國返鄉與休假高峰。住宿與國內線同步漲價，許多個人店家休息到 1/4。,日本內閣府 国民の祝日
+country,日本,黃金週,holiday,04-29,05-05,exact,stay_spike,昭和之日到兒童節連成的長假。全日本最貴的一週之一，訂房建議提前 2-3 個月。,日本內閣府 国民の祝日
+country,日本,お盆,holiday,08-11,08-16,exact,stay_spike,山之日接盂蘭盆返鄉潮。新幹線與住宿同時吃緊。,日本內閣府 国民の祝日
+country,日本,銀週（敬老之日～秋分）,holiday,09-15,09-24,approx,stay_up,每年日期隨星期浮動，通常在 9 月中下旬形成 3-5 天連假。,日本內閣府 国民の祝日
+country,韓國,설날 農曆新年,holiday,01-25,02-12,approx,stay_spike,農曆日期每年不同，區間為概略範圍。返鄉潮期間市區反而空、但交通全滿。,韓國行政安全部
+country,韓國,추석 秋夕,holiday,09-10,10-05,approx,stay_spike,農曆日期每年不同。等同韓國的中秋返鄉潮，商店多休。,韓國行政安全部
+country,韓國,黃金連休（勞動節～兒童節）,holiday,05-01,05-06,exact,stay_up,五一到兒童節之間常形成連假。,韓國行政安全部
+country,泰國,宋干節 Songkran,festival,04-13,04-15,exact,stay_spike,潑水節。全國性狂歡，住宿與國內交通最貴的三天，但也是最值得體驗的節慶之一。,泰國觀光局
+country,泰國,水燈節 Loy Krathong,festival,11-05,11-25,approx,stay_up,農曆 12 月滿月，每年西曆日期不同。清邁的天燈節同期舉行，房價明顯拉高。,泰國觀光局
+country,越南,Tết 農曆新年,holiday,01-20,02-15,approx,stay_spike,越南最大的節日，農曆日期每年不同。多數店家與服務停擺 3-7 天，不建議此時安排城市觀光。,越南文化體育觀光部
+country,越南,統一日與勞動節,holiday,04-30,05-03,exact,stay_up,國內旅遊高峰，海灘城市（峴港、芽莊）房價明顯上升。,越南文化體育觀光部
+country,印尼,Nyepi 靜居日,holiday,03-10,03-30,approx,closed,峇里島全島靜默一天：機場關閉 24 小時、不能外出、燈光需遮蔽。農曆日期每年不同，訂票前務必確認當年日期。,印尼峇里島省政府
+country,印尼,開齋節 Idul Fitri,holiday,03-20,04-10,approx,stay_spike,伊斯蘭曆日期每年前移約 11 天。全國返鄉潮，雅加達空城但機票與長途交通全滿。,印尼宗教部
+country,馬來西亞,開齋節 Hari Raya,holiday,03-20,04-10,approx,stay_up,伊斯蘭曆日期每年前移。返鄉潮期間國內線與跨州交通吃緊。,馬來西亞旅遊局
+country,新加坡,F1 新加坡大獎賽,sports,09-18,09-22,approx,stay_spike,濱海灣夜間街道賽。市中心住宿常翻倍，賽道周邊封路。實際日期依當年賽曆。,F1 官方賽曆
+country,菲律賓,聖週 Holy Week,holiday,03-25,04-20,approx,stay_up,復活節前一週，全國放假。海島與長灘島房價高峰。日期隨復活節浮動。,菲律賓觀光部
+country,印度,排燈節 Diwali,festival,10-20,11-15,approx,stay_up,印度最大節慶，日期依印度曆浮動。國內交通極度吃緊。,印度旅遊部
+country,阿聯,齋戒月 Ramadan,holiday,02-15,03-20,approx,quiet,伊斯蘭曆日期每年前移約 11 天。白天餐廳多不營業，但住宿反而便宜、景點人少。,阿聯文化部
+country,土耳其,開齋節與宰牲節,holiday,03-20,04-10,approx,stay_up,伊斯蘭曆浮動。國內旅遊高峰，伊斯坦堡反而較空。,土耳其文化觀光部
+country,美國,感恩節,holiday,11-24,11-30,approx,stay_up,11 月第四個星期四前後。全美最忙的飛行週，機場排隊時間拉長。,美國聯邦假日
+country,美國,聖誕跨年,holiday,12-20,01-02,exact,stay_spike,全美旅遊高峰，紐約等城市房價翻倍。,美國聯邦假日
+country,英國,聖誕與 Boxing Day,holiday,12-24,12-26,exact,closed,12/25 大眾運輸幾乎全面停駛（倫敦地鐵停開），餐廳與景點多休。安排這天抵達要特別注意。,英國政府 bank holidays
+country,法國,八月假期,holiday,08-01,08-25,approx,quiet,巴黎人放假出城，許多獨立店家整月休息；但飯店反而較便宜、觀光客仍多。,法國旅遊發展署
+country,澳洲,學校暑假,holiday,12-15,01-28,exact,stay_spike,南半球暑假，海灘城市與大堡礁房價高峰。,澳洲各州教育部
+city,TYO,東京櫻花季,season,03-22,04-06,approx,draw,靖國神社標本木開花後約一週滿開。實際日期每年差可達兩週，出發前看櫻花前線預測。,日本氣象協會 さくら開花予想
+city,OSA,大阪京都櫻花季,season,03-25,04-10,approx,draw,關西比東京晚 2-4 天。京都的賞櫻名所此期間人潮極多。,日本氣象協會 さくら開花予想
+city,SPK,北海道櫻花季,season,04-28,05-12,approx,draw,北海道最晚，常與黃金週重疊 —— 這是北海道最貴的一週。,日本氣象協會 さくら開花予想
+city,FUK,福岡櫻花季,season,03-20,04-03,approx,draw,九州最早開，通常比東京早幾天。,日本氣象協會 さくら開花予想
+city,TYO,東京紅葉季,season,11-18,12-08,approx,draw,東京都心的紅葉是全日本最晚之一，12 月初仍在見頃。,日本氣象協會 紅葉見頃予想
+city,OSA,京都紅葉季,season,11-15,12-05,approx,draw,京都寺院紅葉見頃。此期間京都住宿是全年最緊的時段之一。,日本氣象協會 紅葉見頃予想
+city,SPK,北海道紅葉季,season,09-25,10-20,approx,draw,大雪山 9 月下旬最早，札幌市區在 10 月中下旬。,日本氣象協會 紅葉見頃予想
+city,SDJ,東北紅葉季,season,10-10,11-05,approx,draw,鳴子峽與藏王在 10 月中下旬見頃。,日本氣象協會 紅葉見頃予想
+city,KMQ,金澤兼六園紅葉,season,11-10,11-30,approx,draw,兼六園與白川鄉的見頃期，白川鄉點燈需事前抽選預約。,石川縣觀光聯盟
+city,TOY,立山黑部雪之大谷,season,04-15,06-20,exact,draw,阿爾卑斯路線開山期間的雪牆。4 月中開通、6 月中雪牆消失，時間窗口很硬。,立山黑部貫光
+city,SPK,札幌雪祭,festival,02-04,02-11,approx,stay_spike,大通公園雪雕。札幌全年最貴的一週，住宿建議提前半年。實際日期依當年公告。,札幌市雪祭實行委員會
+city,SPK,滑雪季,season,12-01,03-31,exact,draw,二世谷與留壽都的粉雪季，1-2 月雪質最佳。滑雪區住宿另成一個價格市場。,北海道觀光振興機構
+city,AKJ,旭川滑雪與冰雪季,season,12-10,03-20,exact,draw,旭川冬祭在 2 月上旬；旭山動物園的企鵝散步只在冬季。,旭川市觀光課
+city,FUK,博多祇園山笠,festival,07-01,07-15,exact,crowd,博多的夏日大祭，7/15 追山為高潮。,福岡市觀光局
+city,SDJ,仙台七夕祭,festival,08-06,08-08,exact,stay_up,東北三大祭之一，仙台市區住宿此三天極緊。,仙台七夕祭協贊會
+city,AXT,秋田竿燈祭,festival,08-03,08-06,exact,stay_up,東北三大祭之一。,秋田市觀光振興課
+city,HNA,盛岡さんさ踊り,festival,08-01,08-04,exact,stay_up,東北夏祭之一。,盛岡觀光協會
+city,OKA,沖繩海灘季,season,04-01,10-31,exact,draw,官方海開き在 4 月上旬。7-9 月是颱風高峰，同一段時間內天氣風險與海況並存。,沖繩觀光會議局
+city,OKA,沖繩慰靈之日,holiday,06-23,06-23,exact,quiet,沖繩縣獨有的公休日，部分設施休息。,沖繩縣
+city,SEL,首爾櫻花季,season,04-01,04-14,approx,draw,汝矣島輪中路櫻花節通常在 4 月上旬。,韓國觀光公社
+city,SEL,首爾楓葉季,season,10-20,11-10,approx,draw,南山與北漢山見頃。,韓國觀光公社
+city,PUS,釜山海灘季,season,07-01,08-31,exact,stay_spike,海雲台海水浴場開放期間，房價是淡季的兩倍以上。,釜山市觀光局
+city,CJU,濟州油菜花季,season,03-20,04-15,approx,draw,山房山與加時里的油菜花田。,濟州觀光公社
+city,CNX,清邁天燈節 Yi Peng,festival,11-05,11-25,approx,stay_spike,與水燈節同期，農曆浮動。清邁全年最貴的幾天，正式放天燈場次需購票。,清邁府觀光局
+city,CNX,清邁霾害季,season,02-15,04-15,exact,avoid,農業燒墾造成的空污季，PM2.5 常年超標。這段時間機票便宜，但空氣品質是實質風險。,泰國污染控制廳
+city,HKT,普吉旺季,season,11-01,04-30,exact,draw,安達曼海乾季，海況最好也最貴。,泰國觀光局
+city,USM,蘇梅島旺季,season,01-01,08-31,exact,draw,蘇梅在暹羅灣，雨季與普吉相反：這裡的旺季是普吉的雨季。,泰國觀光局
+city,DPS,峇里島乾季,season,04-01,10-31,exact,draw,乾季，7-8 月為歐美暑假高峰。,印尼觀光部
+city,SIN,新加坡購物節與國慶,festival,08-09,08-09,exact,crowd,國慶日閱兵預演在前幾個週末，濱海灣一帶封路。,新加坡旅遊局
+city,MUC,慕尼黑啤酒節,festival,09-20,10-05,approx,stay_spike,九月中旬起約兩週，結束於十月第一個週日。慕尼黑房價常見三到四倍，訂房要提前半年。,慕尼黑市政府
+city,EDI,愛丁堡藝穗節,festival,08-01,08-25,approx,stay_spike,全球最大藝術節。八月整月愛丁堡住宿翻倍以上，且一房難求。,Edinburgh Festival Fringe
+city,PAR,法國國慶日,holiday,07-14,07-14,exact,crowd,香榭麗舍閱兵與艾菲爾鐵塔煙火，市中心大規模管制。,法國政府
+city,BCN,La Mercè 主保節,festival,09-20,09-24,exact,crowd,巴塞隆納最大城市慶典，多數活動免費。,巴塞隆納市議會
+city,VCE,威尼斯嘉年華,festival,02-01,02-20,approx,stay_spike,日期隨復活節浮動（懺悔星期二前兩週）。威尼斯房價高峰。,威尼斯市政府
+city,VCE,威尼斯入城稅,holiday,04-15,07-15,approx,cost,旺季特定日期單日遊客需付入城費（約 €5-10），過夜旅客免。實際適用日每年公告。,威尼斯市政府
+city,ROM,復活節與教宗彌撒,holiday,03-25,04-20,approx,crowd,梵蒂岡復活節活動，聖伯多祿廣場人潮極多。日期每年浮動。,梵蒂岡
+city,KEF,冰島極光季,season,09-15,04-15,exact,draw,需要黑夜與晴天。9-10 月與 3-4 月同時有機會看到極光又不至於太冷。,冰島氣象局
+city,TOS,特羅姆瑟極光季,season,09-20,03-31,exact,draw,北緯 69 度，極光帶正下方。11 月底到 1 月中是極夜（太陽不升起）。,挪威旅遊局
+city,TOS,午夜太陽,season,05-20,07-22,exact,draw,太陽不落下。想看極光的話這段時間完全不用來。,挪威旅遊局
+city,NYC,聖誕櫥窗與跨年,season,11-28,01-02,exact,stay_spike,洛克斐勒中心點燈到跨年。曼哈頓房價全年最高。,NYC Tourism
+city,SYD,雪梨跨年煙火,festival,12-31,12-31,exact,stay_spike,港灣煙火。觀景點需提早佔位或購票，住宿翻倍。,City of Sydney
+city,HNL,檀香山馬拉松,sports,12-08,12-14,approx,stay_up,12 月第二個週日。日本跑者眾多，威基基住宿吃緊。,Honolulu Marathon
+city,DXB,杜拜購物節,festival,12-15,01-29,approx,draw,大型折扣季，同時是氣候最舒適的月份。,杜拜經濟旅遊部
+city,CPT,開普敦旺季,season,12-01,02-28,exact,stay_spike,南半球夏季，同時是南非本地與歐洲人的度假高峰。,南非旅遊局
+city,MLE,馬爾地夫乾季,season,11-01,04-30,exact,draw,東北季風的乾季，海況最好也最貴。5-10 月西南季風雨多但價格低一半以上。,馬爾地夫觀光部

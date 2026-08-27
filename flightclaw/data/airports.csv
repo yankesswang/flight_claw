@@ -1,158 +1,158 @@
-code,name,name_en,country,region,lat,lon,scan_default
-BOG,波哥大,Bogota,哥倫比亞,中南美洲,4.7,-74.15,1
-CUN,坎昆,Cancun,墨西哥,中南美洲,21.04,-86.87,1
-MEX,墨西哥城,Mexico City,墨西哥,中南美洲,19.44,-99.07,1
-PTY,巴拿馬城,Panama City,巴拿馬,中南美洲,9.07,-79.38,1
-GIG,里約熱內盧,Rio de Janeiro,巴西,中南美洲,-22.81,-43.25,1
-GRU,聖保羅,Sao Paulo,巴西,中南美洲,-23.43,-46.47,1
-SCL,聖地牙哥,Santiago,智利,中南美洲,-33.39,-70.79,1
-LIM,利馬,Lima,秘魯,中南美洲,-12.02,-77.11,1
-EZE,布宜諾斯艾利斯,Buenos Aires,阿根廷,中南美洲,-34.82,-58.54,1
-YVR,溫哥華,Vancouver,加拿大,北美,49.19,-123.18,1
-YYZ,多倫多,Toronto,加拿大,北美,43.68,-79.63,1
-HNL,檀香山,Honolulu,美國,北美,21.32,-157.92,1
-JFK,紐約,New York JFK,美國,北美,40.64,-73.78,1
-LAX,洛杉磯,Los Angeles,美國,北美,33.94,-118.41,1
-SEA,西雅圖,Seattle,美國,北美,47.45,-122.31,1
-SFO,舊金山,San Francisco,美國,北美,37.62,-122.38,1
-TLV,特拉維夫,Tel Aviv,以色列,南亞中東,32.01,34.89,1
-DOH,多哈,Doha,卡達,南亞中東,25.27,51.61,1
-BOM,孟買,Mumbai,印度,南亞中東,19.09,72.87,1
-DEL,德里,Delhi,印度,南亞中東,28.57,77.1,1
-IST,伊斯坦堡,Istanbul,土耳其,南亞中東,41.26,28.74,1
-SAW,伊斯坦堡薩比哈,Istanbul Sabiha Gokcen,土耳其,南亞中東,40.9,29.31,0
-KTM,加德滿都,Kathmandu,尼泊爾,南亞中東,27.7,85.36,1
-CMB,可倫坡,Colombo,斯里蘭卡,南亞中東,7.18,79.88,1
-AUH,阿布達比,Abu Dhabi,阿聯,南亞中東,24.43,54.65,1
-DXB,杜拜,Dubai,阿聯,南亞中東,25.25,55.36,1
-MLE,馬爾地夫,Male,馬爾地夫,南亞中東,4.19,73.53,1
-BNE,布里斯本,Brisbane,澳洲,大洋洲,-27.38,153.12,1
-MEL,墨爾本,Melbourne,澳洲,大洋洲,-37.67,144.84,1
-SYD,雪梨,Sydney,澳洲,大洋洲,-33.94,151.18,1
-AKL,奧克蘭,Auckland,紐西蘭,大洋洲,-37.01,174.79,1
-TPE,台北,Taipei Taoyuan,台灣,東北亞,25.08,121.23,0
-AKJ,旭川,Asahikawa,日本,東北亞,43.67,142.45,0
-AXT,秋田,Akita,日本,東北亞,39.62,140.22,0
-CTS,札幌新千歲,Sapporo New Chitose,日本,東北亞,42.78,141.69,1
-FKS,福島,Fukushima,日本,東北亞,37.23,140.43,0
-FSZ,靜岡,Shizuoka,日本,東北亞,34.8,138.19,1
-FUK,福岡,Fukuoka,日本,東北亞,33.59,130.45,1
-HIJ,廣島,Hiroshima,日本,東北亞,34.44,132.92,1
-HKD,函館,Hakodate,日本,東北亞,41.77,140.82,0
-HNA,花卷,Hanamaki,日本,東北亞,39.43,141.13,0
-HND,東京羽田,Tokyo Haneda,日本,東北亞,35.55,139.78,1
-HSG,佐賀,Saga,日本,東北亞,33.15,130.3,0
-IBR,茨城,Ibaraki,日本,東北亞,36.18,140.42,0
-ITM,大阪伊丹,Osaka Itami,日本,東北亞,34.79,135.44,0
-KCZ,高知,Kochi,日本,東北亞,33.55,133.67,0
-KIJ,新潟,Niigata,日本,東北亞,37.95,139.12,0
-KIX,大阪,Osaka Kansai,日本,東北亞,34.43,135.24,1
-KMI,宮崎,Miyazaki,日本,東北亞,31.88,131.45,0
-KMJ,熊本,Kumamoto,日本,東北亞,32.84,130.86,1
-KMQ,小松,Komatsu,日本,東北亞,36.39,136.41,1
-KOJ,鹿兒島,Kagoshima,日本,東北亞,31.8,130.72,1
-MYJ,松山,Matsuyama,日本,東北亞,33.83,132.7,1
-NGO,名古屋,Nagoya Chubu,日本,東北亞,34.86,136.81,1
-NRT,東京成田,Tokyo Narita,日本,東北亞,35.76,140.39,1
-OIT,大分,Oita,日本,東北亞,33.48,131.74,1
-OKA,沖繩那霸,Okinawa Naha,日本,東北亞,26.2,127.65,1
-OKJ,岡山,Okayama,日本,東北亞,34.76,133.86,0
-SDJ,仙台,Sendai,日本,東北亞,38.14,140.92,1
-TAK,高松,Takamatsu,日本,東北亞,34.21,134.02,1
-TOY,富山,Toyama,日本,東北亞,36.65,137.19,1
-YGJ,米子,Yonago,日本,東北亞,35.49,133.24,0
-CJU,濟州,Jeju,韓國,東北亞,33.51,126.49,1
-GMP,首爾金浦,Seoul Gimpo,韓國,東北亞,37.56,126.79,0
-ICN,首爾,Seoul Incheon,韓國,東北亞,37.46,126.44,1
-PUS,釜山,Busan Gimhae,韓國,東北亞,35.18,128.94,1
-CGK,雅加達,Jakarta,印尼,東南亞,-6.13,106.66,1
-DPS,峇里島,Bali Denpasar,印尼,東南亞,-8.75,115.17,1
-SUB,泗水,Surabaya,印尼,東南亞,-7.38,112.79,1
-VTE,永珍,Vientiane,寮國,東南亞,17.99,102.56,1
-SIN,新加坡,Singapore Changi,新加坡,東南亞,1.36,103.99,1
-BWN,汶萊,Bandar Seri Begawan,汶萊,東南亞,4.94,114.93,1
-BKK,曼谷,Bangkok Suvarnabhumi,泰國,東南亞,13.69,100.75,1
-CNX,清邁,Chiang Mai,泰國,東南亞,18.77,98.96,1
-HKT,普吉,Phuket,泰國,東南亞,8.11,98.31,1
-KBV,喀比,Krabi,泰國,東南亞,8.1,98.99,1
-USM,蘇梅島,Koh Samui,泰國,東南亞,9.55,100.06,1
-RGN,仰光,Yangon,緬甸,東南亞,16.9,96.13,1
-CEB,宿霧,Cebu,菲律賓,東南亞,10.31,123.98,1
-MNL,馬尼拉,Manila,菲律賓,東南亞,14.51,121.02,1
-DAD,峴港,Da Nang,越南,東南亞,16.04,108.2,1
-HAN,河內,Hanoi,越南,東南亞,21.22,105.81,1
-SGN,胡志明,Ho Chi Minh City,越南,東南亞,10.82,106.66,1
-KUL,吉隆坡,Kuala Lumpur,馬來西亞,東南亞,2.75,101.71,1
-LGK,蘭卡威,Langkawi,馬來西亞,東南亞,6.33,99.73,1
-PEN,檳城,Penang,馬來西亞,東南亞,5.3,100.28,1
-BLL,比隆,Billund,丹麥,歐洲,55.74,9.15,0
-CPH,哥本哈根,Copenhagen,丹麥,歐洲,55.62,12.66,1
-SOF,索菲亞,Sofia,保加利亞,歐洲,42.7,23.41,0
-ZAG,薩格勒布,Zagreb,克羅埃西亞,歐洲,45.74,16.07,0
-KEF,雷克雅維克,Reykjavik Keflavik,冰島,歐洲,63.99,-22.61,0
-BUD,布達佩斯,Budapest,匈牙利,歐洲,47.44,19.26,1
-SKP,斯科普里,Skopje,北馬其頓,歐洲,41.96,21.62,0
-BEG,貝爾格勒,Belgrade,塞爾維亞,歐洲,44.82,20.29,0
-VIE,維也納,Vienna,奧地利,歐洲,48.11,16.57,1
-ATH,雅典,Athens,希臘,歐洲,37.94,23.94,1
-HER,赫拉克利翁,Heraklion,希臘,歐洲,35.34,25.18,0
-RHO,羅德島,Rhodes,希臘,歐洲,36.41,28.09,0
-SKG,塞薩洛尼基,Thessaloniki,希臘,歐洲,40.52,22.97,0
-BER,柏林,Berlin,德國,歐洲,52.37,13.5,0
-DUS,杜塞爾多夫,Dusseldorf,德國,歐洲,51.29,6.77,0
-FRA,法蘭克福,Frankfurt,德國,歐洲,50.03,8.56,1
-HAM,漢堡,Hamburg,德國,歐洲,53.63,9.99,0
-MUC,慕尼黑,Munich,德國,歐洲,48.35,11.79,1
-NUE,紐倫堡,Nuremberg,德國,歐洲,49.5,11.08,0
-STR,斯圖加特,Stuttgart,德國,歐洲,48.69,9.22,0
-TLL,塔林,Tallinn,愛沙尼亞,歐洲,59.41,24.83,0
-DUB,都柏林,Dublin,愛爾蘭,歐洲,53.43,-6.25,1
-RIX,里加,Riga,拉脫維亞,歐洲,56.92,23.97,0
-BGO,卑爾根,Bergen,挪威,歐洲,60.29,5.22,0
-OSL,奧斯陸,Oslo,挪威,歐洲,60.19,11.1,1
-SVG,斯塔萬格,Stavanger,挪威,歐洲,58.88,5.64,0
-TOS,特羅姆瑟,Tromso,挪威,歐洲,69.68,18.92,0
-TRD,特倫赫姆,Trondheim,挪威,歐洲,63.46,10.92,0
-PRG,布拉格,Prague,捷克,歐洲,50.1,14.26,1
-LJU,盧比安納,Ljubljana,斯洛維尼亞,歐洲,46.22,14.46,0
-BRU,布魯塞爾,Brussels,比利時,歐洲,50.9,4.48,0
-CDG,巴黎,Paris CDG,法國,歐洲,49.01,2.55,1
-LYS,里昂,Lyon,法國,歐洲,45.73,5.09,0
-NCE,尼斯,Nice,法國,歐洲,43.66,7.22,0
-ORY,巴黎奧利,Paris Orly,法國,歐洲,48.73,2.36,0
-SJJ,塞拉耶佛,Sarajevo,波士尼亞,歐洲,43.82,18.33,0
-KRK,克拉科夫,Krakow,波蘭,歐洲,50.08,19.79,0
-WAW,華沙,Warsaw,波蘭,歐洲,52.17,20.97,1
-ARN,斯德哥爾摩,Stockholm Arlanda,瑞典,歐洲,59.65,17.92,1
-GOT,哥德堡,Gothenburg,瑞典,歐洲,57.66,12.29,0
-GVA,日內瓦,Geneva,瑞士,歐洲,46.24,6.11,0
-ZRH,蘇黎世,Zurich,瑞士,歐洲,47.46,8.55,1
-LUX,盧森堡,Luxembourg,盧森堡,歐洲,49.63,6.21,0
-PRN,普里斯提納,Pristina,科索沃,歐洲,42.57,21.04,0
-VNO,維爾紐斯,Vilnius,立陶宛,歐洲,54.63,25.29,0
-OTP,布加勒斯特,Bucharest,羅馬尼亞,歐洲,44.57,26.1,0
-FCO,羅馬,Rome Fiumicino,義大利,歐洲,41.8,12.25,1
-MXP,米蘭,Milan Malpensa,義大利,歐洲,45.63,8.72,1
-VCE,威尼斯,Venice,義大利,歐洲,45.51,12.35,0
-HEL,赫爾辛基,Helsinki,芬蘭,歐洲,60.32,24.96,1
-EDI,愛丁堡,Edinburgh,英國,歐洲,55.95,-3.37,0
-LGW,倫敦蓋威克,London Gatwick,英國,歐洲,51.15,-0.19,0
-LHR,倫敦,London Heathrow,英國,歐洲,51.47,-0.45,1
-MAN,曼徹斯特,Manchester,英國,歐洲,53.35,-2.27,0
-AMS,阿姆斯特丹,Amsterdam,荷蘭,歐洲,52.31,4.76,1
-LIS,里斯本,Lisbon,葡萄牙,歐洲,38.77,-9.13,1
-OPO,波爾圖,Porto,葡萄牙,歐洲,41.24,-8.68,0
-TGD,波德哥里察,Podgorica,蒙特內哥羅,歐洲,42.36,19.25,0
-BCN,巴塞隆納,Barcelona,西班牙,歐洲,41.3,2.08,1
-MAD,馬德里,Madrid,西班牙,歐洲,40.47,-3.56,1
-PMI,帕爾馬,Palma de Mallorca,西班牙,歐洲,39.55,2.74,0
-LCA,拉納卡,Larnaca,賽普勒斯,歐洲,34.88,33.63,0
-TIA,地拉那,Tirana,阿爾巴尼亞,歐洲,41.41,19.72,0
-MLA,馬爾他,Malta,馬爾他,歐洲,35.86,14.48,0
-CPT,開普敦,Cape Town,南非,非洲,-33.97,18.6,1
-JNB,約翰尼斯堡,Johannesburg,南非,非洲,-26.13,28.24,1
-CAI,開羅,Cairo,埃及,非洲,30.11,31.41,1
-LOS,拉哥斯,Lagos,奈及利亞,非洲,6.58,3.32,1
-CMN,卡薩布蘭加,Casablanca,摩洛哥,非洲,33.37,-7.59,1
-NBO,奈洛比,Nairobi,肯亞,非洲,-1.32,36.93,1
-ADD,阿迪斯阿貝巴,Addis Ababa,衣索比亞,非洲,8.98,38.8,1
+code,name,name_en,country,region,lat,lon,scan_default,city_code
+BOG,波哥大,Bogota,哥倫比亞,中南美洲,4.7,-74.15,1,BOG
+CUN,坎昆,Cancun,墨西哥,中南美洲,21.04,-86.87,1,CUN
+MEX,墨西哥城,Mexico City,墨西哥,中南美洲,19.44,-99.07,1,MEX
+PTY,巴拿馬城,Panama City,巴拿馬,中南美洲,9.07,-79.38,1,PTY
+GIG,里約熱內盧,Rio de Janeiro,巴西,中南美洲,-22.81,-43.25,1,RIO
+GRU,聖保羅,Sao Paulo,巴西,中南美洲,-23.43,-46.47,1,SAO
+SCL,聖地牙哥,Santiago,智利,中南美洲,-33.39,-70.79,1,SCL
+LIM,利馬,Lima,秘魯,中南美洲,-12.02,-77.11,1,LIM
+EZE,布宜諾斯艾利斯,Buenos Aires,阿根廷,中南美洲,-34.82,-58.54,1,BUE
+YVR,溫哥華,Vancouver,加拿大,北美,49.19,-123.18,1,YVR
+YYZ,多倫多,Toronto,加拿大,北美,43.68,-79.63,1,YTO
+HNL,檀香山,Honolulu,美國,北美,21.32,-157.92,1,HNL
+JFK,紐約,New York JFK,美國,北美,40.64,-73.78,1,NYC
+LAX,洛杉磯,Los Angeles,美國,北美,33.94,-118.41,1,LAX
+SEA,西雅圖,Seattle,美國,北美,47.45,-122.31,1,SEA
+SFO,舊金山,San Francisco,美國,北美,37.62,-122.38,1,SFO
+TLV,特拉維夫,Tel Aviv,以色列,南亞中東,32.01,34.89,1,TLV
+DOH,多哈,Doha,卡達,南亞中東,25.27,51.61,1,DOH
+BOM,孟買,Mumbai,印度,南亞中東,19.09,72.87,1,BOM
+DEL,德里,Delhi,印度,南亞中東,28.57,77.1,1,DEL
+IST,伊斯坦堡,Istanbul,土耳其,南亞中東,41.26,28.74,1,IST
+SAW,伊斯坦堡薩比哈,Istanbul Sabiha Gokcen,土耳其,南亞中東,40.9,29.31,0,IST
+KTM,加德滿都,Kathmandu,尼泊爾,南亞中東,27.7,85.36,1,KTM
+CMB,可倫坡,Colombo,斯里蘭卡,南亞中東,7.18,79.88,1,CMB
+AUH,阿布達比,Abu Dhabi,阿聯,南亞中東,24.43,54.65,1,AUH
+DXB,杜拜,Dubai,阿聯,南亞中東,25.25,55.36,1,DXB
+MLE,馬爾地夫,Male,馬爾地夫,南亞中東,4.19,73.53,1,MLE
+BNE,布里斯本,Brisbane,澳洲,大洋洲,-27.38,153.12,1,BNE
+MEL,墨爾本,Melbourne,澳洲,大洋洲,-37.67,144.84,1,MEL
+SYD,雪梨,Sydney,澳洲,大洋洲,-33.94,151.18,1,SYD
+AKL,奧克蘭,Auckland,紐西蘭,大洋洲,-37.01,174.79,1,AKL
+TPE,台北,Taipei Taoyuan,台灣,東北亞,25.08,121.23,0,TPE
+AKJ,旭川,Asahikawa,日本,東北亞,43.67,142.45,0,AKJ
+AXT,秋田,Akita,日本,東北亞,39.62,140.22,0,AXT
+CTS,札幌新千歲,Sapporo New Chitose,日本,東北亞,42.78,141.69,1,SPK
+FKS,福島,Fukushima,日本,東北亞,37.23,140.43,0,FKS
+FSZ,靜岡,Shizuoka,日本,東北亞,34.8,138.19,1,FSZ
+FUK,福岡,Fukuoka,日本,東北亞,33.59,130.45,1,FUK
+HIJ,廣島,Hiroshima,日本,東北亞,34.44,132.92,1,HIJ
+HKD,函館,Hakodate,日本,東北亞,41.77,140.82,0,HKD
+HNA,花卷,Hanamaki,日本,東北亞,39.43,141.13,0,HNA
+HND,東京羽田,Tokyo Haneda,日本,東北亞,35.55,139.78,1,TYO
+HSG,佐賀,Saga,日本,東北亞,33.15,130.3,0,HSG
+IBR,茨城,Ibaraki,日本,東北亞,36.18,140.42,0,IBR
+ITM,大阪伊丹,Osaka Itami,日本,東北亞,34.79,135.44,0,OSA
+KCZ,高知,Kochi,日本,東北亞,33.55,133.67,0,KCZ
+KIJ,新潟,Niigata,日本,東北亞,37.95,139.12,0,KIJ
+KIX,大阪,Osaka Kansai,日本,東北亞,34.43,135.24,1,OSA
+KMI,宮崎,Miyazaki,日本,東北亞,31.88,131.45,0,KMI
+KMJ,熊本,Kumamoto,日本,東北亞,32.84,130.86,1,KMJ
+KMQ,小松,Komatsu,日本,東北亞,36.39,136.41,1,KMQ
+KOJ,鹿兒島,Kagoshima,日本,東北亞,31.8,130.72,1,KOJ
+MYJ,松山,Matsuyama,日本,東北亞,33.83,132.7,1,MYJ
+NGO,名古屋,Nagoya Chubu,日本,東北亞,34.86,136.81,1,NGO
+NRT,東京成田,Tokyo Narita,日本,東北亞,35.76,140.39,1,TYO
+OIT,大分,Oita,日本,東北亞,33.48,131.74,1,OIT
+OKA,沖繩那霸,Okinawa Naha,日本,東北亞,26.2,127.65,1,OKA
+OKJ,岡山,Okayama,日本,東北亞,34.76,133.86,0,OKJ
+SDJ,仙台,Sendai,日本,東北亞,38.14,140.92,1,SDJ
+TAK,高松,Takamatsu,日本,東北亞,34.21,134.02,1,TAK
+TOY,富山,Toyama,日本,東北亞,36.65,137.19,1,TOY
+YGJ,米子,Yonago,日本,東北亞,35.49,133.24,0,YGJ
+CJU,濟州,Jeju,韓國,東北亞,33.51,126.49,1,CJU
+GMP,首爾金浦,Seoul Gimpo,韓國,東北亞,37.56,126.79,0,SEL
+ICN,首爾,Seoul Incheon,韓國,東北亞,37.46,126.44,1,SEL
+PUS,釜山,Busan Gimhae,韓國,東北亞,35.18,128.94,1,PUS
+CGK,雅加達,Jakarta,印尼,東南亞,-6.13,106.66,1,JKT
+DPS,峇里島,Bali Denpasar,印尼,東南亞,-8.75,115.17,1,DPS
+SUB,泗水,Surabaya,印尼,東南亞,-7.38,112.79,1,SUB
+VTE,永珍,Vientiane,寮國,東南亞,17.99,102.56,1,VTE
+SIN,新加坡,Singapore Changi,新加坡,東南亞,1.36,103.99,1,SIN
+BWN,汶萊,Bandar Seri Begawan,汶萊,東南亞,4.94,114.93,1,BWN
+BKK,曼谷,Bangkok Suvarnabhumi,泰國,東南亞,13.69,100.75,1,BKK
+CNX,清邁,Chiang Mai,泰國,東南亞,18.77,98.96,1,CNX
+HKT,普吉,Phuket,泰國,東南亞,8.11,98.31,1,HKT
+KBV,喀比,Krabi,泰國,東南亞,8.1,98.99,1,KBV
+USM,蘇梅島,Koh Samui,泰國,東南亞,9.55,100.06,1,USM
+RGN,仰光,Yangon,緬甸,東南亞,16.9,96.13,1,RGN
+CEB,宿霧,Cebu,菲律賓,東南亞,10.31,123.98,1,CEB
+MNL,馬尼拉,Manila,菲律賓,東南亞,14.51,121.02,1,MNL
+DAD,峴港,Da Nang,越南,東南亞,16.04,108.2,1,DAD
+HAN,河內,Hanoi,越南,東南亞,21.22,105.81,1,HAN
+SGN,胡志明,Ho Chi Minh City,越南,東南亞,10.82,106.66,1,SGN
+KUL,吉隆坡,Kuala Lumpur,馬來西亞,東南亞,2.75,101.71,1,KUL
+LGK,蘭卡威,Langkawi,馬來西亞,東南亞,6.33,99.73,1,LGK
+PEN,檳城,Penang,馬來西亞,東南亞,5.3,100.28,1,PEN
+BLL,比隆,Billund,丹麥,歐洲,55.74,9.15,0,BLL
+CPH,哥本哈根,Copenhagen,丹麥,歐洲,55.62,12.66,1,CPH
+SOF,索菲亞,Sofia,保加利亞,歐洲,42.7,23.41,0,SOF
+ZAG,薩格勒布,Zagreb,克羅埃西亞,歐洲,45.74,16.07,0,ZAG
+KEF,雷克雅維克,Reykjavik Keflavik,冰島,歐洲,63.99,-22.61,0,KEF
+BUD,布達佩斯,Budapest,匈牙利,歐洲,47.44,19.26,1,BUD
+SKP,斯科普里,Skopje,北馬其頓,歐洲,41.96,21.62,0,SKP
+BEG,貝爾格勒,Belgrade,塞爾維亞,歐洲,44.82,20.29,0,BEG
+VIE,維也納,Vienna,奧地利,歐洲,48.11,16.57,1,VIE
+ATH,雅典,Athens,希臘,歐洲,37.94,23.94,1,ATH
+HER,赫拉克利翁,Heraklion,希臘,歐洲,35.34,25.18,0,HER
+RHO,羅德島,Rhodes,希臘,歐洲,36.41,28.09,0,RHO
+SKG,塞薩洛尼基,Thessaloniki,希臘,歐洲,40.52,22.97,0,SKG
+BER,柏林,Berlin,德國,歐洲,52.37,13.5,0,BER
+DUS,杜塞爾多夫,Dusseldorf,德國,歐洲,51.29,6.77,0,DUS
+FRA,法蘭克福,Frankfurt,德國,歐洲,50.03,8.56,1,FRA
+HAM,漢堡,Hamburg,德國,歐洲,53.63,9.99,0,HAM
+MUC,慕尼黑,Munich,德國,歐洲,48.35,11.79,1,MUC
+NUE,紐倫堡,Nuremberg,德國,歐洲,49.5,11.08,0,NUE
+STR,斯圖加特,Stuttgart,德國,歐洲,48.69,9.22,0,STR
+TLL,塔林,Tallinn,愛沙尼亞,歐洲,59.41,24.83,0,TLL
+DUB,都柏林,Dublin,愛爾蘭,歐洲,53.43,-6.25,1,DUB
+RIX,里加,Riga,拉脫維亞,歐洲,56.92,23.97,0,RIX
+BGO,卑爾根,Bergen,挪威,歐洲,60.29,5.22,0,BGO
+OSL,奧斯陸,Oslo,挪威,歐洲,60.19,11.1,1,OSL
+SVG,斯塔萬格,Stavanger,挪威,歐洲,58.88,5.64,0,SVG
+TOS,特羅姆瑟,Tromso,挪威,歐洲,69.68,18.92,0,TOS
+TRD,特倫赫姆,Trondheim,挪威,歐洲,63.46,10.92,0,TRD
+PRG,布拉格,Prague,捷克,歐洲,50.1,14.26,1,PRG
+LJU,盧比安納,Ljubljana,斯洛維尼亞,歐洲,46.22,14.46,0,LJU
+BRU,布魯塞爾,Brussels,比利時,歐洲,50.9,4.48,0,BRU
+CDG,巴黎,Paris CDG,法國,歐洲,49.01,2.55,1,PAR
+LYS,里昂,Lyon,法國,歐洲,45.73,5.09,0,LYS
+NCE,尼斯,Nice,法國,歐洲,43.66,7.22,0,NCE
+ORY,巴黎奧利,Paris Orly,法國,歐洲,48.73,2.36,0,PAR
+SJJ,塞拉耶佛,Sarajevo,波士尼亞,歐洲,43.82,18.33,0,SJJ
+KRK,克拉科夫,Krakow,波蘭,歐洲,50.08,19.79,0,KRK
+WAW,華沙,Warsaw,波蘭,歐洲,52.17,20.97,1,WAW
+ARN,斯德哥爾摩,Stockholm Arlanda,瑞典,歐洲,59.65,17.92,1,STO
+GOT,哥德堡,Gothenburg,瑞典,歐洲,57.66,12.29,0,GOT
+GVA,日內瓦,Geneva,瑞士,歐洲,46.24,6.11,0,GVA
+ZRH,蘇黎世,Zurich,瑞士,歐洲,47.46,8.55,1,ZRH
+LUX,盧森堡,Luxembourg,盧森堡,歐洲,49.63,6.21,0,LUX
+PRN,普里斯提納,Pristina,科索沃,歐洲,42.57,21.04,0,PRN
+VNO,維爾紐斯,Vilnius,立陶宛,歐洲,54.63,25.29,0,VNO
+OTP,布加勒斯特,Bucharest,羅馬尼亞,歐洲,44.57,26.1,0,OTP
+FCO,羅馬,Rome Fiumicino,義大利,歐洲,41.8,12.25,1,ROM
+MXP,米蘭,Milan Malpensa,義大利,歐洲,45.63,8.72,1,MIL
+VCE,威尼斯,Venice,義大利,歐洲,45.51,12.35,0,VCE
+HEL,赫爾辛基,Helsinki,芬蘭,歐洲,60.32,24.96,1,HEL
+EDI,愛丁堡,Edinburgh,英國,歐洲,55.95,-3.37,0,EDI
+LGW,倫敦蓋威克,London Gatwick,英國,歐洲,51.15,-0.19,0,LON
+LHR,倫敦,London Heathrow,英國,歐洲,51.47,-0.45,1,LON
+MAN,曼徹斯特,Manchester,英國,歐洲,53.35,-2.27,0,MAN
+AMS,阿姆斯特丹,Amsterdam,荷蘭,歐洲,52.31,4.76,1,AMS
+LIS,里斯本,Lisbon,葡萄牙,歐洲,38.77,-9.13,1,LIS
+OPO,波爾圖,Porto,葡萄牙,歐洲,41.24,-8.68,0,OPO
+TGD,波德哥里察,Podgorica,蒙特內哥羅,歐洲,42.36,19.25,0,TGD
+BCN,巴塞隆納,Barcelona,西班牙,歐洲,41.3,2.08,1,BCN
+MAD,馬德里,Madrid,西班牙,歐洲,40.47,-3.56,1,MAD
+PMI,帕爾馬,Palma de Mallorca,西班牙,歐洲,39.55,2.74,0,PMI
+LCA,拉納卡,Larnaca,賽普勒斯,歐洲,34.88,33.63,0,LCA
+TIA,地拉那,Tirana,阿爾巴尼亞,歐洲,41.41,19.72,0,TIA
+MLA,馬爾他,Malta,馬爾他,歐洲,35.86,14.48,0,MLA
+CPT,開普敦,Cape Town,南非,非洲,-33.97,18.6,1,CPT
+JNB,約翰尼斯堡,Johannesburg,南非,非洲,-26.13,28.24,1,JNB
+CAI,開羅,Cairo,埃及,非洲,30.11,31.41,1,CAI
+LOS,拉哥斯,Lagos,奈及利亞,非洲,6.58,3.32,1,LOS
+CMN,卡薩布蘭加,Casablanca,摩洛哥,非洲,33.37,-7.59,1,CMN
+NBO,奈洛比,Nairobi,肯亞,非洲,-1.32,36.93,1,NBO
+ADD,阿迪斯阿貝巴,Addis Ababa,衣索比亞,非洲,8.98,38.8,1,ADD
