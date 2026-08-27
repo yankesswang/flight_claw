@@ -1,0 +1,1023 @@
+"""自動排出一趟行程：Shape（整趟的形狀）→ Collect（每天挑地方）→ Schedule（排時間）。
+
+## 三段，而不是原本的兩段
+
+原本只有 Collect 與 Schedule，而那漏掉了一個沒有人在問的問題。實際發生的事：
+一趟京都十五天的行程排出來**十五天全部在京都市內**，每天兩個點、十一點多就結束。
+每一天單獨看都對，錯在沒有任何一次呼叫站在整趟的高度看過它 —— 模型一天一天被問
+「這天去哪」，就一天一天在同一個城市裡挑最有名的點。
+
+所以前面補了一段 Shape（`itinerary_areas`）：先決定這趟要在哪幾個區域展開、
+哪幾天出遠門、每一天的時間裡有多少真的能用。那是**排程問題不是品味問題**
+（要看的是天數、時間窗、車程、連續幾天會膩），所以它是程式，不是模型。
+
+## 分工，以及為什麼是這樣分
+
+模型做兩件事：提出「這附近有哪些值得整天待著的區域」，以及「這一天在這一區要去
+哪些地方」。它擅長這個 —— 它知道奈良值得從京都跑一趟，知道帶小孩的人不會想連兩天
+走一萬步。
+
+它不做的事：時間、順序、移動時間。這三樣交給它，實測會出現三種錯，而且三種都不會
+自己說（詳見 `itinerary.schedule_day` 的註解）：編造車程、排出「唸起來順」而不是
+走起來快的順序、把公休日排進去。
+
+所以這裡的輸出是**一串搜尋詞**，不是一份行程。搜尋詞餵給 Google，回來的是真實座標
+與真實營業時間，再交給排程器。模型的話沒有一個字會直接變成使用者看到的時間。
+
+**它講的車程也不算。** 它會說「京都到天橋立一小時」（實際兩小時二十分），而
+「這天塞不塞得下」就是靠那個數字決定的。所有車程一律走 `_verify_areas` 去查，
+查不到的用直線距離估，兩者都標明來源。
+
+## 一天排幾個點不再是使用者填的數字
+
+以前畫面上有個「每天 3 個點」的輸入框，而那個 3 跟這一天有多長、要不要坐一小時車、
+要不要吃兩頓飯全都沒有關係。現在點數由 `itinerary.day_budget` 從時間窗反推 ——
+出遠門的那天自己會排得比較少，因為車程真的吃掉了兩個小時。使用者仍然可以指定
+（`places_per_day`），那是題目，不是可以被演算法推翻的假設。
+
+## 它推薦的理由是推薦，不是事實
+
+`why` 欄位存進 `ItineraryItem.note`，但**在畫面上要看得出來是誰說的**。模型說
+「這裡的夜景很有名」跟 Google 評論說的是兩件事，混在一起使用者會以為都是查證過的。
+
+## 查無就是查無
+
+模型講出一個不存在的地方是常態（尤其是餐廳）。搜尋帶 `expected_name`，找不到就
+**記下來並回報**，絕不拿附近另一家頂替 —— 這是 google-maps skill 的第 6 條，
+在行程裡代價更高：問答答錯當下就知道，行程排錯是到了現場才知道。
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.request
+
+try:
+    from . import agent, cities, itinerary, itinerary_areas, trips
+    from .maps import client as maps_client
+    from .maps import places as maps_places
+    from .maps import routes as maps_routes
+except ImportError:  # loaded via sys.path, which is how every entry point runs
+    import agent
+    import cities
+    import itinerary
+    import itinerary_areas
+    import trips
+    from maps import client as maps_client
+    from maps import places as maps_places
+    from maps import routes as maps_routes
+
+MAX_DAYS = 21          # 超過這個天數一次排完，是在燒錢也是在讓人讀不完
+LLM_TIMEOUT = 90
+# 一次矩陣最多問幾個候選區域。maps.routes 的上限是 12 個點，基地佔一個。
+MAX_AREA_HUBS = 11
+# 一批送幾天給模型。**一天一次**，而這個數字是實測改下來的：
+#
+# 一批四天的時候，京都 15 天有兩批（第 5–8、9–12 天）整批落空 —— 而它們不是失敗，
+# 是模型把 `day` 從 1 開始重新編號了（我要第 5–8 天，它回 1–4）。程式照 day 對號，
+# 於是那八天一個點都沒進去，畫面上看起來就像「這幾天 AI 沒有想法」。
+#
+# 一天一次同時解掉兩件事：模型漏答一天的機率變低（只有一天可以答），而且**就算它
+# 又把 day 寫錯，一批只有一天，對號的答案只有一個**，不必猜。代價是 15 次
+# gpt-4o-mini 呼叫，那是幾分錢；收益是十五天都有東西。
+DAYS_PER_CALL = 1
+# 一次規劃最多送幾次計費搜尋。十五天的行程本來就要六十幾次 —— 這個上限存在
+# 不是為了省那幾次，是為了讓「額度用完」變成一句說得出口的話而不是一張帳單。
+SEARCH_BUDGET = 150
+# 落地之後多久才真的開始玩／起飛前多久要離開市區。這兩個數字讓抵達日與回程日
+# 的時間窗變成算得出來的東西，而不是 prompt 裡一句「排少一點」。
+AIRPORT_IN_MIN = 120
+AIRPORT_OUT_MIN = 210
+# 一個點離「那一天的落點」最遠可以多遠。
+#
+# 實測真跑抓到：模型給了「東茶屋街」，Google 老實地回了金澤那個 ——
+# **離京都 192 公里**，而它排進了第 1 天的東山。排程器有講話（「回住宿要 3 小時
+# 33 分、23:07 才到得了」），但那已經是下游了：一個在別的縣的點，根本不該進來。
+#
+# 這跟「行政區」那道過濾是同一類的錯：一個看起來完全正常、也真的存在的搜尋結果，
+# 只是**不是使用者要的那一個**。距離分得出來，而且跟語言無關。
+MAX_DAY_RADIUS_M = 35000.0
+# 少排的那幾天最多補幾輪，以及少幾個才值得補。
+MAX_REPAIR_ROUNDS = 1
+# 補餐廳時一批送幾天。比排行程寬鬆：一天只要一兩家店，模型不會像產出七十個
+# 地點時那樣開始重複。
+MEALS_PER_CALL = 3
+REPAIR_MIN_SHORT = 2
+
+
+class GenerateError(RuntimeError):
+    pass
+
+
+def _llm_json(system: str, user: str) -> dict:
+    """一次 LLM 呼叫，強制回 JSON。
+
+    不用 `agent._chat_completion`：那個一定會帶上 14 個機票工具的 schema 與
+    `tool_choice: auto`，這裡不需要工具，帶著只是每次都多付一份 prompt token。
+    """
+    api_key = agent.api_key_value()
+    if not api_key:
+        raise GenerateError(
+            "還沒設定 LLM API key —— 到「AI 助理」分頁填，或在 .env 設 OPENAI_API_KEY。")
+    payload = {
+        "model": agent.model_name(),
+        "messages": [{"role": "system", "content": system},
+                     {"role": "user", "content": user}],
+        "temperature": 0.4,
+        "response_format": {"type": "json_object"},
+    }
+    req = urllib.request.Request(
+        f"{agent.base_url_value()}/chat/completions",
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {api_key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=LLM_TIMEOUT) as resp:
+            data = json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        raise GenerateError(
+            f"LLM HTTP {exc.code}: {exc.read().decode(errors='replace')[:300]}") from exc
+    except Exception as exc:
+        raise GenerateError(f"LLM 連線失敗：{exc}") from exc
+
+    tokens = data.get("usage") or {}
+    # 標成 itinerary.json 而不是 chat.completions：兩者都是 OpenAI，但在花費頁的
+    # 「打了什麼」那張表上，「排行程」跟「聊天」貴得完全不一樣，混在一起就白記了。
+    agent._log_cost(tokens.get("prompt_tokens", 0), tokens.get("completion_tokens", 0), 1,
+                    operation="itinerary.json")
+
+    content = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+    try:
+        parsed = json.loads(content)
+    except ValueError as exc:
+        raise GenerateError(f"模型沒有回出可以讀的 JSON：{content[:200]}") from exc
+    if not isinstance(parsed, dict):
+        raise GenerateError("模型回的不是物件。")
+    return parsed
+
+
+# ---------- 第一段：這趟旅程的形狀（去哪幾個區、要不要出遠門）----------
+#
+# 這一段是這一輪補上的，而它補的是一個結構性的漏洞：**以前沒有任何一次呼叫問過
+# 「這趟十五天要不要離開這個城市」**。模型只被一天一天地問「這天去哪」，於是它
+# 一天一天地在同一個城市裡挑最有名的點，十五天都在京都市內，每一天單獨看都對。
+#
+# 這裡問的是整趟的形狀，而且**只問地名，不問車程**：模型給的車程會是「京都到
+# 天橋立一小時」（實際兩小時二十分），而一天塞不塞得下就是靠那個數字決定的。
+# 車程一律去 Google 查（`_verify_areas`）。
+_SYSTEM_AREAS = """你是熟悉當地的行程規劃者。這一輪**不要排任何一天**，只回答一件事：
+這趟旅程應該在哪些區域展開。
+
+分兩種：
+
+1. `districts` —— 基地城市裡值得各排一天的**分區**（例如京都的「東山」「嵐山」
+   「洛中」「金閣寺・西陣」「伏見」）。一個分區就是一天走得完的範圍，兩個點之間
+   步行或一段公車可達。天數多的旅程需要更多分區，不要只給兩三個最有名的。
+2. `excursions` —— 從基地當日來回的**其他城市或地區**（例如從京都出發的奈良、
+   宇治、大阪、神戶、姬路）。只列真的當日來回得了的地方。
+
+規則：
+- `query` 要能讓 Google 查到那一區的**交通樞紐或代表地標**（「奈良 近鐵奈良站」
+  「宇治 平等院」），我們要靠它拿座標算車程。
+- `est_one_way_min` 給你印象中的單程時間就好，**我們會自己去查真的車程**，
+  查到的跟你說的不一樣時以查到的為準。
+- 天數越多，`excursions` 要給越多個候選（我們會挑得下的那幾天用）。
+- `why` 一句話，那是你的建議不是事實。
+
+只回 JSON：
+{"districts": [{"name": "東山", "query": "京都 清水寺", "why": "..."}],
+ "excursions": [{"name": "奈良", "query": "奈良 近鐵奈良站", "est_one_way_min": 45,
+                 "why": "..."}]}"""
+
+
+# ---------- 第二段：這一天在這一區，挑地方 ----------
+#
+# 跟上一版的差別是**模型不再決定一天排幾個點**。點數由 `itinerary.day_budget`
+# 從時間窗反推（扣掉來回車程與吃飯），這裡只是把那個數字告訴它。
+# 以前那個數字是使用者在畫面上填的「每天 3 個點」—— 跟這一天有多長、要不要
+# 坐一小時車、要不要吃兩頓飯，全都沒有關係。
+_SYSTEM_PLACES = """你是幫人排當地行程的助理。你的工作**只有一件**：決定每一天要去哪些地方。
+
+你不排時間、不排順序、不估移動時間 —— 那些由程式用 Google 路線算，你寫的任何時間
+都會被丟掉。專心挑地方。
+
+規則：
+1. 每個地方要給 `name`（當地慣用的正式名稱）和 `query`（拿去 Google 搜尋的字串，
+   **要把城市或地區寫進去**，例如「奈良 東大寺」）。
+2. **每一天都指定了區域，你只能在那個區域裡挑。** 寫著「奈良」的那天不要出現
+   京都市內的點，寫著「東山」的那天不要跑到嵐山 —— 那一天的車程預算是照那個
+   區域算的，跨區就會塞不下。
+3. 只提你有把握真實存在的地方。**寧可少排，不要編。** 編出來的店會被查出來是查無，
+   那一天就少一個點。
+4. `why` 用一句話講為什麼推薦，那是你的建議不是事實，不要寫成像查證過的資料。
+4b. **盡量給具體的地名**（「東大寺」「錦市場」「平等院」）。具體地名查得準；
+   模糊的類別（「街頭小吃」「傳統市場」）Google 會回一家不相干的店 ——
+   實測「馬尼拉 街頭小吃」回的是一家台式下午茶咖啡廳。真的只想指一個類別時，
+   把 `name` 留空字串、`query` 寫得越具體越好。
+5. `kind` 從這裡選：sight（景點）food（用餐）shop（購物）activity（體驗）
+   rest（休息）transport（交通節點）。
+6. **吃飯是每一天自己的一個欄位 `meals`，不是 `places` 裡的一筆。**
+   我會告訴你那一天要排哪幾餐，你就在 `meals` 裡給同樣數量的物件，
+   每一個帶 `slot`（"lunch" 或 "dinner"）、`name`、`query`、`dwell_min`。
+   餐廳要在那一天的區域裡，`dwell_min` 給真實的用餐時間
+   （拉麵 45、定食 60、懷石或名店排隊 90–120）。
+   沒有指定餐廳的那一餐我們會自己留一段空白時間，但**有名字的一餐比一段空白有用**。
+7. `dwell_min` 是建議停留分鐘數，會被夾在 5 到 480 之間。給真實的數字：
+   大神社 60–90、大寺院 60、博物館 120、觀景台 45、老街散步 60–90。
+8. 每一天要排到我指定的數量：`需要 N 個景點` 指的是**景點／體驗／購物，不含
+   吃飯**，餐廳是另外加上去的。那個 N 是從當天的時間窗扣掉車程與吃飯之後算出來的，
+   不是隨便給的 —— 少給一個，那一天就會空出一個多小時。
+9. **不要重複已經排過的地方**（清單會列給你）。同一區排到第二次時，挑上次沒去的。
+
+只回 JSON（`meals` 一定要有，數量照我在那一天寫的）：
+{"days": [{"day": 1, "theme": "一句話主題",
+  "places": [{"name": "...", "query": "...", "kind": "sight",
+              "dwell_min": 60, "why": "..."}],
+  "meals": [{"slot": "lunch", "name": "...", "query": "...",
+             "dwell_min": 60, "why": "..."},
+            {"slot": "dinner", "name": "...", "query": "...",
+             "dwell_min": 90, "why": "..."}]}]}"""
+
+
+def _areas_brief(trip: dict, day_rows: list[dict], preferences: str, pace: str) -> str:
+    city = trip.get("city_name") or trip.get("destination_label") or trip["destination"]
+    lines = [
+        f"基地城市：{city}",
+        f"總天數：{len(day_rows)} 天（{trip['depart_date']} 到 "
+        f"{trip.get('return_date') or trip['depart_date']}）",
+        f"人數：{trip.get('adults') or 2} 人",
+        f"節奏：{itinerary.pace_conf(pace)['label']}",
+        "",
+        f"這趟有 {len(day_rows)} 天都住在同一個基地。"
+        f"請給至少 {max(3, min(len(day_rows), 8))} 個分區，"
+        f"以及至少 {max(2, len(day_rows) // 3)} 個當日來回的候選地。",
+    ]
+    if preferences.strip():
+        lines += ["", f"使用者的偏好與要求：{preferences.strip()}"]
+    return "\n".join(lines)
+
+
+def _places_brief(trip: dict, plans: list[dict], preferences: str,
+                  used_names: list[str]) -> str:
+    city = trip.get("city_name") or trip.get("destination_label") or trip["destination"]
+    lines = [f"基地城市：{city}", f"人數：{trip.get('adults') or 2} 人", ""]
+    for plan in plans:
+        area = plan["area"]
+        budget = plan["budget"]
+        weekday = f"（{plan['weekday_zh']}）" if plan.get("weekday_zh") else ""
+        where = area.get("name") or city
+        kind = "當日來回" if plan["kind"] == "excursion" else "市區分區"
+        meals = "、".join(m["label"] for m in budget["meals"]) or "不用排餐"
+        line = (f"第 {plan['day_index']} 天 {plan.get('date')}{weekday}"
+                f"｜區域：{where}（{kind}）"
+                f"｜現地可用 {budget['on_site_min']} 分鐘（已扣掉車程與吃飯）"
+                f"｜需要 {budget['suggested_stops']} 個景點"
+                f"｜另外加上：{meals}")
+        lines.append(line)
+        detail = []
+        if area.get("one_way_min"):
+            detail.append(f"單程車程 {area['one_way_min']} 分鐘，來回已經從時間裡扣掉")
+        for reason in plan.get("reasons") or []:
+            detail.append(reason)
+        if area.get("why"):
+            detail.append(f"這一區的重點：{area['why']}")
+        if detail:
+            lines.append("    " + "；".join(detail))
+    if used_names:
+        lines += ["", "已經排過、不要重複的地方："
+                  + "、".join(used_names[-60:])]
+    if preferences.strip():
+        lines += ["", f"使用者的偏好與要求：{preferences.strip()}"]
+    return "\n".join(lines)
+
+
+# ---------- 基地與樞紐 ----------
+
+def _base_point(trip: dict, plan: dict) -> dict | None:
+    """這趟旅程的基地在哪。車程、遠不遠、回不回得去，全部從這一點算。
+
+    順序是「越確定的越先用」：住宿 → 城市座標 → 目的地字面查一次。
+    **查不到就回 None 而不是猜一個** —— 猜錯基地會讓整趟的車程全部錯，而畫面上
+    完全看不出來（每一天都有時間、每一段都有分鐘數）。
+    """
+    for day in plan["days"]:
+        anchor = day.get("anchor") or {}
+        if anchor.get("lat") is not None and anchor.get("lon") is not None:
+            return {"name": anchor.get("name") or "住宿", "lat": anchor["lat"],
+                    "lon": anchor["lon"], "source": anchor.get("kind") or "stay"}
+    for code in [trip.get("city_code"), trip.get("destination")]:
+        coords = cities.coords_of(code) if code else None
+        if coords:
+            return {"name": f"{cities.name(code) or code}市中心",
+                    "lat": coords[0], "lon": coords[1], "source": "city"}
+    label = (trip.get("city_name") or trip.get("destination_label")
+             or trip.get("destination"))
+    for code in [trip.get("city_code"), trip.get("destination")]:
+        for resolved in (cities.resolve(code) if code else []):
+            coords = cities.coords_of(resolved)
+            if coords:
+                return {"name": f"{cities.name(resolved) or resolved}市中心",
+                        "lat": coords[0], "lon": coords[1], "source": "city"}
+    if label:
+        try:
+            found = maps_places.search(f"{label} 車站", limit=1)
+        except (maps_client.MapsError, maps_client.MapsUnconfigured):
+            return None
+        hit = (found.get("places") or [None])[0]
+        if hit and hit.get("lat") is not None:
+            return {"name": hit["name"], "lat": hit["lat"], "lon": hit["lon"],
+                    "source": "search"}
+    return None
+
+
+def _verify_areas(spots: list[dict], base: dict, trip_id: str) -> tuple[list[dict], list[dict]]:
+    """把模型講的地名變成座標與**真實車程**。
+
+    兩件事在這裡發生，而它們都是模型做不到的：
+
+      1. 地名 → 座標（一次搜尋一個，`limit=1`）。查無就是查無，不拿附近的頂替。
+      2. 一次矩陣拿回全部的單程車程。**絕不迴圈 get_route** —— 那是 google-maps
+         skill 第 7 條，這裡一次呼叫就能拿到十一個目的地。
+
+    大眾運輸目前拿不到（見 maps/client.py 的實測），所以這是開車時間 ——
+    它是下限，會標成 basis=google 但畫面上的說明會講清楚。查不到路線的那幾個
+    退回直線距離估算，標 basis=estimated，一樣看得出來是估的。
+    """
+    resolved: list[dict] = []
+    missing: list[dict] = []
+    for spot in spots:
+        query = str(spot.get("query") or spot.get("name") or "").strip()
+        name = str(spot.get("name") or "").strip()
+        if not query:
+            continue
+        try:
+            found = maps_places.search(query, limit=1, trip_id=trip_id)
+        except (maps_client.MapsError, maps_client.MapsUnconfigured) as exc:
+            missing.append({**spot, "reason": f"查詢失敗：{exc}"})
+            continue
+        hit = (found.get("places") or [None])[0]
+        if hit is None or hit.get("lat") is None:
+            missing.append({**spot, "reason": "Google 查不到這個地區的樞紐，算不出車程"})
+            continue
+        resolved.append({**spot, "name": name or hit["name"],
+                         "hub": {"name": hit["name"], "lat": hit["lat"],
+                                 "lon": hit["lon"], "place_id": hit.get("place_id")}})
+
+    if not resolved:
+        return [], missing
+
+    points = [(base["lat"], base["lon"])] + [
+        (s["hub"]["lat"], s["hub"]["lon"]) for s in resolved[:MAX_AREA_HUBS]]
+    cells: dict = {}
+    if len(points) >= 2:
+        try:
+            cells = maps_routes.matrix(points, "DRIVE",
+                                      pairs=[(0, i) for i in range(1, len(points))],
+                                      trip_id=trip_id)
+        except Exception:
+            cells = {}
+
+    for index, spot in enumerate(resolved, start=1):
+        cell = cells.get((0, index)) if index < len(points) else None
+        seconds = (cell or {}).get("duration_seconds")
+        if seconds:
+            spot["one_way_min"] = max(1, int(round(seconds / 60)))
+            spot["basis"] = "google"
+        else:
+            leg = itinerary._estimate_leg(base["lat"], base["lon"],
+                                          spot["hub"]["lat"], spot["hub"]["lon"])
+            spot["one_way_min"] = leg["minutes"]
+            spot["basis"] = "estimated"
+    return resolved, missing
+
+
+def _flight_windows(trip: dict, day_rows: list[dict]) -> list[dict]:
+    """抵達日與回程日的時間窗。
+
+    以前這兩天跟其他天一樣是 09:00–21:00，然後 prompt 裡寫一句「排少一點」讓
+    模型自己看著辦 —— 而模型看不懂那句話代表幾點到幾點。班機時刻是**已知的
+    數字**，把它變成時間窗，排程器就自己會少排，不需要任何人自制。
+    """
+    changed = []
+    if not day_rows:
+        return changed
+    arr = _hhmm_of(trip.get("outbound_arr"))
+    if arr is not None:
+        first = day_rows[0]
+        start = itinerary._to_hhmm(min(arr + AIRPORT_IN_MIN, 20 * 60))
+        if first.get("window_start") in (None, "09:00") and start > "09:00":
+            changed.append({"day_index": first["day_index"], "window_start": start,
+                            "why": f"班機 {itinerary._to_hhmm(arr)} 落地，"
+                                   f"加上入境與進市區"})
+    dep = _hhmm_of(trip.get("inbound_dep"))
+    if dep is not None and len(day_rows) > 1:
+        last = day_rows[-1]
+        end = itinerary._to_hhmm(max(dep - AIRPORT_OUT_MIN, 6 * 60))
+        if last.get("window_end") in (None, "21:00") and end < "21:00":
+            changed.append({"day_index": last["day_index"], "window_end": end,
+                            "why": f"班機 {itinerary._to_hhmm(dep)} 起飛，"
+                                   f"要提前到機場"})
+    return changed
+
+
+def _hhmm_of(value) -> int | None:
+    """從 '2026-09-09T14:35' 或 '14:35' 拿到分鐘數。"""
+    text = str(value or "")
+    if "T" in text:
+        text = text.split("T", 1)[1]
+    if " " in text and ":" in text:
+        text = text.split(" ")[-1]
+    if ":" not in text:
+        return None
+    minutes = itinerary._to_min(text[:5], -1)
+    return minutes if minutes >= 0 else None
+
+
+def generate(trip_id: str, *, preferences: str = "", places_per_day: int | None = None,
+             overwrite: bool = False, pace: str = itinerary.DEFAULT_PACE,
+             search_budget: int = SEARCH_BUDGET, fill_meals: bool = True) -> dict:
+    """把空的天數排滿 —— 先決定整趟的形狀，再決定每一天去哪。
+
+    **預設只填空的那幾天。** 已經有東西的那天不動 —— 使用者手排過的東西被一鍵蓋掉，
+    是這種功能最快失去信任的方式。要重排就明確傳 `overwrite=True`。
+
+    `places_per_day` 現在預設是 None，意思是**由時間反推**。傳一個數字進來仍然
+    有效（使用者說「每天就三個點」是題目，不是可以被演算法推翻的假設），但它不再
+    是預設值 —— 預設值是「這一天扣掉車程與吃飯之後裝得下幾個」。
+    """
+    if not maps_client.configured():
+        raise GenerateError("還沒設定 COMPOSIO_API_KEY，查不到地點。")
+
+    trip = trips.get(trip_id)
+    if trip is None:
+        raise GenerateError("找不到這趟旅程。")
+    pace = pace if pace in itinerary.PACE else itinerary.DEFAULT_PACE
+
+    itinerary.ensure_days(trip_id)
+    plan = itinerary.plan(trip_id)
+    if not plan["days"]:
+        raise GenerateError("這趟旅程還沒有日期，排不出天數。")
+
+    # 從這裡開始每一步都要講出來。理由在 itinerary.progress_begin 的註解裡：
+    # 一個卡住的請求跟一個正在做事的請求，轉圈圈長得一模一樣。
+    itinerary.progress_begin(trip_id, current="正在想這趟該去哪幾個區域")
+    try:
+        return _generate(trip_id, plan, trip, pace=pace, preferences=preferences,
+                         places_per_day=places_per_day, overwrite=overwrite,
+                         search_budget=search_budget, fill_meals=fill_meals)
+    except GenerateError as exc:
+        itinerary.progress_finish(trip_id, error=str(exc))
+        raise
+    except Exception as exc:                     # noqa: BLE001 - 要留下死因
+        itinerary.progress_finish(trip_id, error=f"沒有預期到的錯誤：{exc}")
+        raise
+
+
+def _generate(trip_id: str, plan: dict, trip: dict, *, pace: str, preferences: str,
+              places_per_day: int | None, overwrite: bool, search_budget: int,
+              fill_meals: bool = True) -> dict:
+
+    # 抵達日／回程日的時間窗先照班機時刻收窄，再算預算 —— 順序反過來的話，
+    # 排程會先照 09:00–21:00 排滿，然後才發現那天有一半在機場。
+    window_notes = []
+    for change in _flight_windows(trip, plan["days"][:MAX_DAYS]):
+        itinerary.update_day(trip_id, change["day_index"],
+                             **{k: v for k, v in change.items()
+                                if k in ("window_start", "window_end")})
+        window_notes.append(change)
+    if window_notes:
+        plan = itinerary.plan(trip_id)
+
+    day_rows = plan["days"][:MAX_DAYS]
+    targets = day_rows if overwrite else [d for d in day_rows
+                                          if not d["items"] and not d["overflow"]]
+    if not targets:
+        # 沒事做也要收尾。少了這一行，那一列會一直停在 running，前端就會一直
+        # 轉圈圈到過期（三分鐘）—— 而它其實一秒鐘就結束了。
+        itinerary.progress_finish(trip_id, note="沒有空的天數，什麼都沒排")
+        return {"generated": False, "reason": "每一天都已經有安排了。要重排請選「覆蓋」。",
+                "plan": plan}
+
+    base = _base_point(trip, plan)
+    if base is None:
+        raise GenerateError(
+            "算不出這趟的基地位置（沒有住宿、城市座標也查不到），"
+            "沒有基地就算不出車程 —— 先在行程裡加一個有座標的點或選好住宿。")
+
+    calls = _Budget(search_budget)
+
+    # ---- 第一段：整趟的形狀 ----
+    shape = _llm_json(_SYSTEM_AREAS, _areas_brief(trip, day_rows, preferences, pace))
+    districts = [d for d in (shape.get("districts") or []) if d.get("name")]
+    proposed = [e for e in (shape.get("excursions") or []) if e.get("name")]
+    excursions, area_missing = ([], [])
+    if proposed:
+        names = "、".join(str(e.get("name")) for e in proposed[:MAX_AREA_HUBS])
+        itinerary.progress_set(
+            trip_id, phase="areas", bump=1,
+            current=f"正在查這幾個地方的實際車程：{names}")
+        calls.spend(len(proposed[:MAX_AREA_HUBS]))
+        excursions, area_missing = _verify_areas(proposed[:MAX_AREA_HUBS], base, trip_id)
+
+    allocation = itinerary_areas.allocate(
+        day_rows, districts, excursions, pace=pace,
+        arrival_index=day_rows[0]["day_index"] if len(day_rows) > 1 else None,
+        departure_index=day_rows[-1]["day_index"] if len(day_rows) > 1 else None,
+        arrival_cost_min=0 if any(c.get("window_start") for c in window_notes)
+        else itinerary_areas.AIRPORT_DAY_COST_MIN,
+        departure_cost_min=0 if any(c.get("window_end") for c in window_notes)
+        else itinerary_areas.AIRPORT_DAY_COST_MIN)
+
+    wanted = {d["day_index"] for d in targets}
+    plans = [p for p in allocation["days"] if p["day_index"] in wanted]
+
+    # 到這裡才算得出總量：要排幾個點取決於分區與車程，而那是上一段的產出。
+    # 一步 = 一次模型呼叫或一次地點查詢或排一天。**估的，而且會被超過**
+    # （補漏那一輪），所以百分比停在 99 而不是衝過去（見 itinerary.progress）。
+    steps = 2 + len(plans) + sum(
+        (p["budget"]["suggested_stops"] + len(p["budget"]["meals"])) for p in plans
+    ) + len(day_rows)
+    itinerary.progress_set(trip_id, phase="places", total=steps,
+                           current=f"排 {len(plans)} 天，已經知道每天要去哪一區")
+    for entry in plans:
+        if places_per_day:
+            entry["budget"]["suggested_stops"] = max(
+                1, min(int(places_per_day), itinerary.MAX_STOPS_PER_DAY))
+        itinerary.set_area(trip_id, entry["day_index"], entry["area"], pace=pace)
+        # 起點錨：沒有住宿的時候用基地，但**名字要講出它是暫定的**。
+        # 一個寫著「京都市中心」的起點，跟一個寫著飯店名字的起點，使用者要分得出來 ——
+        # 前者的車程會在他訂了住宿之後全部變一次。
+        day_row = next((d for d in day_rows if d["day_index"] == entry["day_index"]), None)
+        if day_row and not day_row.get("anchor"):
+            itinerary.set_anchor(
+                trip_id, entry["day_index"],
+                kind="city" if base["source"] != "stay" else "stay",
+                name=(base["name"] if base["source"] == "stay"
+                      else f"{base['name']}（暫定，還沒選住宿）"),
+                lat=base["lat"], lon=base["lon"])
+
+    # ---- 第二段：每一天挑地方 ----
+    #
+    # 分批送，不是一次送十五天。實測模型在一次要產出七十個地點時會開始重複、
+    # 開始把類別當店名。分批的代價是多幾次 LLM 呼叫（便宜），換來的是每一批
+    # 都看得到「前面已經排過什麼」（不重複）。
+    added, missing, themes = [], list(area_missing), []
+    placed: dict[int, int] = {}
+    used_names = [i["name"] for d in day_rows for i in d["items"]]
+    stopped_at = None
+    for start in range(0, len(plans), DAYS_PER_CALL):
+        batch = plans[start:start + DAYS_PER_CALL]
+        if calls.exhausted:
+            stopped_at = batch[0]["day_index"]
+            break
+        where = "、".join((e["area"].get("name") or "") for e in batch)
+        itinerary.progress_set(
+            trip_id, phase="places", bump=1, day_index=batch[0]["day_index"],
+            current=f"第 {batch[0]['day_index']} 天・{where}：AI 正在挑地方")
+        proposal = _llm_json(_SYSTEM_PLACES,
+                             _places_brief(trip, batch, preferences, used_names))
+        returned = list(proposal.get("days") or [])
+        by_day = {}
+        for entry in returned:
+            try:
+                by_day[int(entry.get("day"))] = entry
+            except (TypeError, ValueError):
+                continue
+        # 一批只有一天的時候，模型把 day 寫成 1 也不影響對號 —— 答案只有一個。
+        # 這不是寬容，是這個批次大小換來的確定性（見 DAYS_PER_CALL 的註解）。
+        if len(batch) == 1 and returned and batch[0]["day_index"] not in by_day:
+            by_day[batch[0]["day_index"]] = returned[0]
+        for entry in batch:
+            day_index = entry["day_index"]
+            proposal_day = by_day.get(day_index)
+            if entry.get("area", {}).get("name"):
+                themes.append({"day": day_index, "area": entry["area"]["name"],
+                               "kind": entry["kind"],
+                               "theme": (proposal_day or {}).get("theme"),
+                               "budget": entry["budget"]})
+            if not proposal_day:
+                missing.append({"day": day_index,
+                                "name": entry["area"].get("name") or "這一天",
+                                "reason": "模型沒有回這一天"})
+                continue
+            if overwrite:
+                _clear_day(trip_id, day_index)
+            # 景點 + 餐 + 一格寬容。**這裡曾經是 `suggested_stops + 1`，而那讓
+            # 每一天少掉兩個景點** —— suggested_stops 已經是「扣掉吃飯之後」的
+            # 景點數，再讓餐廳去佔那幾格就等於把吃飯的時間扣了兩次，
+            # 於是十二小時的一天排出三個點、空著四個小時。
+            limit = entry["budget"]["suggested_stops"] + 1
+            wanted_meals = {m["slot"] for m in entry["budget"]["meals"]}
+            picked = list((proposal_day.get("places") or [])[:limit])
+            # `meals` 是模型自己的一個鍵，這裡才把它併回同一串 —— 對排程器來說
+            # 一頓飯就是一個 kind=food、帶餐期的點，沒有第二種處理方式。
+            for meal in (proposal_day.get("meals") or []):
+                slot = str(meal.get("slot") or "").strip()
+                if slot in wanted_meals:
+                    picked.append({**meal, "kind": "food", "meal_slot": slot})
+                    wanted_meals.discard(slot)
+            for spot in picked:
+                if calls.exhausted:
+                    stopped_at = stopped_at or day_index
+                    break
+                asked = str(spot.get("name") or spot.get("query") or "").strip()
+                itinerary.progress_set(
+                    trip_id, bump=1, day_index=day_index,
+                    current=f"第 {day_index} 天・{entry['area'].get('name') or ''}："
+                            f"正在向 Google 查「{asked}」的座標與營業時間")
+                outcome = _add_one(trip_id, day_index, spot, calls,
+                                   reference=_day_reference(entry, base))
+                if outcome.get("added"):
+                    added.append(outcome["added"])
+                    used_names.append(outcome["added"]["name"])
+                    placed[day_index] = placed.get(day_index, 0) + 1
+                elif outcome.get("missing"):
+                    missing.append({"day": day_index, **outcome["missing"]})
+
+        # 少排的那幾天補一次。模型不會說它少給了，而少給的後果在畫面上長得跟
+        # 「這一區真的沒那麼多東西」一模一樣。
+        for entry in _repair_short_days(
+                trip_id, batch, placed, used_names, trip, preferences, calls,
+                day_index=batch[0]["day_index"],
+                references={e["day_index"]: _day_reference(e, base) for e in batch}):
+            if entry.get("added"):
+                added.append(entry["added"])
+                used_names.append(entry["added"]["name"])
+            elif entry.get("missing"):
+                missing.append(entry["missing"])
+
+    itinerary.progress_set(trip_id, phase="schedule",
+                           current="地點都找到了，正在算順序、路線與時間")
+    schedule_note = None
+    itinerary.schedule_all(trip_id, on_day=lambda index, position, total: (
+        itinerary.progress_set(
+            trip_id, bump=1, day_index=index,
+            current=f"正在排第 {index} 天的順序與路線（{position}/{total}）")))
+    # ---- 沒有著落的那幾餐，用搜尋補（不再問模型）----
+    #
+    # 實測（京都 15 天真跑）：模型平均只給 1.6 家餐廳，**六天缺一餐**。
+    # 再問模型一次是上一版的做法，而它會編出不存在的店；
+    # 現在有一條嚴格比較好的路 —— `itinerary_meals` 用算出來的字串搜尋一次，
+    # 候選就是搜尋結果本身，一家一次查詢、而且不可能查無。
+    #
+    # 自動選排第一名的那一家。使用者仍然可以按「🍜 找餐廳」看完整的候選再換 ——
+    # 這裡要的是「行程交出去的時候是完整的」，不是「替他做最後的決定」。
+    meals_added, meals_failed = [], []
+    if fill_meals and not calls.exhausted:
+        meals_added, meals_failed = _autofill_meals(trip_id, calls, preferences)
+
+    result_plan = itinerary.plan(trip_id)
+    itinerary.progress_finish(
+        trip_id,
+        note=f"排好 {len(added)} 個地方"
+             + (f"、補了 {len(meals_added)} 家餐廳" if meals_added else "")
+             + f"，用了 {calls.spent} 次地點查詢")
+    return {
+        "generated": True,
+        "added": added,
+        "missing": missing,
+        # 名字對不上但仍排進去的那些。畫面一定要講 —— 見 _add_one 的註解。
+        "resolved": [a for a in added if a.get("resolved_as")],
+        "themes": themes,
+        # 整趟的形狀，以及**被排除的每一個地方與理由**。使用者說「我想去天橋立」
+        # 而它不在行程上時，這裡就是他要看的東西。
+        "shape": {
+            "base": base,
+            "areas": allocation["days"] and [
+                {"day": p["day_index"], "name": p["area"].get("name"),
+                 "kind": p["kind"], "one_way_min": p["area"].get("one_way_min"),
+                 "basis": p["area"].get("basis")}
+                for p in allocation["days"]],
+            "skipped": allocation["skipped"],
+            "notes": allocation["notes"] + [
+                f"第 {c['day_index']} 天的時間窗照班機調整了（{c['why']}）"
+                for c in window_notes],
+            "pace": pace,
+        },
+        "budget_used": calls.spent,
+        "meals_added": meals_added,
+        # 補不上的那幾餐要講出來 —— 使用者可以按「🍜 找餐廳」自己挑，
+        # 前提是他知道還缺。
+        "meals_failed": meals_failed,
+        "stopped_at": stopped_at,
+        "plan": result_plan,
+        "model": agent.model_name(),
+    }
+
+
+def _day_reference(entry: dict, base: dict | None) -> dict | None:
+    """這一天的落點：出遠門的日子是那一區的樞紐，市區的日子是基地。"""
+    hub = (entry.get("area") or {}).get("hub") or {}
+    if hub.get("lat") is not None:
+        return {"name": (entry.get("area") or {}).get("name") or hub.get("name"),
+                "lat": hub["lat"], "lon": hub["lon"]}
+    return base
+
+
+def _repair_short_days(trip_id: str, batch: list[dict], placed: dict[int, int],
+                       used_names: list[str], trip: dict, preferences: str,
+                       calls: "_Budget", day_index: int | None = None,
+                       references: dict | None = None) -> list[dict]:
+    """把這一批裡明顯少排的幾天補到該有的數量。回傳跟 `_add_one` 一樣的結果串。"""
+    short = []
+    for entry in batch:
+        want = entry["budget"]["suggested_stops"] + len(entry["budget"]["meals"])
+        gap = want - placed.get(entry["day_index"], 0)
+        if gap >= REPAIR_MIN_SHORT:
+            short.append((entry, gap))
+    if not short or calls.exhausted:
+        return []
+
+    lines = ["下面這幾天你上一輪給得不夠，請**只回這幾天**，補足差額。",
+             "不要重複已經排過的地方（清單在最後面）。", ""]
+    for entry, gap in short:
+        area = entry["area"].get("name") or ""
+        lines.append(f"第 {entry['day_index']} 天（{area}）：還缺 {gap} 個，"
+                     f"現地還有時間，請給具體地名。")
+    if used_names:
+        lines += ["", "已經排過、不要重複的：" + "、".join(used_names[-60:])]
+    if preferences.strip():
+        lines += ["", f"使用者的偏好：{preferences.strip()}"]
+
+    itinerary.progress_set(
+        trip_id, day_index=day_index,
+        current=f"第 {short[0][0]['day_index']} 天還少 {short[0][1]} 個點，正在補")
+    try:
+        proposal = _llm_json(_SYSTEM_PLACES, "\n".join(lines))
+    except GenerateError:
+        return []
+
+    out = []
+    references = references or {}
+    wanted = {entry["day_index"]: gap for entry, gap in short}
+    for day_entry in (proposal.get("days") or []):
+        try:
+            day_index = int(day_entry.get("day"))
+        except (TypeError, ValueError):
+            continue
+        if day_index not in wanted:
+            continue
+        spots = list(day_entry.get("places") or [])
+        for meal in (day_entry.get("meals") or []):
+            slot = str(meal.get("slot") or "").strip()
+            if slot in itinerary.MEAL_SLOT_KEYS:
+                spots.append({**meal, "kind": "food", "meal_slot": slot})
+        for spot in spots[:wanted[day_index]]:
+            if calls.exhausted:
+                return out
+            outcome = _add_one(trip_id, day_index, spot, calls,
+                               reference=references.get(day_index))
+            if outcome.get("missing"):
+                outcome["missing"] = {"day": day_index, **outcome["missing"]}
+            out.append(outcome)
+    return out
+
+
+class _Budget:
+    """一次規劃最多送幾個計費搜尋。
+
+    存在的理由很實際：十五天 × 五個點 = 七十五次搜尋，而使用者按下按鈕之前
+    看不到這個數字。額度用完就停下來並**說清楚停在哪一天**（設計文件第 11 節：
+    降級不 500、不偷偷用估算值填），而已經寫進 DB 的那幾天留著 —— 行程是文件，
+    中斷不會讓做完的部分消失。
+    """
+
+    def __init__(self, limit: int):
+        self.limit = max(1, int(limit))
+        self.spent = 0
+
+    def spend(self, n: int = 1) -> None:
+        self.spent += n
+
+    @property
+    def exhausted(self) -> bool:
+        return self.spent >= self.limit
+
+
+def _too_far(hit: dict, reference: dict | None) -> str | None:
+    if not reference or reference.get("lat") is None or hit.get("lat") is None:
+        return None
+    metres = cities.distance_m(reference["lat"], reference["lon"],
+                               hit["lat"], hit["lon"])
+    if metres <= MAX_DAY_RADIUS_M:
+        return None
+    return (f"Google 查到的「{hit['name']}」在 {metres / 1000:.0f} 公里外"
+            f"（離{reference.get('name') or '這天的落點'}），不是這一天走得到的地方")
+
+
+def _add_one(trip_id: str, day_index: int, spot: dict, calls: _Budget,
+             reference: dict | None = None) -> dict:
+    """一個提案 → 一次搜尋 → 一個行程項目。"""
+    name = str(spot.get("name") or "").strip()
+    query = str(spot.get("query") or name).strip()
+    if not query:
+        return {}
+    calls.spend()
+    try:
+        found = maps_places.search(query, limit=1, expected_name=name, trip_id=trip_id)
+    except (maps_client.MapsError, maps_client.MapsUnconfigured) as exc:
+        return {"missing": {"name": name or query, "reason": f"搜尋失敗：{exc}"}}
+    hit = (found.get("places") or [None])[0]
+    if hit is None:
+        return {"missing": {"name": name or query, "reason": "Google 查無這個地方"}}
+    # Google 回了一塊行政區而不是一個地方 —— 問「馬尼拉堡」回「馬尼拉」。
+    # 排進去會變成「09:00–11:00 馬尼拉」，看起來像景點但不是。
+    if not hit.get("place_like", True):
+        return {"missing": {"name": name or query,
+                            "reason": f"Google 回的是行政區「{hit['name']}」，"
+                                      "不是一個可以去的地點"}}
+
+    # 名字對不起來時 **不丟掉，但要講出來**。
+    #
+    # 靠名字判斷「是不是同一個地方」在跨語言時根本做不到：「Intramuros」跟
+    # 「古城區」零重疊卻是同一個地方。第一版用 substring 當守門員，結果
+    # 馬尼拉 9 個地點死了 8 個 —— 而其中 6 個其實都查對了。
+    #
+    # 所以改成 google-maps skill 第 15 條的做法（recovered_endpoint）：
+    # 照排，但把「你要的是 X、實際查到的是 Y」講出來，讓使用者有機會說
+    # 「我要的是另一個」。不講的話，幫上忙的修正和答非所問長得一模一樣。
+    # 跑到別的縣去了。用那一天的落點當基準：出遠門的日子是那一區的樞紐，
+    # 市區的日子是基地。查得到座標才判斷 —— 沒有基準就不擋（不猜）。
+    far = _too_far(hit, reference)
+    if far:
+        return {"missing": {"name": hit["name"], "reason": far}}
+
+    # 同一天不准出現同一個地方兩次。這在補漏的那一輪（`_repair_short_days`）
+    # 幾乎一定會發生 —— 模型被要求「再給兩個」時，最省力的答案就是再給一次剛才
+    # 那兩個。而重複的那一筆看起來完全正常：它有座標、有營業時間、排得進去。
+    if _already_on_day(trip_id, day_index, hit):
+        return {"missing": {"name": hit["name"], "reason": "這一天已經有這個地方了"}}
+
+    resolved_as = hit["name"] if (name and found.get("expected_name_found") is False) else None
+    kind = str(spot.get("kind") or "sight")
+    meal_slot = spot.get("meal_slot")
+    meal_slot = meal_slot if meal_slot in itinerary.MEAL_SLOT_KEYS else None
+    if meal_slot:
+        kind = "food"
+    itinerary.add_item(
+        trip_id, hit["name"], day_index=day_index, kind=kind,
+        dwell_min=spot.get("dwell_min"), meal_slot=meal_slot,
+        lat=hit.get("lat"), lon=hit.get("lon"), address=hit.get("address"),
+        place_id=hit.get("place_id"), hours_json=hit.get("hours_json"),
+        # note 前面掛上來源。模型的推薦理由跟 Google 的資料混在一起，
+        # 使用者會以為兩者都查證過。
+        note=(f"AI 建議：{spot['why'].strip()}" if spot.get("why") else None),
+        source="llm", place_payload=hit,
+    )
+    return {"added": {"day": day_index, "name": hit["name"], "kind": kind,
+                      "meal_slot": meal_slot, "asked_for": name or None,
+                      "resolved_as": resolved_as}}
+
+
+def _already_on_day(trip_id: str, day_index: int, hit: dict) -> bool:
+    """這一天已經有這個地方了嗎。place_id 優先，沒有就比名字。"""
+    day = next((d for d in itinerary.plan(trip_id)["days"]
+                if d["day_index"] == day_index), None)
+    if not day:
+        return False
+    for item in day["items"] + day["overflow"]:
+        if hit.get("place_id") and item.get("place_id") == hit["place_id"]:
+            return True
+        if item["name"] == hit.get("name"):
+            return True
+    return False
+
+
+def _clear_day(trip_id: str, day_index: int) -> None:
+    """重排一天之前先清空 —— 但**釘住的留著**。釘住的意思就是不准移走。"""
+    plan_day = next((d for d in itinerary.plan(trip_id)["days"]
+                     if d["day_index"] == day_index), None)
+    if not plan_day:
+        return
+    for item in plan_day["items"] + plan_day["overflow"]:
+        if not item.get("locked"):
+            itinerary.delete_item(item["id"])
+
+
+# ---------- 只補餐廳 ----------
+#
+# 使用者的話：「沒有幫我找吃飯的選項」。而他看的那一份行程是新演算法之前排的 ——
+# 23 個點裡只有兩個是餐廳，而且沒有標餐期，所以排程連「這一餐已經有著落了」都
+# 判斷不出來。
+#
+# 叫他整趟重排（`overwrite=True`）可以解決，但那會**丟掉他已經排好的東西**，
+# 而且要花上百次地點查詢。他要的不是一份新行程，是那份行程裡的餐廳。
+#
+# 所以這是一個獨立的、便宜的動作：**只看缺哪幾餐，只補那幾餐，其他一個都不動。**
+# 一天最多兩次搜尋，而且只發生在那一天真的缺餐的時候。
+
+def _autofill_meals(trip_id: str, calls: "_Budget", preferences: str) -> list[dict]:
+    """把剩下沒有著落的餐用搜尋補齊，每一家選排第一名的。
+
+    **沒有模型參與**，所以不可能補進一家不存在的店。一餐一次搜尋，
+    而且只發生在那一天真的缺餐的時候。
+    """
+    try:
+        from . import itinerary_meals
+    except ImportError:
+        import itinerary_meals
+
+    gaps = meal_gaps(trip_id)
+    if not gaps:
+        return [], []
+    itinerary.progress_set(
+        trip_id, phase="places",
+        current=f"還有 {sum(len(g['missing']) for g in gaps)} 餐沒有著落，正在找餐廳")
+
+    added, failed = [], []
+    for gap in gaps:
+        if calls.exhausted:
+            break
+        itinerary.progress_set(
+            trip_id, day_index=gap["day_index"],
+            current=f"第 {gap['day_index']} 天：正在找"
+                    f"{'、'.join(m['label'] for m in gap['missing'])}")
+        calls.spend(len(gap["missing"]))
+        try:
+            found = itinerary_meals.options(
+                trip_id, day_index=gap["day_index"], limit=1,
+                preferences=preferences)
+        except Exception as exc:                       # noqa: BLE001
+            # **不准靜靜跳過。** 這裡原本是 `except: continue`，而實測那一輪
+            # 有兩天就是這樣消失的 —— 補完之後畫面上仍然缺兩餐，
+            # 而沒有任何地方說得出為什麼（重跑一次同樣的查詢就成功了）。
+            failed.append({"day": gap["day_index"], "reason": f"搜尋失敗：{exc}"})
+            continue
+        for meal in found.get("meals") or []:
+            if not meal.get("candidates"):
+                failed.append({"day": meal["day_index"], "slot": meal.get("slot"),
+                               "reason": meal.get("note") or "附近沒有查到餐廳"})
+                continue
+            top = meal["candidates"][0]
+            outcome = itinerary_meals.pick(trip_id, meal["day_index"],
+                                           meal["slot"], top["place_id"])
+            if outcome.get("error"):
+                failed.append({"day": meal["day_index"], "slot": meal.get("slot"),
+                               "reason": outcome["error"]})
+                continue
+            added.append({"day": meal["day_index"], "slot": meal["slot"],
+                          "name": top["name"], "rating": top.get("rating")})
+    return added, failed
+
+
+# ---------- 這一天缺哪一餐 ----------
+#
+# 這裡曾經還有一個 `fill_meals()`：叫模型講一家店名，我們去 Google 查。
+# **它被拿掉了**，因為同一件事現在有一條嚴格比較好的路（`itinerary_meals`）：
+# 用算出來的字串搜尋一次，拿回四五家真的存在的店讓使用者挑。
+#
+# 差別不是「比較好用」，是**一整類失敗消失了** —— 模型會講出不存在的店，
+# 而那在補餐廳這件事上特別貴：查無就少一餐，查到「像那家」的另一家更糟。
+# 候選就是搜尋結果本身的話，這種錯不可能發生。
+#
+# 留下來的是 `meal_gaps()`：判斷「哪幾天缺哪一餐」跟去哪裡找是兩件事，
+# 而前者兩邊都要用。
+
+def meal_gaps(trip_id: str) -> list[dict]:
+    """哪幾天缺哪一餐。
+
+    判準跟排程器一致（`itinerary.meal_slots_in`）：**那一餐的時段要真的落在這一天
+    的時間窗裡**才算缺 —— 一天排到 15:00 就結束的話，它不缺晚餐。
+
+    已經有 `kind=food` 的項目蓋住那個時段就不算缺，即使它沒有標餐期 ——
+    使用者自己排的「錦市場 11:00–13:00」就是他的午餐，不該再塞一家店給他。
+    """
+    plan = itinerary.plan(trip_id)
+    if plan is None:
+        return []
+    gaps = []
+    for day in plan["days"]:
+        if not day["items"]:
+            continue
+        start = itinerary._to_min(day["window_start"], 9 * 60)
+        end = itinerary._to_min(day["window_end"], 21 * 60)
+        wanted = itinerary.meal_slots_in(start, end, day.get("pace"))
+        missing = []
+        for meal in wanted:
+            covered = False
+            for item in day["items"]:
+                if item["kind"] != "food":
+                    continue
+                if item.get("meal_slot") == meal["slot"]:
+                    covered = True
+                    break
+                # 沒標餐期的餐廳：看它的時間有沒有蓋住那個時段。
+                if item["planned_start"] and item["planned_end"]:
+                    a = itinerary._to_min(item["planned_start"], 0)
+                    b = itinerary._to_min(item["planned_end"], 0)
+                    if min(b, meal["end_min"]) - max(a, meal["start_min"]) >= \
+                            itinerary.MEAL_COVER_MIN:
+                        covered = True
+                        break
+            if not covered:
+                missing.append({"slot": meal["slot"], "label": meal["label"]})
+        if missing:
+            gaps.append({
+                "day_index": day["day_index"],
+                "date": day["date"],
+                "area": (day.get("area") or {}).get("name"),
+                "stops": [i["name"] for i in day["items"] if i["kind"] != "food"],
+                "missing": missing,
+            })
+    return gaps
