@@ -1,0 +1,386 @@
+/* 住宿與訂位：一趟旅程訂好了什麼。
+ *
+ * 以前「訂位資訊」只有一格住宿名稱，於是「大阪三晚 → 京都兩晚」的行程，京都那兩天
+ * 每天早上都從大阪出門 —— 排程器只知道一間飯店。這一塊把住宿拆成好幾段，每段
+ * 有自己的日期與座標；後端依此改寫每一天的起點（早上從前一晚住的地方出門）。
+ *
+ * 起點換了**不自動重排**：重排一天要查一次路線，那是錢。存完之後這裡講出哪幾天
+ * 的起點換了，讓使用者自己按那幾天的「重排」。
+ *
+ * 其他訂位（火車、餐廳、活動）列在下面，也會出現在當地行程那一天的時間軸上。
+ */
+
+const BK_KIND_ICON = {
+  flight: 'plane', train: 'train', bus: 'car', ferry: 'route', car: 'car',
+  restaurant: 'utensils', activity: 'ticket', other: 'ticket', stay: 'hotel',
+};
+
+function bkTripId() {
+  return currentTrip && currentTrip.trip ? currentTrip.trip.id : null;
+}
+
+function bkShortDate(iso) {
+  return iso ? escapeHtml(String(iso).slice(5, 10).replace('-', '/')) : '';
+}
+
+function bkCoverageHtml(cov, stays) {
+  if (!cov || !cov.nights) return '';
+  if (!stays.length) {
+    return `<div class="bk-cov">這趟 ${cov.nights} 晚還沒登記住宿。住哪裡決定每天從哪裡出門 ——
+      填了之後當地行程的起點會跟著換。</div>`;
+  }
+  const parts = [`${cov.nights} 晚中已登記 <b>${cov.covered}</b> 晚`];
+  if (cov.gaps.length) {
+    parts.push(`<span class="warn">${cov.gaps.slice(0, 6).map(bkShortDate).join('、')}${
+      cov.gaps.length > 6 ? ` 等 ${cov.gaps.length} 晚` : ''} 還沒有住宿</span>`);
+  }
+  if (cov.overlaps.length) {
+    parts.push(`<span class="warn">${cov.overlaps.map(o => bkShortDate(o.date)).join('、')}
+      同時登記了兩間（日期打錯了嗎？）</span>`);
+  }
+  if ((cov.outside || []).length) {
+    parts.push(`<span class="warn">${cov.outside.map(escapeHtml).join('、')} 有晚上落在旅程日期外</span>`);
+  }
+  return `<div class="bk-cov">${parts.join(' · ')}</div>`;
+}
+
+function bkStayRowHtml(s) {
+  const meta = [
+    s.checkin_time ? `入住 ${escapeHtml(s.checkin_time)}` : null,
+    s.checkout_time ? `退房 ${escapeHtml(s.checkout_time)}` : null,
+    s.confirmation ? `確認碼 ${escapeHtml(s.confirmation)}` : null,
+    s.platform ? escapeHtml(s.platform) : null,
+    s.price_twd != null ? planMoney(s.price_twd) : null,
+  ].filter(Boolean).join(' · ');
+  return `
+    <div class="bk-row">
+      <span class="bk-ic">${icon('hotel', { size: 16 })}</span>
+      <div class="bk-main">
+        <div class="bk-t">${escapeHtml(s.name)}</div>
+        <div class="bk-d"><span class="bk-when">${bkShortDate(s.checkin_date)} – ${bkShortDate(s.checkout_date)}
+          · ${s.nights} 晚</span>${meta ? ` · ${meta}` : ''}</div>
+        ${s.free_cancel_until
+          ? `<div class="bk-d">免費取消到 ${escapeHtml(s.free_cancel_until)}</div>` : ''}
+        ${s.located ? '' : `<div class="bk-d warn">還沒定位 —— 排程不會從這裡算路線。
+          按「編輯」用 Google 找一次這間。</div>`}
+      </div>
+      <div class="bk-acts">
+        <button class="btn btn-ghost btn-sm" onclick="bkEditStay(${s.id})">編輯</button>
+        <button class="x" onclick="bkDeleteStay(${s.id})" title="刪除">✕</button>
+      </div>
+    </div>`;
+}
+
+function bkReservationRowHtml(r) {
+  const place = (r.from_name || r.to_name)
+    ? `${escapeHtml(r.from_name || '?')} → ${escapeHtml(r.to_name || '?')}`
+    : (r.location ? escapeHtml(r.location) : '');
+  const when = r.start_at
+    ? `${bkShortDate(r.date)}${r.time ? ' ' + escapeHtml(r.time) : ''}${r.end_time ? '–' + escapeHtml(r.end_time) : ''}`
+    : '還沒填時間';
+  const meta = [
+    place || null,
+    r.confirmation ? `確認碼 ${escapeHtml(r.confirmation)}` : null,
+    r.provider ? escapeHtml(r.provider) : null,
+    r.price_twd != null ? planMoney(r.price_twd) : null,
+  ].filter(Boolean).join(' · ');
+  const status = r.status === 'pending' ? '<span class="bk-pill warn">待確認</span>'
+    : r.status === 'cancelled' ? '<span class="bk-pill">已取消</span>' : '';
+  return `
+    <div class="bk-row ${r.status === 'cancelled' ? 'cancelled' : ''}">
+      <span class="bk-ic">${icon(BK_KIND_ICON[r.kind] || 'ticket', { size: 16 })}</span>
+      <div class="bk-main">
+        <div class="bk-t"><span class="bk-kind">${escapeHtml(r.kind_label)}</span>${escapeHtml(r.title)} ${status}</div>
+        <div class="bk-d"><span class="bk-when">${when}</span>${meta ? ` · ${meta}` : ''}</div>
+        ${r.notes ? `<div class="bk-d">${escapeHtml(r.notes)}</div>` : ''}
+      </div>
+      <div class="bk-acts">
+        <button class="btn btn-ghost btn-sm" onclick="bkEditReservation(${r.id})">編輯</button>
+        <button class="x" onclick="bkDeleteReservation(${r.id})" title="刪除">✕</button>
+      </div>
+    </div>`;
+}
+
+function bookingsPanelHtml(data) {
+  const stays = data.stays || [];
+  const reservations = data.reservations || [];
+  return `
+    <div class="panel" id="trip-bookings">
+      <div class="panel-title-row">
+        <div><div class="panel-title">住宿與訂位</div>
+          <div class="panel-sub">住宿可以分好幾段（換城市就換飯店）。每天的起點跟著住宿走。</div></div>
+        <div style="display:flex;gap:6px">
+          <button class="btn btn-ghost btn-sm" onclick="bkEditStay(null)">＋ 住宿</button>
+          <button class="btn btn-ghost btn-sm" onclick="bkEditReservation(null)">＋ 訂位</button>
+        </div>
+      </div>
+      ${bkCoverageHtml(data.stay_coverage, stays)}
+      ${stays.map(bkStayRowHtml).join('')}
+      <div class="bk-sub">其他訂位</div>
+      ${reservations.length
+        ? reservations.map(bkReservationRowHtml).join('')
+        : `<div class="plan-empty">火車、國內線、租車、餐廳、活動 —— 有固定時間的都可以記在這裡，
+            會出現在當地行程那一天的時間軸上。</div>`}
+    </div>`;
+}
+
+/* ---------- 表單 ---------- */
+
+function bkField(id, label, type = 'text', placeholder = '') {
+  return `
+    <label class="bk-field">${label}
+      <input id="${id}" type="${type}" placeholder="${placeholder}">
+    </label>`;
+}
+
+/* 值一律用 property 設，不寫進 HTML 屬性 —— escapeHtml 不跳脫雙引號
+ * （trips.js 改名稱那裡同一個理由），而飯店名稱、備註都是使用者打的字。 */
+function bkFill(values) {
+  for (const [id, value] of Object.entries(values)) {
+    const el = document.getElementById(id);
+    if (el && value != null) el.value = value;
+  }
+}
+
+function bkRead(id) {
+  const el = document.getElementById(id);
+  const v = el ? el.value.trim() : '';
+  return v === '' ? null : v;
+}
+
+function bkNumber(id) {
+  const v = bkRead(id);
+  return v == null ? null : Number(v);
+}
+
+async function bkSend(method, path, body) {
+  const res = await fetch(`${API}${path}`, {
+    method, headers: { 'content-type': 'application/json' },
+    body: body == null ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
+  return res.json();
+}
+
+/* 住宿改完之後講出哪幾天的起點換了。只講那天有排東西的 —— 空的那幾天沒有路線
+ * 要重算，講了只是噪音。 */
+function bkAnchorToast(result) {
+  const changed = (result && result.anchors_changed) || [];
+  const plan = typeof _itin !== 'undefined' && _itin ? _itin : null;
+  const busy = plan
+    ? changed.filter(i => (plan.days.find(d => d.day_index === i) || { items: [] }).items.length)
+    : changed;
+  if (busy.length) {
+    toast(`Day ${busy.join('、')} 的起點換了 —— 按那幾天的「重排」，路線才會從新的住宿算。`, 'info');
+  } else {
+    toast('存好了', 'success');
+  }
+}
+
+function bkStayForm() {
+  const t = currentTrip.trip;
+  return `<div class="bk-form">
+    ${bkField('bk-s-name', '住宿名稱', 'text', '例：京都 ○○旅館')}
+    <div class="bk-locate">
+      <button type="button" class="btn btn-ghost btn-sm" onclick="bkLocateStay()"
+        title="用 Google 搜尋這間，帶回地址與座標。一次查詢。">在 Google 找這間</button>
+      <span id="bk-s-located" class="bk-d"></span>
+    </div>
+    <div id="bk-s-results"></div>
+    <div class="bk-grid">
+      ${bkField('bk-s-in', '入住日', 'date')}
+      ${bkField('bk-s-out', '退房日', 'date')}
+      ${bkField('bk-s-intime', '入住時間', 'text', '15:00')}
+      ${bkField('bk-s-outtime', '退房時間', 'text', '10:00')}
+      ${bkField('bk-s-conf', '確認碼')}
+      ${bkField('bk-s-platform', '在哪裡訂的', 'text', 'Booking / Agoda / 官網')}
+      ${bkField('bk-s-price', '實付總額（TWD）', 'number')}
+      ${bkField('bk-s-cancel', '免費取消到', 'date')}
+    </div>
+    ${bkField('bk-s-address', '地址')}
+    <label class="bk-field">備註<textarea id="bk-s-notes" rows="2"></textarea></label>
+    <input id="bk-s-lat" type="hidden"><input id="bk-s-lon" type="hidden">
+    <input id="bk-s-place" type="hidden">
+    <div class="bk-d">旅程 ${escapeHtml(t.depart_date)}${t.return_date ? ' – ' + escapeHtml(t.return_date) : ''}。
+      晚數照「入住日到退房日前一天」算，跟訂房網站一樣。</div>
+  </div>`;
+}
+
+function bkLocatedLine() {
+  const lat = bkRead('bk-s-lat');
+  const host = document.getElementById('bk-s-located');
+  if (host) host.textContent = lat ? '✓ 已定位' : '還沒定位';
+}
+
+async function bkLocateStay() {
+  const name = bkRead('bk-s-name');
+  const box = document.getElementById('bk-s-results');
+  if (!name) { box.innerHTML = '<div class="bk-d warn">先填住宿名稱。</div>'; return; }
+  const t = currentTrip.trip;
+  box.innerHTML = '<div class="plan-empty"><span class="spinner"></span> 搜尋中…</div>';
+  try {
+    const result = await planPost(
+      `/api/trips/${encodeURIComponent(t.id)}/itinerary/search-places`,
+      { query: `${t.city_name || t.destination_label || ''} ${name}`.trim(), limit: 4,
+        expected_name: name });
+    const places = (result.places || []).filter(p => p.lat != null);
+    if (!places.length) {
+      box.innerHTML = '<div class="bk-d warn">查無這間。換個講法，或把區域寫進名稱裡。</div>';
+      return;
+    }
+    window._bkPlaces = places;
+    box.innerHTML = places.map((p, i) => `
+      <button type="button" class="bk-hit" onclick="bkPickPlace(${i})">
+        <b>${escapeHtml(p.name)}</b><span>${escapeHtml(p.address || '')}</span>
+      </button>`).join('');
+  } catch (e) {
+    box.innerHTML = `<div class="bk-d warn">${escapeHtml(e.message)}</div>`;
+  }
+}
+
+function bkPickPlace(index) {
+  const p = (window._bkPlaces || [])[index];
+  if (!p) return;
+  bkFill({ 'bk-s-lat': p.lat, 'bk-s-lon': p.lon, 'bk-s-place': p.place_id || '',
+           'bk-s-address': p.address || '' });
+  // 名字保留使用者打的：Google 的正式名稱常常是英文或很長，他要認得出是哪一間。
+  document.getElementById('bk-s-results').innerHTML = '';
+  bkLocatedLine();
+}
+
+async function bkEditStay(stayId) {
+  const existing = stayId == null ? null : (currentTrip.stays || []).find(s => s.id === stayId);
+  const t = currentTrip.trip;
+  const stays = currentTrip.stays || [];
+  const last = stays[stays.length - 1];
+  const pending = openModal({
+    title: existing ? '編輯住宿' : '加一段住宿',
+    bodyHtml: bkStayForm(),
+    confirmLabel: '存好',
+    onConfirm: () => closeModal({
+      name: bkRead('bk-s-name'),
+      checkin_date: bkRead('bk-s-in'), checkout_date: bkRead('bk-s-out'),
+      checkin_time: bkRead('bk-s-intime'), checkout_time: bkRead('bk-s-outtime'),
+      confirmation: bkRead('bk-s-conf'), platform: bkRead('bk-s-platform'),
+      price_twd: bkNumber('bk-s-price'), free_cancel_until: bkRead('bk-s-cancel'),
+      address: bkRead('bk-s-address'), notes: bkRead('bk-s-notes'),
+      lat: bkNumber('bk-s-lat'), lon: bkNumber('bk-s-lon'), place_id: bkRead('bk-s-place'),
+    }),
+  });
+  if (existing) {
+    bkFill({
+      'bk-s-name': existing.name, 'bk-s-in': existing.checkin_date,
+      'bk-s-out': existing.checkout_date, 'bk-s-intime': existing.checkin_time,
+      'bk-s-outtime': existing.checkout_time, 'bk-s-conf': existing.confirmation,
+      'bk-s-platform': existing.platform, 'bk-s-price': existing.price_twd,
+      'bk-s-cancel': existing.free_cancel_until, 'bk-s-address': existing.address,
+      'bk-s-notes': existing.notes, 'bk-s-lat': existing.lat, 'bk-s-lon': existing.lon,
+      'bk-s-place': existing.place_id,
+    });
+  } else {
+    // 新的一段從上一段退房那天接著住，第一段從出發日開始 —— 這是最常見的填法。
+    // 退房日預填回程日，但前面已經住滿到回程日時就留空：入住＝退房是一個不能存的
+    // 區間，預填它等於要使用者先發現錯、再改掉。
+    const checkin = last ? last.checkout_date : t.depart_date;
+    bkFill({ 'bk-s-in': checkin,
+             'bk-s-out': t.return_date && t.return_date > checkin ? t.return_date : null });
+  }
+  bkLocatedLine();
+  const body = await pending;
+  if (!body) return;
+  try {
+    const result = existing
+      ? await bkSend('PATCH', `/api/trips/stays/${existing.id}`, body)
+      : await bkSend('POST', `/api/trips/${encodeURIComponent(t.id)}/stays`, body);
+    bkAnchorToast(result);
+    openTrip(t.id);
+  } catch (e) { toast(`存不進去：${e.message}`, 'error'); }
+}
+
+async function bkDeleteStay(stayId) {
+  const s = (currentTrip.stays || []).find(x => x.id === stayId);
+  const ok = await confirmModal('刪除這段住宿？',
+    `${s ? s.name : '這段住宿'}（${s ? s.nights : '?'} 晚）。那幾天的起點會退回暫定，免費取消的提醒也會一起拿掉。`);
+  if (!ok) return;
+  try {
+    const result = await bkSend('DELETE', `/api/trips/stays/${stayId}`);
+    bkAnchorToast(result);
+    openTrip(currentTrip.trip.id);
+  } catch (e) { toast(`刪除失敗：${e.message}`, 'error'); }
+}
+
+function bkReservationForm(kinds) {
+  return `<div class="bk-form">
+    <div class="bk-grid">
+      <label class="bk-field">類型<select id="bk-r-kind">${
+        Object.entries(kinds).map(([k, label]) => `<option value="${k}">${escapeHtml(label)}</option>`).join('')
+      }</select></label>
+      <label class="bk-field">狀態<select id="bk-r-status">
+        <option value="confirmed">已確認</option>
+        <option value="pending">待確認</option>
+        <option value="cancelled">已取消</option>
+      </select></label>
+    </div>
+    ${bkField('bk-r-title', '名稱', 'text', '例：新幹線 新大阪→京都 / 祇園 懷石')}
+    <div class="bk-grid">
+      ${bkField('bk-r-start', '開始（當地時間）', 'text', '2027-01-18 10:15')}
+      ${bkField('bk-r-end', '結束', 'text', '2027-01-18 10:30')}
+      ${bkField('bk-r-from', '出發地（交通）')}
+      ${bkField('bk-r-to', '目的地（交通）')}
+      ${bkField('bk-r-loc', '地點（餐廳、活動）')}
+      ${bkField('bk-r-conf', '確認碼')}
+      ${bkField('bk-r-provider', '在哪裡訂的', 'text', 'JR West / Klook / 店家')}
+      ${bkField('bk-r-price', '金額（TWD）', 'number')}
+    </div>
+    <label class="bk-field">備註<textarea id="bk-r-notes" rows="2"></textarea></label>
+    <div class="bk-d">「待確認」的訂位會在行前清單出現一項，收到確認信改成已確認就會消失。</div>
+  </div>`;
+}
+
+async function bkEditReservation(reservationId) {
+  const existing = reservationId == null ? null
+    : (currentTrip.reservations || []).find(r => r.id === reservationId);
+  const kinds = currentTrip.reservation_kinds || { other: '其他' };
+  const pending = openModal({
+    title: existing ? '編輯訂位' : '加一筆訂位',
+    bodyHtml: bkReservationForm(kinds),
+    confirmLabel: '存好',
+    onConfirm: () => closeModal({
+      kind: bkRead('bk-r-kind'), status: bkRead('bk-r-status'), title: bkRead('bk-r-title'),
+      start_at: bkRead('bk-r-start'), end_at: bkRead('bk-r-end'),
+      from_name: bkRead('bk-r-from'), to_name: bkRead('bk-r-to'), location: bkRead('bk-r-loc'),
+      confirmation: bkRead('bk-r-conf'), provider: bkRead('bk-r-provider'),
+      price_twd: bkNumber('bk-r-price'), notes: bkRead('bk-r-notes'),
+    }),
+  });
+  if (existing) {
+    bkFill({
+      'bk-r-kind': existing.kind, 'bk-r-status': existing.status, 'bk-r-title': existing.title,
+      'bk-r-start': existing.start_at, 'bk-r-end': existing.end_at,
+      'bk-r-from': existing.from_name, 'bk-r-to': existing.to_name, 'bk-r-loc': existing.location,
+      'bk-r-conf': existing.confirmation, 'bk-r-provider': existing.provider,
+      'bk-r-price': existing.price_twd, 'bk-r-notes': existing.notes,
+    });
+  }
+  const body = await pending;
+  if (!body) return;
+  try {
+    if (existing) {
+      await bkSend('PATCH', `/api/trips/reservations/${existing.id}`, body);
+    } else {
+      await bkSend('POST', `/api/trips/${encodeURIComponent(bkTripId())}/reservations`, body);
+    }
+    toast('存好了', 'success');
+    openTrip(bkTripId());
+  } catch (e) { toast(`存不進去：${e.message}`, 'error'); }
+}
+
+async function bkDeleteReservation(reservationId) {
+  const r = (currentTrip.reservations || []).find(x => x.id === reservationId);
+  const ok = await confirmModal('刪除這筆訂位？', r ? r.title : '');
+  if (!ok) return;
+  try {
+    await bkSend('DELETE', `/api/trips/reservations/${reservationId}`);
+    openTrip(bkTripId());
+  } catch (e) { toast(`刪除失敗：${e.message}`, 'error'); }
+}

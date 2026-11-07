@@ -899,6 +899,12 @@ def _serialize_day(row: ItineraryDay) -> dict:
             "lat": row.start_anchor_lat,
             "lon": row.start_anchor_lon,
         } if row.start_anchor_kind and row.start_anchor_kind != "none" else None,
+        # 換飯店那天晚上回的地方。其他天是 None —— 晚上回起點。
+        "end_anchor": {
+            "name": row.end_anchor_name,
+            "lat": row.end_anchor_lat,
+            "lon": row.end_anchor_lon,
+        } if row.end_anchor_lat is not None and row.end_anchor_lon is not None else None,
     }
 
 
@@ -1197,6 +1203,16 @@ def schedule_day(trip_id: str, day_index: int, optimise: bool = True) -> dict | 
             nodes.append((day.start_anchor_lat, day.start_anchor_lon))
         offset = 1 if anchored else 0
         nodes += [(r.lat, r.lon) for r in positioned]
+        # 換飯店那天：晚上回的是另一間。終點接在矩陣最後一個，不進排序的點裡 ——
+        # 它只用來算「最後一站回得去嗎」。多一個節點就多一行一列的查詢，所以
+        # 只在真的不同的那天加。
+        home_node = 0
+        if (anchored and day.end_anchor_lat is not None and day.end_anchor_lon is not None
+                and (day.end_anchor_lat, day.end_anchor_lon)
+                != (day.start_anchor_lat, day.start_anchor_lon)):
+            nodes.append((day.end_anchor_lat, day.end_anchor_lon))
+            home_node = len(nodes) - 1
+        home_name = (day.end_anchor_name if home_node else day.start_anchor_name) or "住宿"
 
         leg_table, leg_notes = _leg_table(nodes, trip_id) if len(nodes) >= 2 else ({}, [])
         warnings.extend(leg_notes)
@@ -1206,8 +1222,8 @@ def schedule_day(trip_id: str, day_index: int, optimise: bool = True) -> dict | 
         # 就是一個多小時。以前這一段從來沒出現在畫面上。
         return_min = {}
         if anchored:
-            for k in range(1, len(nodes)):
-                entry = leg_table.get((k, 0))
+            for k in range(offset, offset + len(positioned)):
+                entry = leg_table.get((k, home_node))
                 if entry:
                     return_min[k] = entry["minutes"]
 
@@ -1355,7 +1371,7 @@ def schedule_day(trip_id: str, day_index: int, optimise: bool = True) -> dict | 
         if placed and result["home_by"] > window_end:
             warnings.append(
                 f"最後一站到 {_to_hhmm(result['end'])}，加上回"
-                f"{day.start_anchor_name or '住宿'}的 {_spoken_duration(result['return_min'])}"
+                f"{home_name}的 {_spoken_duration(result['return_min'])}"
                 f"，實際上要 {_to_hhmm(result['home_by'])} 才到得了 —— 超過你設的"
                 f" {day.window_end}。")
 
@@ -1565,6 +1581,14 @@ def plan(trip_id: str) -> dict | None:
             legs_by_day.setdefault(leg.day_index, []).append(_serialize_leg(leg))
         leg_in = {leg.to_item_id: _serialize_leg(leg) for leg in legs}
 
+        # 那天已經訂好、時間固定的事（航班、入住退房、訂位）。延後 import：
+        # trip_bookings 會反過來呼叫 ensure_days。
+        try:
+            from . import trip_bookings
+        except ImportError:
+            import trip_bookings
+        bookings = trip_bookings.day_bookings(trip_id)
+
         days = []
         for row in day_rows:
             mine = [i for i in items if i.day_index == row.day_index]
@@ -1584,6 +1608,7 @@ def plan(trip_id: str) -> dict | None:
                 "items": scheduled,
                 "overflow": overflow,
                 "legs": day_legs,
+                "bookings": bookings.get(row.date or "", []),
                 "totals": {
                     "count": len(scheduled),
                     "travel_min": travel,

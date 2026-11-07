@@ -28,7 +28,9 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 
 try:
-    from . import airlines, airports, cities, climate, costs, events, pricebook, trip_cost
+    from . import (
+        airlines, airports, cities, climate, costs, events, pricebook, trip_bookings, trip_cost,
+    )
     from .database import StayBooking, StayTrack, TrackedFlight, get_session
     from .trip_models import Trip, TripChecklistItem, TripCostSnapshot
 except ImportError:  # loaded via sys.path, which is how every entry point runs
@@ -39,6 +41,7 @@ except ImportError:  # loaded via sys.path, which is how every entry point runs
     import costs
     import events
     import pricebook
+    import trip_bookings
     import trip_cost
     from database import StayBooking, StayTrack, TrackedFlight, get_session
     from trip_models import Trip, TripChecklistItem, TripCostSnapshot
@@ -244,6 +247,9 @@ def update(trip_id: str, **fields) -> dict | None:
                                                   ensure_ascii=False)
         trip.updated_at = _utcnow()
         session.commit()
+    # 舊的單一住宿欄位（iOS App、訂位表單還會送）轉成住宿列。在重生成清單之前做，
+    # 清單讀的是住宿列。
+    trip_bookings.absorb_legacy_fields(trip_id, fields)
     # 日期一改，所有帶日期的清單項目就過期了 —— 重生成而不是留著錯的。
     regenerate_checklist(trip_id)
     if dates_changed:
@@ -255,6 +261,8 @@ def update(trip_id: str, **fields) -> dict | None:
         except ImportError:
             import itinerary
         itinerary.rebuild_days(trip_id)
+        # 天數或日期換了，每天前一晚住哪裡也跟著換。
+        trip_bookings.sync_anchors(trip_id)
     return get(trip_id)
 
 
@@ -280,6 +288,7 @@ def delete(trip_id: str) -> bool:
     except ImportError:
         import itinerary
     itinerary.purge(trip_id)
+    trip_bookings.purge(trip_id)
     return True
 
 
@@ -335,8 +344,13 @@ def _auto_items(trip: dict) -> list[dict]:
         add("checkin_return", "回程線上報到", "checkin", back - timedelta(days=2),
             "回程一樣要報到，很多人只記得去程。", order=31)
 
-    # --- 住宿 ---
-    if trip.get("stay_free_cancel_until"):
+    # --- 住宿與訂位 ---
+    # 每段住宿各自的免費取消、還沒訂的晚上、待確認的訂位，由 trip_bookings 生成。
+    booked = trip_bookings.checklist_items(trip["id"])
+    items.extend(booked)
+    has_stay_deadline = any(i["key"].startswith("stay_cancel_") for i in booked)
+    if trip.get("stay_free_cancel_until") and not has_stay_deadline:
+        # 只填了期限、沒填住宿名稱的舊資料：沒有住宿列可以掛，照舊用 trip 上的欄位。
         try:
             deadline = date.fromisoformat(trip["stay_free_cancel_until"][:10])
             add("stay_cancel", "住宿免費取消的最後一天", "stay",
@@ -594,6 +608,10 @@ def dashboard(trip_id: str, style: str = "standard") -> dict | None:
             "next": next((t for t in tasks if not t["done"]), None),
         },
         "cost": cost_now(trip_id, style),
+        "stays": trip_bookings.stays(trip_id),
+        "stay_coverage": trip_bookings.coverage(trip_id),
+        "reservations": trip_bookings.reservations(trip_id),
+        "reservation_kinds": trip_bookings.RESERVATION_KINDS,
         "cost_movement": cost_movement(trip_id),
         "weather": climate.outlook(city, trip["depart_date"],
                                    trip["return_date"] or trip["depart_date"]),

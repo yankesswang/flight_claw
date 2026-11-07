@@ -16,7 +16,7 @@ from pydantic import BaseModel
 try:
     from . import (
         cities, climate, costs, events, preflight, pricebook, settings, signals,
-        trip_cost, trips,
+        trip_bookings, trip_cost, trips,
     )
 except ImportError:  # loaded via sys.path, which is how every entry point runs
     import cities
@@ -27,6 +27,7 @@ except ImportError:  # loaded via sys.path, which is how every entry point runs
     import pricebook
     import settings
     import signals
+    import trip_bookings
     import trip_cost
     import trips
 
@@ -277,6 +278,130 @@ def remove_checklist(item_id: int):
     if not trips.delete_checklist_item(item_id):
         raise HTTPException(404, "找不到這個項目")
     return {"deleted": item_id}
+
+
+# ---------- 住宿與訂位 ----------
+#
+# PATCH 用 `exclude_unset`，不是 TripPatch 那種「空值＝不要動」：住宿的免費取消
+# 期限、訂位的確認碼都是使用者會想**清掉**的欄位，送 null 就是清掉。
+
+def _booking_result(result: dict) -> dict:
+    if result.get("error"):
+        raise HTTPException(result.get("status", 400), result["error"])
+    return result
+
+
+class StayRequest(BaseModel):
+    name: str
+    checkin_date: str
+    checkout_date: str
+    checkin_time: Optional[str] = None
+    checkout_time: Optional[str] = None
+    address: Optional[str] = None
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    place_id: Optional[str] = None
+    confirmation: Optional[str] = None
+    platform: Optional[str] = None
+    price_twd: Optional[float] = None
+    free_cancel_until: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class StayPatch(BaseModel):
+    name: Optional[str] = None
+    checkin_date: Optional[str] = None
+    checkout_date: Optional[str] = None
+    checkin_time: Optional[str] = None
+    checkout_time: Optional[str] = None
+    address: Optional[str] = None
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    place_id: Optional[str] = None
+    confirmation: Optional[str] = None
+    platform: Optional[str] = None
+    price_twd: Optional[float] = None
+    free_cancel_until: Optional[str] = None
+    notes: Optional[str] = None
+
+
+@router.get("/api/trips/{trip_id}/stays")
+def list_stays(trip_id: str):
+    return {"stays": trip_bookings.stays(trip_id),
+            "coverage": trip_bookings.coverage(trip_id)}
+
+
+@router.post("/api/trips/{trip_id}/stays", status_code=201)
+def add_stay(trip_id: str, req: StayRequest):
+    """加一段住宿。回傳 `anchors_changed`：哪幾天的起點因此換了，要重排才會更新路線。"""
+    return _booking_result(trip_bookings.add_stay(trip_id, **req.model_dump()))
+
+
+@router.patch("/api/trips/stays/{stay_id}")
+def patch_stay(stay_id: int, req: StayPatch):
+    return _booking_result(
+        trip_bookings.update_stay(stay_id, **req.model_dump(exclude_unset=True)))
+
+
+@router.delete("/api/trips/stays/{stay_id}")
+def remove_stay(stay_id: int):
+    return _booking_result(trip_bookings.delete_stay(stay_id))
+
+
+class ReservationRequest(BaseModel):
+    title: str
+    kind: str = "other"
+    start_at: Optional[str] = None
+    end_at: Optional[str] = None
+    from_name: Optional[str] = None
+    to_name: Optional[str] = None
+    location: Optional[str] = None
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    confirmation: Optional[str] = None
+    provider: Optional[str] = None
+    price_twd: Optional[float] = None
+    status: str = "confirmed"
+    notes: Optional[str] = None
+
+
+class ReservationPatch(BaseModel):
+    title: Optional[str] = None
+    kind: Optional[str] = None
+    start_at: Optional[str] = None
+    end_at: Optional[str] = None
+    from_name: Optional[str] = None
+    to_name: Optional[str] = None
+    location: Optional[str] = None
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    confirmation: Optional[str] = None
+    provider: Optional[str] = None
+    price_twd: Optional[float] = None
+    status: Optional[str] = None
+    notes: Optional[str] = None
+
+
+@router.get("/api/trips/{trip_id}/reservations")
+def list_reservations(trip_id: str):
+    return {"reservations": trip_bookings.reservations(trip_id),
+            "kinds": trip_bookings.RESERVATION_KINDS}
+
+
+@router.post("/api/trips/{trip_id}/reservations", status_code=201)
+def add_reservation(trip_id: str, req: ReservationRequest):
+    return _booking_result(trip_bookings.add_reservation(trip_id, **req.model_dump()))
+
+
+@router.patch("/api/trips/reservations/{reservation_id}")
+def patch_reservation(reservation_id: int, req: ReservationPatch):
+    return _booking_result(trip_bookings.update_reservation(
+        reservation_id, **req.model_dump(exclude_unset=True)))
+
+
+@router.delete("/api/trips/reservations/{reservation_id}")
+def remove_reservation(reservation_id: int):
+    return _booking_result(trip_bookings.delete_reservation(reservation_id))
 
 
 # ---------- 訊號 ----------

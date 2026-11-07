@@ -17,7 +17,13 @@ function itvPhotoUrl(name, width) {
 }
 
 function itineraryViewHtml(plan) {
-  const days = plan.days.filter(d => d.items.length || d.overflow.length);
+  // 只有訂位、還沒排景點的那天也要出現 —— 那天 19:00 的晚餐訂位是事實，不會因為
+  // 還沒排景點就不存在。但整份行程都還空著的時候，維持「還沒有安排」：
+  // 否則每一趟有航班的旅程都會長出兩天只有航班的卡片，蓋掉真正的空狀態提示。
+  const planned = plan.days.some(d => d.items.length || d.overflow.length);
+  const days = planned
+    ? plan.days.filter(d => d.items.length || d.overflow.length || (d.bookings || []).length)
+    : [];
   if (!days.length) {
     return `<div class="plan-empty">還沒有安排。用上面的搜尋找地點，或跟 Agent 說你想去哪。</div>`;
   }
@@ -289,7 +295,8 @@ function itvDayHtml(day, audit) {
           area.kind === 'excursion' ? 'away' : ''}">${escapeHtml(area.name)}${
           area.kind === 'excursion' && area.one_way_min
             ? `<span class="ride">單程 ${itvMinutes(area.one_way_min)}</span>` : ''}</span>` : ''}
-        ${day.anchor ? `<span class="itv-day-label">從 ${escapeHtml(day.anchor.name || '住宿')} 出發</span>` : ''}
+        ${day.anchor ? `<span class="itv-day-label">從 ${escapeHtml(day.anchor.name || '住宿')} 出發${
+          day.end_anchor ? `，晚上住 ${escapeHtml(day.end_anchor.name || '新的住宿')}` : ''}</span>` : ''}
         <span class="itv-day-sum">${summary}</span>
         ${audit && audit.problemDays.has(day.day_index)
           ? '<span class="itv-day-status">需要確認</span>' : ''}
@@ -307,6 +314,7 @@ function itvDayHtml(day, audit) {
         </div>
       </div>
       ${area && area.why ? `<div class="itv-day-why">AI 建議這一區：${escapeHtml(area.why)}</div>` : ''}
+      ${itvBookingsHtml(day)}
       ${notes}
       ${itvBarHtml(day)}
       ${map}
@@ -318,6 +326,24 @@ function itvDayHtml(day, audit) {
       </div>
       ${overflow}
     </section>`;
+}
+
+/* ---------- 這一天已經訂好的事 ----------
+   航班、入住退房、火車、餐廳訂位。它們的時間是固定的，排程不會動它們 ——
+   所以要擺在那一天的最上面，讓使用者看行程的時候一眼對得上「19:00 有訂位，
+   18:30 那個點來得及嗎」。在「住宿與訂位」改。 */
+
+function itvBookingsHtml(day) {
+  const list = day.bookings || [];
+  if (!list.length) return '';
+  const icons = typeof BK_KIND_ICON === 'object' ? BK_KIND_ICON : {};
+  return `<div class="itv-bookings">${list.map(b => `
+    <div class="itv-bk ${b.pending ? 'pending' : ''}">
+      <span class="itv-bk-time">${b.time ? escapeHtml(b.time) : '—'}</span>
+      <span class="itv-bk-ic">${icon(icons[b.kind] || 'ticket', { size: 14 })}</span>
+      <span class="itv-bk-t">${escapeHtml(b.title)}${b.pending ? '<span class="itv-tag warn">待確認</span>' : ''}</span>
+      ${b.detail ? `<span class="itv-bk-d">${escapeHtml(b.detail)}</span>` : ''}
+    </div>`).join('')}</div>`;
 }
 
 /* ---------- 這一天的時間都花到哪去了 ----------
@@ -379,7 +405,8 @@ function itvHomeHtml(day) {
       <div></div>
       <div class="itv-leg-line ${late ? 'late' : ''}">
         <span class="itv-leg-icon">${icon('hotel', { title: '住宿', size: 16 })}</span>
-        <span>回${escapeHtml((day.anchor && day.anchor.name) || '住宿')}
+        <span>回${escapeHtml((day.end_anchor && day.end_anchor.name)
+          || (day.anchor && day.anchor.name) || '住宿')}
           ${escapeHtml(t.return_text || '')}</span>
         <span class="itv-leg-detail">抵達 <b>${escapeHtml(t.home_by)}</b></span>
         ${late ? '<span class="itv-tag warn">超過你設的結束時間</span>' : ''}

@@ -1,0 +1,83 @@
+/* ---- 住宿與訂位（旅程詳情頁）----
+   列的長相跟行前清單同一族：細分隔線、主文 13px、說明 11–12px muted。
+   顏色只留給「要動作」的那幾件事（沒訂的晚上、沒定位、待確認）。 */
+
+.bk-cov {
+  font-size: 12px; color: var(--muted); line-height: 1.6;
+  padding: 2px 4px 10px; border-bottom: 1px solid var(--faint);
+}
+.bk-cov b { color: var(--text); font-weight: 600; }
+.bk-cov .warn, .bk-d.warn { color: var(--red); }
+
+.bk-row {
+  display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 10px;
+  padding: 10px 4px; border-bottom: 1px solid var(--faint); align-items: start;
+}
+.bk-row.cancelled .bk-t { color: var(--muted); text-decoration: line-through; }
+.bk-ic { color: var(--muted); padding-top: 1px; }
+.bk-main { min-width: 0; }
+.bk-t { font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
+.bk-kind {
+  font-size: 11px; color: var(--muted); margin-right: 6px;
+  padding: 1px 6px; border-radius: 999px; background: var(--faint);
+}
+.bk-d { font-size: 11px; color: var(--muted); margin-top: 3px; line-height: 1.5; }
+.bk-when { font-family: 'Fira Code', monospace; }
+.bk-pill {
+  font-size: 10px; padding: 1px 7px; border-radius: 999px; margin-left: 4px;
+  background: var(--faint); color: var(--muted); vertical-align: 1px;
+  white-space: nowrap;
+}
+.bk-pill.warn { background: rgba(224, 82, 82, 0.13); color: var(--red); }
+.bk-acts { display: flex; gap: 4px; align-items: center; }
+.bk-acts .x { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 13px; padding: 4px; }
+.bk-acts .x:hover { color: var(--red); }
+.bk-sub {
+  font-size: 11px; color: var(--muted); letter-spacing: .04em;
+  margin: 16px 4px 2px;
+}
+
+/* 表單（在 modal 裡） */
+.bk-form { display: grid; gap: 10px; }
+.bk-grid { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 520px) { .bk-grid { grid-template-columns: 1fr; } }
+.bk-field { display: grid; gap: 3px; font-size: 12px; color: var(--muted); }
+.bk-field input, .bk-field select { width: 100%; }
+/* 全站的 input/select 有樣式、textarea 沒有 —— 對齊 input 的外觀，不然備註欄是一個
+   瀏覽器預設的黑框。 */
+.bk-field textarea {
+  width: 100%; padding: 10px 12px; color: var(--text); background: var(--card);
+  border: 1px solid var(--border); border-radius: 8px; font: inherit; resize: vertical;
+  outline: none;
+}
+.bk-field textarea:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14); }
+.bk-locate { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.bk-locate .bk-d { margin-top: 0; }
+.bk-hit {
+  display: grid; gap: 2px; width: 100%; text-align: left; cursor: pointer;
+  background: var(--card); color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 8px 10px; margin-top: 6px; font-size: 13px;
+}
+.bk-hit:hover { border-color: var(--gold); }
+.bk-hit span { font-size: 11px; color: var(--muted); }
+
+/* ---- 當地行程：那一天已經訂好的事 ---- */
+.itv-bookings {
+  display: grid; gap: 4px; margin: 0 0 12px;
+  padding: 8px 10px; border-radius: var(--radius);
+  background: var(--faint);
+}
+.itv-bk {
+  display: grid; grid-template-columns: 44px 18px minmax(0, auto) minmax(0, 1fr);
+  gap: 8px; align-items: baseline; font-size: 12px;
+}
+.itv-bk-time { font-family: 'Fira Code', monospace; color: var(--muted); }
+.itv-bk-ic { color: var(--muted); align-self: center; display: inline-flex; }
+.itv-bk-t { font-weight: 500; overflow-wrap: anywhere; }
+.itv-bk-t .itv-tag { margin-left: 6px; }
+.itv-bk-d { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+@media (max-width: 520px) {
+  .itv-bk { grid-template-columns: 40px 18px minmax(0, 1fr); }
+  .itv-bk-d { grid-column: 3; }
+}

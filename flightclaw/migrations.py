@@ -753,6 +753,29 @@ def _m025_price_history_legs(conn):
     _add_column(conn, "price_history", "legs_json", "TEXT")
 
 
+def _m026_trip_bookings(conn):
+    """多段住宿與訂位（trip_stays / trip_reservations），以及換飯店那天的終點錨。
+
+    兩張新表由 create_all 建，這裡只補查詢索引，跟 m015／m021 同一個做法。
+    `itinerary_days` 是舊表，新欄位照 m018 的教訓走 migration。
+
+    舊的 `trips.stay_name` **不在這裡搬**：排程腳本不一定 import 了 trip_models，
+    那時新表還不存在，搬家的這一步會被記成「做過了」卻什麼都沒做。搬家改在
+    `trip_bookings.stays()` 第一次讀到那一趟時做，那時表一定在。
+    """
+    _add_column(conn, "itinerary_days", "end_anchor_name", "VARCHAR")
+    _add_column(conn, "itinerary_days", "end_anchor_lat", "FLOAT")
+    _add_column(conn, "itinerary_days", "end_anchor_lon", "FLOAT")
+    if _table_exists(conn, "trip_stays"):
+        conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_trip_stays_trip_checkin "
+            "ON trip_stays(trip_id, checkin_date)"))
+    if _table_exists(conn, "trip_reservations"):
+        conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_trip_reservations_trip_start "
+            "ON trip_reservations(trip_id, start_at)"))
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "initial", _m001_baseline),
     (2, "add_booking_url", _m002_price_history_booking_url),
@@ -779,6 +802,7 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (23, "price_provider", _m023_price_provider),
     (24, "tracked_flights_route_index", _m024_tracked_flights_route_index),
     (25, "price_history_legs", _m025_price_history_legs),
+    (26, "trip_bookings", _m026_trip_bookings),
 ]
 
 

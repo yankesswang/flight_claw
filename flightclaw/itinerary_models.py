@@ -52,11 +52,18 @@ class ItineraryDay(Base):
                                          nullable=False, index=True)
     day_index: Mapped[int] = mapped_column(Integer, nullable=False)
     date: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
-    # stay | airport | custom | none
+    # stay | booked | city | airport | custom | none
+    # booked = 從 trip_stays 同步來的；airport / custom 是手動指定，同步不會蓋掉。
     start_anchor_kind: Mapped[str] = mapped_column(String, default="none")
     start_anchor_name: Mapped[str | None] = mapped_column(String, nullable=True)
     start_anchor_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
     start_anchor_lon: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # 這天晚上回哪裡睡。只有換飯店的那天跟起點不同（早上從大阪退房、晚上住京都）；
+    # 其他天留空，排程就照舊把「回住宿」算回起點。由 `trip_bookings.sync_anchors`
+    # 依 trip_stays 寫入，跟 start_anchor 同一個來源。
+    end_anchor_name: Mapped[str | None] = mapped_column(String, nullable=True)
+    end_anchor_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    end_anchor_lon: Mapped[float | None] = mapped_column(Float, nullable=True)
     window_start: Mapped[str] = mapped_column(String, default="09:00")
     window_end: Mapped[str] = mapped_column(String, default="21:00")
     # 使用者對這天的備註（「這天下雨」「小孩要午睡」）。M1 只顯示，M2 進 prompt。

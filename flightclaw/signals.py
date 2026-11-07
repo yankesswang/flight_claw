@@ -26,7 +26,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 
 try:
-    from . import advice, alerts, fx, pricebook, trips
+    from . import advice, alerts, fx, pricebook, trip_bookings, trips
     from .database import PriceHistory, StayBooking, StayTrack, TrackedFlight, get_session
     from .trip_models import Trip
 except ImportError:  # loaded via sys.path, which is how every entry point runs
@@ -34,6 +34,7 @@ except ImportError:  # loaded via sys.path, which is how every entry point runs
     import alerts
     import fx
     import pricebook
+    import trip_bookings
     import trips
     from database import PriceHistory, StayBooking, StayTrack, TrackedFlight, get_session
     from trip_models import Trip
@@ -222,15 +223,21 @@ def trip_signals(trip: dict, now: date) -> list[Signal]:
             amount=movement["total_twd"],
             action="這是含住宿的完整數字，比單看機票可靠"))
 
-    deadline = trip.get("stay_free_cancel_until")
-    if deadline:
+    # 每一段住宿各自一個期限。只看 trip 上的摘要欄位的話，大阪那間到期提醒了，
+    # 京都那間要等大阪那間過期之後才輪得到 —— 兩個期限常常只差一兩天。
+    deadlines = trip_bookings.cancel_deadlines(trip["id"])
+    if not deadlines and trip.get("stay_free_cancel_until"):
+        deadlines = [{"name": None, "deadline": trip["stay_free_cancel_until"]}]
+    for entry in deadlines:
+        deadline = entry["deadline"]
+        stay_label = f"「{entry['name']}」" if entry["name"] and len(deadlines) > 1 else ""
         try:
             due = date.fromisoformat(deadline[:10])
             left = (due - now).days
             if 0 <= left <= STAY_DEADLINE_DAYS:
                 out.append(Signal(
                     STAY_DEADLINE, trip["id"],
-                    f"{label} 的住宿免費取消剩 {left} 天",
+                    f"{label} 的住宿{stay_label}免費取消剩 {left} 天",
                     f"{deadline} 之後取消就要付錢了。在那之前重新比一次價，"
                     "跌了可以改訂，漲了就是你已經鎖住了上限。",
                     action="現在去比一次價，這是最後一次免費反悔的機會",

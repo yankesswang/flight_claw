@@ -248,6 +248,8 @@ function renderTripDetail(data) {
 
     <div id="trip-notice"></div>
 
+    ${typeof bookingsPanelHtml === 'function' ? bookingsPanelHtml(data) : ''}
+
     <div id="trip-itinerary"></div>
 
     <div class="trip-cols">
@@ -358,11 +360,9 @@ function openBookedForm() {
       ${field('bk-oarr', '去程抵達（當地時間）', t.outbound_arr, 'text', '2027-01-20 14:05')}
       ${field('bk-idep', '回程起飛', t.inbound_dep, 'text', '')}
       ${field('bk-iarr', '回程抵達', t.inbound_arr, 'text', '')}
-      ${field('bk-stay', '住宿名稱', t.stay_name)}
-      ${field('bk-cancel', '住宿免費取消到', t.stay_free_cancel_until, 'date')}
-      ${field('bk-stayprice', '住宿實付總額（TWD）', t.booked_stay_twd, 'number')}
       <div style="font-size:11px;color:var(--muted)">
-        填了「住宿免費取消到」之後，到期前幾天會出現提醒 —— 那是最後一次免費反悔的機會。</div>`,
+        住宿改在「住宿與訂位」填 —— 可以分好幾段，每段各自有免費取消期限，
+        當地行程每天的起點也跟著它走。</div>`,
     confirmLabel: '存成已訂',
     onConfirm: async () => {
       const get = id => document.getElementById(id).value.trim() || null;
@@ -371,12 +371,9 @@ function openBookedForm() {
         pnr: get('bk-pnr'), airline: get('bk-airline'), platform: get('bk-platform'),
         outbound_dep: get('bk-odep'), outbound_arr: get('bk-oarr'),
         inbound_dep: get('bk-idep'), inbound_arr: get('bk-iarr'),
-        stay_name: get('bk-stay'), stay_free_cancel_until: get('bk-cancel'),
       };
       const price = get('bk-price');
       if (price) payload.booked_flight_twd = Number(price);
-      const stayPrice = get('bk-stayprice');
-      if (stayPrice) payload.booked_stay_twd = Number(stayPrice);
       closeModal(true);
       try {
         await fetch(`${API}/api/trips/${encodeURIComponent(currentTrip.trip.id)}`, {

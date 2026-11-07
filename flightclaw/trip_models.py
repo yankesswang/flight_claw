@@ -1,4 +1,5 @@
-"""Tables for the trip layer: one plan, its cost history, its checklist.
+"""Tables for the trip layer: one plan, its cost history, its checklist, and
+what has been booked for it (stays and reservations).
 
 Deliberately a separate module from `database.py`. Everything here hangs off
 one idea that the flight tables do not have — **the trip**, as opposed to the
@@ -184,3 +185,91 @@ class CalendarBlock(Base):
     kind: Mapped[str] = mapped_column(String, default="busy")
     label: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+
+class TripStay(Base):
+    """One stretch of nights in one place. A trip has as many as it has hotels.
+
+    `trips.stay_name` could only say 「住哪裡」 once, which is true for a
+    four-night Osaka trip and false for 大阪三晚 → 京都兩晚. The second shape is
+    the one where the answer matters most: the scheduler draws every day's
+    first leg from the hotel, and with one hotel per trip the Kyoto days start
+    from Osaka — 50 minutes of commute that no one booked.
+
+    Nights are `[checkin_date, checkout_date)`, the same half-open range a
+    booking site uses: checking out on the 15th means you did not sleep there
+    on the 15th. Coordinates are optional; a stay without them still shows up
+    on the page and in the checklist, it just cannot anchor a route.
+
+    `trips.stay_name` / `stay_free_cancel_until` / `booked_stay_twd` stay on
+    the trip as a summary that `trip_bookings` keeps in step with these rows,
+    so the clients that only know the old fields (the iOS app, signals) keep
+    reading something true.
+    """
+
+    __tablename__ = "trip_stays"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    trip_id: Mapped[str] = mapped_column(String, ForeignKey("trips.id", ondelete="CASCADE"),
+                                         nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    checkin_date: Mapped[str] = mapped_column(String, nullable=False)
+    checkout_date: Mapped[str] = mapped_column(String, nullable=False)
+    # Local clock times ("15:00"). Booking-site defaults are not filled in:
+    # a guessed check-in time is the one that makes you wait in a lobby.
+    checkin_time: Mapped[str | None] = mapped_column(String, nullable=True)
+    checkout_time: Mapped[str | None] = mapped_column(String, nullable=True)
+    address: Mapped[str | None] = mapped_column(String, nullable=True)
+    lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    lon: Mapped[float | None] = mapped_column(Float, nullable=True)
+    place_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    confirmation: Mapped[str | None] = mapped_column(String, nullable=True)
+    platform: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Whole-stay total actually paid, all rooms, TWD.
+    price_twd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    free_cancel_until: Mapped[str | None] = mapped_column(String, nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # manual | legacy (moved over from trips.stay_name)
+    source: Mapped[str] = mapped_column(String, default="manual")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+
+
+class TripReservation(Base):
+    """Anything else booked for a fixed time: a train, a domestic flight, a
+    rental car, a restaurant table, a tour.
+
+    The trip's own outbound/inbound flight stays on `trips` — it is the thing
+    the whole app is built around and has its own price history. These rows
+    are the rest of the bookings, the ones that today live in an email inbox
+    and that the day timeline cannot see: a 19:00 kaiseki reservation is a
+    fact about Day 3 whether or not the scheduler knows it.
+
+    Times are local wall-clock strings ("2027-01-16 08:12"), for the same
+    reason as `Trip.outbound_dep`.
+    """
+
+    __tablename__ = "trip_reservations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    trip_id: Mapped[str] = mapped_column(String, ForeignKey("trips.id", ondelete="CASCADE"),
+                                         nullable=False, index=True)
+    # flight | train | bus | ferry | car | restaurant | activity | other
+    kind: Mapped[str] = mapped_column(String, default="other")
+    title: Mapped[str] = mapped_column(String, nullable=False)
+    start_at: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
+    end_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Transport has two ends; a restaurant has one place (`location`).
+    from_name: Mapped[str | None] = mapped_column(String, nullable=True)
+    to_name: Mapped[str | None] = mapped_column(String, nullable=True)
+    location: Mapped[str | None] = mapped_column(String, nullable=True)
+    lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    lon: Mapped[float | None] = mapped_column(Float, nullable=True)
+    confirmation: Mapped[str | None] = mapped_column(String, nullable=True)
+    provider: Mapped[str | None] = mapped_column(String, nullable=True)
+    price_twd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # pending | confirmed | cancelled
+    status: Mapped[str] = mapped_column(String, default="confirmed")
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
