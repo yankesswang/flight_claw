@@ -7,6 +7,9 @@ import { api, useFetch } from '../api';
 import { Card, Empty, ErrorBox, KV, Loading, PageHead, PressScale, SectionTitle } from '../components/ui';
 import { dateRange, shortDate, twd } from '../format';
 import { color, space } from '../theme';
+import {
+  AddExpenseSheet, CalendarButton, Coverage, Ledger, LedgerSection, Reservation, Stay, StaysSection,
+} from './TripSections';
 
 type Trip = {
   id: string; name: string; origin_label?: string; destination_label?: string;
@@ -32,6 +35,10 @@ type TripDetail = {
     lines?: { label: string; note?: string; low?: number; mid?: number; high?: number }[];
   } | null;
   weather?: { available?: boolean; summary?: string } | null;
+  stays?: Stay[];
+  stay_coverage?: Coverage;
+  reservations?: Reservation[];
+  ledger?: Ledger;
 };
 
 // 區間估算 → 「NT$640（384–1,024）」；沒有中位值就給 '—'
@@ -75,6 +82,7 @@ function TripDetailSheet({ tripId, onClose }: { tripId: string; onClose: () => v
   const path = `/api/trips/${encodeURIComponent(tripId)}`;
   const { data, error, loading, refresh } = useFetch<TripDetail>(path);
   const [busy, setBusy] = useState<number | null>(null);
+  const [adding, setAdding] = useState(false);
 
   const toggle = async (item: ChecklistItem) => {
     setBusy(item.id);
@@ -104,6 +112,16 @@ function TripDetailSheet({ tripId, onClose }: { tripId: string; onClose: () => v
               {t?.countdown ? <KV k="倒數" v={t.countdown} strong /> : null}
               {data?.weather?.summary ? <KV k="天氣" v={data.weather.summary} /> : null}
             </Card>
+
+            <StaysSection
+              stays={data?.stays ?? []}
+              coverage={data?.stay_coverage ?? null}
+              reservations={data?.reservations ?? []}
+            />
+
+            {data?.ledger ? (
+              <LedgerSection ledger={data.ledger} onAdd={() => setAdding(true)} onChanged={refresh} />
+            ) : null}
 
             {data?.cost?.total?.mid != null && (
               <>
@@ -151,9 +169,21 @@ function TripDetailSheet({ tripId, onClose }: { tripId: string; onClose: () => v
                 </Card>
               </>
             )}
+
+            <CalendarButton tripId={tripId} />
           </ScrollView>
         )}
       </View>
+      {adding && data?.ledger && t ? (
+        <AddExpenseSheet
+          tripId={tripId}
+          departDate={t.depart_date}
+          returnDate={t.return_date}
+          ledger={data.ledger}
+          onClose={() => setAdding(false)}
+          onSaved={() => { setAdding(false); refresh(); }}
+        />
+      ) : null}
     </Modal>
   );
 }

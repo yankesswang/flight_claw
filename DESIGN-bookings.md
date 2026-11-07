@@ -13,7 +13,7 @@ SQLite raw SQL，FlightClaw 是 FastAPI + SQLAlchemy，照抄只會多一層翻�
 | 1 | 多段住宿＋訂位，每天起點／終點跟著住宿走 | ✅ 本文件 |
 | 2 | 實際花費帳本（分類記帳、預估 vs 實花、可選分帳） | ✅ [DESIGN-expenses.md](DESIGN-expenses.md) |
 | 3 | ICS 匯出（行程＋訂位＋住宿，可訂閱到行事曆） | ✅ [DESIGN-calendar.md](DESIGN-calendar.md) |
-| 4 | iOS App（`apps/mobile`）跟上 | 待做 |
+| 4 | iOS App（`apps/mobile`）跟上：住宿與訂位、帳本（可記帳）、行事曆訂閱 | ✅ `apps/mobile/src/screens/TripSections.tsx` |
 
 ---
 
