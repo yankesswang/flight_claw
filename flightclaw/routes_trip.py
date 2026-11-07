@@ -10,13 +10,16 @@ from __future__ import annotations
 
 from typing import Optional
 
+from urllib.parse import quote
+
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import Response
 from pydantic import BaseModel
 
 try:
     from . import (
         cities, climate, costs, events, preflight, pricebook, settings, signals,
-        trip_bookings, trip_cost, trip_expenses, trips,
+        trip_bookings, trip_calendar, trip_cost, trip_expenses, trips,
     )
 except ImportError:  # loaded via sys.path, which is how every entry point runs
     import cities
@@ -28,6 +31,7 @@ except ImportError:  # loaded via sys.path, which is how every entry point runs
     import settings
     import signals
     import trip_bookings
+    import trip_calendar
     import trip_cost
     import trip_expenses
     import trips
@@ -461,6 +465,33 @@ def remove_expense(expense_id: int):
 @router.put("/api/trips/{trip_id}/travelers")
 def put_travelers(trip_id: str, req: TravelersRequest):
     return _booking_result(trip_expenses.set_travelers(trip_id, req.names))
+
+
+# ---------- 行事曆 ----------
+#
+# 兩個端點都是 GET、不帶 body，訂閱（webcal://）的行事曆 App 才抓得到。
+# `items` / `todos` 讓不想看到每個景點、或不想看到待辦的人關掉。
+
+def _ics_response(body: str, filename: str) -> Response:
+    return Response(
+        content=body, media_type="text/calendar; charset=utf-8",
+        headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(filename)}",
+                 # 訂閱的行事曆會定期重抓；不要被中間的快取擋成舊版本。
+                 "Cache-Control": "no-cache"})
+
+
+@router.get("/api/trips/{trip_id}/calendar.ics")
+def trip_calendar_feed(trip_id: str, items: bool = True, todos: bool = True):
+    body = trip_calendar.trip_ics(trip_id, items=items, todos=todos)
+    if body is None:
+        raise HTTPException(404, "找不到這趟旅程")
+    return _ics_response(body, f"{trip_id}.ics")
+
+
+@router.get("/api/calendar.ics")
+def all_trips_calendar_feed(items: bool = True, todos: bool = True):
+    return _ics_response(trip_calendar.all_trips_ics(items=items, todos=todos),
+                         "flightclaw-trips.ics")
 
 
 # ---------- 訊號 ----------

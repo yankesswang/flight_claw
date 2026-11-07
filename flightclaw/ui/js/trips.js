@@ -243,6 +243,8 @@ function renderTripDetail(data) {
         : `<button class="btn btn-ghost btn-sm" onclick="openBookedForm()">編輯訂位資訊</button>`}
       <button class="btn btn-ghost btn-sm" onclick="runTripPreflight()">訂票前檢查</button>
       <button class="btn btn-ghost btn-sm" onclick="snapshotTrip()">記錄目前成本</button>
+      <button class="btn btn-ghost btn-sm" onclick="openCalendarExport()"
+        title="航班、住宿、訂位、排好的行程與待辦，匯入或訂閱到手機行事曆">行事曆</button>
       <button class="btn btn-danger btn-sm" onclick="deleteTrip()">刪除旅程</button>
     </div>
 

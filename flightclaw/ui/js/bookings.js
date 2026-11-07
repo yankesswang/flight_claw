@@ -384,3 +384,58 @@ async function bkDeleteReservation(reservationId) {
     openTrip(bkTripId());
   } catch (e) { toast(`刪除失敗：${e.message}`, 'error'); }
 }
+
+/* ---------- 行事曆 ----------
+   下載一次（匯入）跟訂閱（webcal://，之後改了會自己更新）兩種。訂閱網址要從手機
+   連得到這台伺服器才有用 —— 經過 gateway／tunnel 開的頁面，`API` 就是那個公開網址；
+   直接開 localhost 的話，畫面上會講這個網址只有這台電腦連得到。 */
+
+function openCalendarExport() {
+  const t = currentTrip.trip;
+  const feed = `${API}/api/trips/${encodeURIComponent(t.id)}/calendar.ics`;
+  const all = `${API}/api/calendar.ics`;
+  const webcal = url => url.replace(/^https?:/, 'webcal:');
+  const local = /\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(API);
+  openModal({
+    title: '匯出到行事曆',
+    bodyHtml: `<div class="bk-form">
+      <div class="bk-d">寫進去的有：整趟旅程、去回程航班、每段住宿、訂位、排好時間的當地行程、
+        還沒做的行前待辦。時間都是當地時間，人到了當地，行事曆照字面顯示。</div>
+      <label class="bk-field"><span><input type="checkbox" id="cal-items" checked style="width:auto;min-height:0">
+        包含每個景點</span></label>
+      <label class="bk-field"><span><input type="checkbox" id="cal-todos" checked style="width:auto;min-height:0">
+        包含行前待辦</span></label>
+      <div class="bk-locate">
+        <a class="btn btn-primary btn-sm" id="cal-download" href="${escapeHtml(feed)}" download>下載這一趟（.ics）</a>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="calCopy('${escapeHtml(webcal(feed))}')">複製訂閱網址</button>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="calCopy('${escapeHtml(webcal(all))}')">複製「所有旅程」訂閱網址</button>
+      </div>
+      ${local ? `<div class="bk-d warn">你現在是用 localhost 開的，訂閱網址只有這台電腦連得到。
+        要給手機訂閱，請從 Arthur gateway／tunnel 的網址打開這一頁再複製。</div>` : ''}
+    </div>`,
+    confirmLabel: '關閉',
+    cancelLabel: '取消',
+    onConfirm: () => closeModal(null),
+  });
+  const sync = () => {
+    const q = new URLSearchParams();
+    if (!document.getElementById('cal-items').checked) q.set('items', 'false');
+    if (!document.getElementById('cal-todos').checked) q.set('todos', 'false');
+    const suffix = q.toString() ? `?${q}` : '';
+    document.getElementById('cal-download').href = feed + suffix;
+    window._calSuffix = suffix;
+  };
+  window._calSuffix = '';
+  document.getElementById('cal-items').onchange = sync;
+  document.getElementById('cal-todos').onchange = sync;
+}
+
+async function calCopy(url) {
+  const full = url + (window._calSuffix || '');
+  try {
+    await navigator.clipboard.writeText(full);
+    toast('訂閱網址複製好了 —— 在行事曆 App 選「加入訂閱行事曆」貼上', 'success');
+  } catch (e) {
+    await promptModal('複製這個網址', { value: full });
+  }
+}
