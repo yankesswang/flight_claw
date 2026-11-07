@@ -233,7 +233,7 @@
   padding: 24px;
 }
 .stay-modal {
-  background: var(--panel, #fff);
+  background: var(--panel, var(--surface));
   border-radius: 14px;
   width: min(960px, 100%);
   max-height: 88vh;
@@ -496,6 +496,81 @@
 }
 .stay-filter-field input,
 .stay-filter-field select { min-width: 0; }
+/* 指定旅館佔滿整列：它是「換一種搜尋」，不是第五個並排欄位。 */
+.stay-filter-hotel { grid-column: 1 / -1; }
+.stay-filter-hotel > label small {
+  margin-left: 6px; color: var(--muted); font-size: 10px; font-weight: 500;
+}
+.stay-hotel-input { position: relative; }
+.stay-hotel-input input { padding-right: 36px; }
+.stay-hotel-clear {
+  position: absolute; top: 50%; right: 5px;
+  width: 32px; height: 32px; transform: translateY(-50%);
+  align-items: center; justify-content: center;
+  border: 0; border-radius: 50%; color: var(--muted); background: transparent;
+  font-size: 17px; line-height: 1; cursor: pointer;
+}
+.stay-hotel-clear:not([hidden]) { display: flex; }
+.stay-hotel-clear:hover { color: var(--text); background: var(--faint); }
+
+/* 城市選單：自訂 combobox。原本用原生 <input list> + <datalist> —— iOS Safari
+   幾乎不畫 datalist 建議清單、無法依地區分組、也標不出比對到的字串，觸控熱區
+   還吃系統預設。這裡換成鍵盤可操作、依地區分組、命中字串標色、記得最近查詢的版本。 */
+.city-combobox { position: relative; }
+.city-combobox input { padding-right: 36px; }
+.city-combobox.is-open input { border-color: var(--accent, #2563eb); }
+.city-combobox-clear {
+  position: absolute; top: 50%; right: 5px; z-index: 2;
+  width: 32px; height: 32px; transform: translateY(-50%);
+  align-items: center; justify-content: center;
+  border: 0; border-radius: 50%; color: var(--muted); background: transparent;
+  font-size: 17px; line-height: 1; cursor: pointer;
+}
+.city-combobox-clear:not([hidden]) { display: flex; }
+.city-combobox-clear:hover { color: var(--text); background: var(--faint); }
+.city-combobox-clear:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--accent, #2563eb) 28%, transparent); outline-offset: 1px;
+}
+.city-combobox-list {
+  position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; right: 0;
+  max-height: 320px; overflow-y: auto; overscroll-behavior: contain;
+  margin: 0; padding: 6px; list-style: none;
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: var(--radius); box-shadow: 0 16px 40px rgba(0,0,0,.35);
+}
+.city-combobox-group {
+  position: sticky; top: 0; z-index: 1; margin-top: 4px;
+  padding: 6px 8px 4px; background: var(--card);
+  color: var(--muted); font-size: 10px; font-weight: 650; letter-spacing: .04em; text-transform: uppercase;
+}
+.city-combobox-group:first-child { margin-top: 0; }
+.city-combobox-option {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  min-height: 44px; padding: 6px 10px; border-radius: 8px; cursor: pointer;
+  color: var(--text); font-size: 13px;
+}
+.city-combobox-option:hover,
+.city-combobox-option.is-active {
+  background: color-mix(in srgb, var(--accent, #2563eb) 14%, var(--surface));
+}
+.city-combobox-option .cc-hl { color: var(--accent, #2563eb); font-weight: 700; }
+.city-combobox-option .cc-name { display: flex; flex-direction: column; min-width: 0; }
+.city-combobox-option .cc-en {
+  overflow: hidden; color: var(--muted); font-size: 10.5px; margin-top: 1px;
+  white-space: nowrap; text-overflow: ellipsis;
+}
+.city-combobox-option .cc-code {
+  flex: 0 0 auto; padding: 2px 7px; border: 1px solid var(--border); border-radius: 999px;
+  color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; letter-spacing: .02em;
+}
+.city-combobox-option.is-active .cc-code { border-color: var(--accent, #2563eb); color: var(--accent, #2563eb); }
+.city-combobox-empty { padding: 14px 10px; color: var(--muted); font-size: 12px; line-height: 1.5; text-align: center; }
+.city-combobox-empty b { display: block; margin-bottom: 3px; color: var(--text); font-size: 12.5px; }
+
+@media (max-width: 640px) {
+  .city-combobox-list { max-height: 46vh; }
+}
+
 .stay-filter-preferences {
   margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border);
 }
@@ -563,6 +638,7 @@
   .stay-filter-core,
   .stay-filter-preference-grid { grid-template-columns: 1fr; }
   .stay-filter-destination,
+  .stay-filter-hotel,
   .stay-filter-toggles { grid-column: auto; }
   .stay-filter-preference-head { align-items: flex-start; }
   .stay-filter-preference-head > div { align-items: flex-start; flex-direction: column; gap: 2px; }

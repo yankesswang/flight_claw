@@ -144,6 +144,9 @@ async function bootTrends() {
 function boot() {
   wireNav();
   activateTab('today');
+  if (typeof FlightClawTheme === 'object') {
+    FlightClawTheme.bindButton(document.getElementById('btn-theme'));
+  }
   // Reattach to a scan already in flight, so a reload mid-refresh picks the
   // progress bar back up instead of looking idle.
   resumeActiveJob();

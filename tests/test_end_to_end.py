@@ -93,6 +93,74 @@ class TrackToScanToNotifyTests(unittest.TestCase):
         # The rule row exists from the start, not on first edit.
         self.assertFalse(alerts.get_rule(payload["id"])["default"])
 
+    def test_a_nonstop_track_stays_nonstop_from_creation_through_the_scan(self):
+        """轉機條件是追蹤的一部分，不是搜尋當下的一次性選項。
+
+        以前新增追蹤的表單沒有這一欄，所以一條「只要直飛」的航線存進去是
+        ANY —— 之後每天掃到的低價可能是一條你根本不會訂的轉機航班，而畫面上
+        看不出差別。這裡守住整條路：建立時的搜尋、存進 DB 的欄位、以及夜間
+        掃描重建 filters 時，用的都得是 NON_STOP。
+        """
+        from fli.models import MaxStops
+
+        seen = []
+        self._stub_price(9000)
+        real = api.search_with_currency
+
+        def fake_search(filters, top_n=1, interactive=False):
+            seen.append(filters.stops)
+            return [(FakeFlight(9000), "token")], "TWD"
+
+        api.search_with_currency = fake_search
+        try:
+            response = self.client.post("/api/flights", json={
+                "origin": "TPE", "destination": "NRT", "date": "2027-01-15",
+                "stops": "NON_STOP", "board": "測試",
+            })
+        finally:
+            api.search_with_currency = real
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["stops"], "NON_STOP")
+        self.assertEqual(seen, [MaxStops.NON_STOP])
+
+        # 夜間掃描自己重建 filters，讀的是 DB 上那一欄 —— 它也得拿到同一個條件。
+        scanned = []
+        scan_ops._attempt = lambda f: (
+            scanned.append(f.stops),
+            (source_health.OK, FakeFlight(8000), "TWD", None),
+        )[1]
+        job = self.client.post("/api/flights/check").json()["job"]
+        jobs.run_job(job["id"], sleep=lambda _s: None)
+        self.assertEqual(scanned, ["NON_STOP"])
+
+    def test_a_round_trip_track_exposes_each_leg_in_its_history(self):
+        """The drawer's 每次記錄明細 needs 去程 / 回程 separately from day one,
+        not only after the first nightly scan."""
+        self._stub_price(9000)
+        real = api.search_with_currency
+
+        def fake_search(filters, top_n=1, interactive=False):
+            return [(FakeFlight(4200), "token")], "TWD"
+
+        api.search_with_currency = fake_search
+        try:
+            response = self.client.post("/api/flights", json={
+                "origin": "TPE", "destination": "KIX", "date": "2027-01-29",
+                "return_date": "2027-02-14", "board": "測試",
+            })
+        finally:
+            api.search_with_currency = real
+        self.assertEqual(response.status_code, 201)
+        payload = response.json()
+        self.assertEqual(payload["current_price"]["best_price"], 8400)
+        legs = payload["history"][0]["legs"]
+        self.assertEqual(legs["outbound"]["price_twd"], 4200)
+        self.assertEqual(legs["return"]["price_twd"], 4200)
+        self.assertEqual(legs["outbound"]["date"], "2027-01-29")
+        self.assertEqual(legs["return"]["date"], "2027-02-14")
+        self.assertEqual(legs["return"]["origin"], "KIX")
+
     def test_a_new_route_records_provenance_on_its_first_price(self):
         payload = self._track().json()
         history = payload["history"]

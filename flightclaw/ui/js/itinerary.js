@@ -7,19 +7,33 @@
 // 還有塞不下的那幾個，前端自己算一遍就是把排程器抄第二份，而兩份遲早會不一樣。
 // 一次 GET 換一份一定正確的畫面，很划算。
 
+// 曾經分「展示」「編輯」兩套畫法（同一份資料，兩種排版），現在合成一套：
+// 版面照展示模式（照片、留白、可列印），編輯的入口收進每個項目/每一天旁邊的
+// 小按鈕，點了才跳出表單（modal）。展示模式原本「沒有任何會改資料的按鈕」的
+// 規則因此鬆了一格，但那些按鈕跟地圖／官網連結一樣收在 `.itv-links` 裡，
+// 列印（`@media print`）時仍然整排隱藏 —— 印出來或截圖給同行的人看的那份，
+// 還是乾淨的。
 let _itin = null;          // 目前這趟的行程
 let _itinTrip = null;      // trip id
 let _itinDrag = null;      // 正在拖的 item id
-// 'edit' 排行程用，'view' 拿給人看。同一份資料，兩種畫法 —— 展示模式裡沒有任何
-// 會改到資料的按鈕，因為一個按到就會改行程的畫面，沒有人敢轉過去給別人看。
-let _itinMode = 'view';
+let _itinStayAdvice = null; // 由目前行程座標算出的住宿區域
 
 const ITIN_KIND_LABEL = {
   sight: '景點', food: '用餐', shop: '購物', activity: '體驗',
   rest: '休息', transport: '交通', stay: '住宿',
 };
 
+/* 一張餐廳卡片說「用餐」，另一張也說「用餐」—— 於是一天裡的午餐跟晚餐長得
+   一模一樣，使用者只能自己去對時間。餐期的名字後端一直有回（`plan().meal_slots`），
+   只是沒有人拿來用。 */
+function itinMealLabel(slot) {
+  if (!slot) return null;
+  const meal = ((_itin && _itin.meal_slots) || []).find(m => m.slot === slot);
+  return meal ? meal.label : slot;
+}
+
 async function loadItinerary(tripId) {
+  if (_itinTrip !== tripId) _itinStayAdvice = null;
   _itinTrip = tripId;
   const box = document.getElementById('trip-itinerary');
   if (!box) return;
@@ -35,6 +49,7 @@ async function loadItinerary(tripId) {
   // 開一次分頁不該產生帳單，所以它可以無條件跟著載。
   if (typeof itmapLoad === 'function') await itmapLoad(tripId);
   renderItinerary();
+  itinLoadStayAdvice();
   // 有一次規劃正在跑的話，把進度接回畫面上（不 await —— 畫面先出來）。
   if (!_itinProgressTimer) itinResumeProgress();
 }
@@ -44,67 +59,280 @@ function renderItinerary() {
   if (!box || !_itin) return;
   const s = _itin.stats;
 
-  const viewing = _itinMode === 'view';
-
   box.innerHTML = `
     <div class="panel">
-      <div class="panel-title-row">
+      <div class="panel-title-row itin-page-head">
         <div>
-          <div class="panel-title">當地行程</div>
-          <div class="panel-sub">${viewing
-            ? '照片與介紹來自 Google 地圖。這一頁可以直接列印帶著走。'
-            : '一天一張卡。中間那幾段移動才是「這天塞不塞得下」的答案，所以它們跟景點一樣佔一行。'}</div>
+          <div class="itin-title-line">
+            <div class="panel-title">當地行程</div>
+            <span class="itin-summary">${s.day_count} 天 · ${s.item_count} 個景點</span>
+          </div>
+          <div class="panel-sub">先查看每天的路線；要調整單站或單日，直接使用行程卡片上的編輯按鈕。</div>
         </div>
-        <div class="itv-actions" style="display:flex;gap:6px;flex-wrap:wrap">
-          <button class="btn btn-ghost btn-sm ${viewing ? 'active-view' : ''}"
-            onclick="itinSetMode('view')">展示</button>
-          <button class="btn btn-ghost btn-sm ${viewing ? '' : 'active-view'}"
-            onclick="itinSetMode('edit')">編輯</button>
-          ${viewing ? `
-            <button class="btn btn-ghost btn-sm" onclick="window.print()">列印</button>`
-          : `
-            <button class="btn btn-primary btn-sm" onclick="itinGenerate()"
-              title="讓 AI 決定每天去哪，程式算路線與時間">✨ 幫我排</button>
-            <button class="btn btn-ghost btn-sm" onclick="itinMealOptions()"
-              title="找附近評價高的幾家，標上價位與特色讓你自己選">🍜 找餐廳</button>
-            <button class="btn btn-ghost btn-sm" onclick="itinScheduleAll()"
-              title="每一天都重排順序（會覆蓋你手動拖的順序）">重排全部</button>
-            <button class="btn btn-ghost btn-sm" onclick="itinRebuildDays()"
-              title="旅程日期改過之後，重建天數">重建天數</button>`}
+        <div class="itv-actions itin-toolbar">
+          <button class="btn btn-primary btn-sm" type="button"
+            data-itin-workbench="itin-search-workbench" aria-expanded="false"
+            onclick="itinOpenWorkbench('itin-search-workbench','itin-q')">新增地點</button>
+          <button class="btn btn-ghost btn-sm" type="button"
+            data-itin-workbench="itin-agent-workbench" aria-expanded="false"
+            onclick="itinOpenWorkbench('itin-agent-workbench','itin-agent-text')">請 Agent 調整</button>
+          <details class="itin-more" ontoggle="itinToggleMore(this)">
+            <summary class="btn btn-ghost btn-sm">更多</summary>
+            <div class="itin-more-menu">
+              <button type="button" onclick="window.print()">列印行程</button>
+              <button type="button" onclick="itinMealOptions()">尋找餐廳</button>
+              <button type="button" data-itin-workbench="itin-generate-workbench" aria-expanded="false"
+                onclick="itinOpenWorkbench('itin-generate-workbench','itin-pref')">用偏好重新規劃</button>
+              <button type="button" onclick="itinConfirmScheduleAll()">重新安排全部順序</button>
+              <button type="button" onclick="itinConfirmRebuildDays()">同步旅程天數</button>
+              <button type="button" onclick="itinUndoLastChange()">復原上次修改</button>
+              <button type="button" onclick="itinShowVersions()">查看版本紀錄</button>
+            </div>
+          </details>
         </div>
       </div>
 
       <div id="itin-notice"></div>
 
-      <div class="itin-head">
-        <span style="font-size:12px;color:var(--muted)">
-          ${s.day_count} 天 · ${s.item_count} 個點${
-            s.unpositioned ? ` · <span style="color:var(--red)">${s.unpositioned} 個沒有座標</span>` : ''}
-        </span>
-      </div>
+      ${s.unpositioned ? `<div class="notice warn">${s.unpositioned} 個景點沒有座標，路線時間可能不準確。</div>` : ''}
 
-      ${viewing ? itineraryViewHtml(_itin) : `
-        <div class="itin-basis">${escapeHtml(_itin.basis_note)}</div>
+      ${itinAgentBoxHtml()}
+      ${itinGenerateBoxHtml()}
+      ${itinSearchBoxHtml()}
+      <details class="itin-workbench" id="itin-operation-workbench"
+          ontoggle="itinSyncWorkbenchButtons()">
+        <summary><strong>處理結果</strong><span>收起</span></summary>
+        <div id="itin-operation-result" class="itin-operation-result"></div>
+      </details>
 
-        ${itinGenerateBoxHtml()}
+      <details class="itin-secondary-disclosure">
+        <summary>住宿區域建議</summary>
+        <div id="itin-stay-fit" class="itin-stay-fit" aria-live="polite">
+          ${_itinStayAdvice ? itinStayAdviceHtml(_itinStayAdvice)
+            : '<div class="itin-stay-fit-loading"><span class="spinner"></span> 正在分析適合住宿的區域…</div>'}
+        </div>
+      </details>
 
-        ${itinSearchBoxHtml()}
+      ${_itin.candidates.length ? `
+        <div class="itin-pool-wrap">
+          <div class="itin-pool-label">還沒排進哪一天</div>
+          <div class="itin-pool">
+            ${_itin.candidates.map(itinChipHtml).join('')}
+          </div>
+          <div class="itin-pool-hint">拖到下面任何一天，或在每天的「＋」手動加。</div>
+        </div>` : ''}
 
-        ${_itin.candidates.length ? `
-          <div style="margin-bottom:16px">
-            <div style="font-size:12px;font-weight:600;margin-bottom:6px">還沒排進哪一天</div>
-            <div class="itin-pool">
-              ${_itin.candidates.map(itinChipHtml).join('')}
-            </div>
-            <div style="font-size:11px;color:var(--muted);margin-top:6px">
-              拖到下面任何一天，或用每天的「＋」直接加。</div>
-          </div>` : ''}
-
-        ${_itin.days.map(itinDayHtml).join('')
-          || '<div class="plan-empty">這趟旅程還沒有日期，排不出天數。</div>'}`}
+      ${itineraryViewHtml(_itin)}
     </div>`;
 
-  if (!viewing) itinBindDrag();
+  itinSyncWorkbenchButtons();
+  itinBindDrag();
+  // 每一次 render 都會把地圖的 DOM 換掉，所以每一次都要重掛（舊的實例在
+  // itlmapMountAll() 裡收掉）。每天那張是捲到才建，不會一次開十七張。
+  if (typeof itlmapMountAll === 'function') itlmapMountAll();
+}
+
+function itinSyncWorkbenchButtons() {
+  document.querySelectorAll('[data-itin-workbench]').forEach(button => {
+    const panel = document.getElementById(button.dataset.itinWorkbench);
+    button.setAttribute('aria-expanded', String(!!panel?.open));
+  });
+}
+
+function itinOpenWorkbench(id, focusId) {
+  const target = document.getElementById(id);
+  if (!target) return;
+  document.querySelectorAll('.itin-workbench[open]').forEach(panel => {
+    if (panel !== target) panel.open = false;
+  });
+  document.querySelectorAll('.itin-more[open]').forEach(menu => { menu.open = false; });
+  target.open = true;
+  itinSyncWorkbenchButtons();
+  target.scrollIntoView({
+    behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+    block: 'nearest',
+  });
+  if (focusId) setTimeout(() => document.getElementById(focusId)?.focus(), 180);
+}
+
+function itinToggleMore(menu) {
+  if (!menu.open) return;
+  document.querySelectorAll('.itin-workbench[open]').forEach(panel => { panel.open = false; });
+  itinSyncWorkbenchButtons();
+}
+
+function itinOperationBox() {
+  itinOpenWorkbench('itin-operation-workbench');
+  return document.getElementById('itin-operation-result');
+}
+
+async function itinLoadStayAdvice() {
+  const host = document.getElementById('itin-stay-fit');
+  if (!host || !_itinTrip) return;
+  try {
+    const res = await fetch(`${API}/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/stay-areas`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || res.statusText);
+    _itinStayAdvice = data;
+    host.innerHTML = itinStayAdviceHtml(data);
+  } catch (e) {
+    host.innerHTML = `<div class="itin-stay-fit-empty">${escapeHtml(e.message)}</div>`;
+  }
+}
+
+function itinStayAdviceHtml(data) {
+  const best = data.recommended_area;
+  const alternatives = (data.areas || []).slice(1, 3);
+  const confidence = { high: '依據完整', medium: '方向可參考', low: '景點資料較少' }[
+    data.confidence] || '方向可參考';
+  return `<section aria-labelledby="itin-stay-fit-title">
+    <div class="itin-stay-fit-head">
+      <div>
+        <div class="itin-stay-kicker">STAY FIT</div>
+        <h3 id="itin-stay-fit-title">依這份行程，優先住 ${escapeHtml(best.name)}</h3>
+        <p>${escapeHtml(best.reasons[0])}；${escapeHtml(best.reasons[1])}。</p>
+      </div>
+      <span class="itin-stay-confidence">${escapeHtml(confidence)}</span>
+    </div>
+    <div class="itin-stay-areas">
+      <span class="recommended"><b>首選</b>${escapeHtml(best.name)} · ${escapeHtml(best.hub_station || '')}</span>
+      ${alternatives.map((area, index) => `<span><b>備選 ${index + 1}</b>${escapeHtml(area.name)}</span>`).join('')}
+    </div>
+    <div class="itin-stay-evidence">
+      根據 ${data.evidence.city_days} 個市區日、${data.evidence.points} 個有座標地點；
+      ${data.evidence.excursion_days_excluded} 個遠程日已排除，避免把住宿中心拉到外縣市。
+      距離是地理比較，不是大眾運輸時間。
+    </div>
+    <div class="itin-stay-search-row">
+      <label>每晚預算
+        <input id="itin-stay-budget" type="number" min="0" step="100" inputmode="numeric"
+          placeholder="不限">
+      </label>
+      <label>最低評分
+        <input id="itin-stay-rating" type="number" min="0" max="10" step="0.1"
+          inputmode="decimal" placeholder="不限">
+      </label>
+      <button id="itin-stay-search-btn" type="button" class="btn btn-primary btn-sm"
+        onclick="itinFindRecommendedStays()">搜尋這區住宿</button>
+    </div>
+    <div id="itin-stay-results"></div>
+  </section>`;
+}
+
+async function itinFindRecommendedStays() {
+  if (!_itinStayAdvice || !_itinTrip) return;
+  const host = document.getElementById('itin-stay-results');
+  const button = document.getElementById('itin-stay-search-btn');
+  const budget = Number(document.getElementById('itin-stay-budget')?.value || 0);
+  const rating = Number(document.getElementById('itin-stay-rating')?.value || 0);
+  if (host) {
+    host.setAttribute('aria-busy', 'true');
+    host.innerHTML = '<div class="itin-stay-searching"><span class="spinner"></span> 正在查住宿與房價…</div>';
+  }
+  if (button) button.disabled = true;
+  try {
+    const res = await fetch(
+      `${API}/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/stay-recommendations`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          budget_nightly: budget || null, min_rating: rating || null, limit: 5,
+        }),
+      });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail?.error || data.detail || res.statusText);
+    if (host) host.innerHTML = itinRecommendedStayResultsHtml(data);
+  } catch (e) {
+    if (host) host.innerHTML = `<div class="itin-stay-fit-error">查詢失敗：${escapeHtml(e.message)}</div>`;
+  } finally {
+    if (host) host.setAttribute('aria-busy', 'false');
+    if (button) button.disabled = false;
+  }
+}
+
+function itinStayCompareTableHtml(results, nights) {
+  // 卡片一次只看得到一間；使用者要的是「差異」，也就是好幾間攤開來同時比。
+  // 表格只放看得到就能比較的硬指標，卡片底下的 reasons（為什麼推薦）留在
+  // 卡片裡——兩者不重複，一個負責「怎麼選」，一個負責「為什麼」。
+  const rows = results.map(entry => {
+    const p = entry.property || {}, q = entry.quote || {};
+    const nightly = Number(q.price_twd != null ? q.price_twd : q.price) || 0;
+    const total = Number(q.total_twd) || nightly * nights;
+    return `<tr>
+      <td>${escapeHtml(p.name || '住宿')}</td>
+      <td class="num">${fmt(nightly)}</td>
+      <td class="num">${fmt(total)}</td>
+      <td class="num">${q.rating != null ? q.rating : (p.rating != null ? p.rating : '—')}</td>
+      <td class="num">${p.stars != null ? `${p.stars}★` : '—'}</td>
+      <td>${q.free_cancel_until ? escapeHtml(q.free_cancel_until) : (q.refundable ? '可退' : '—')}</td>
+      <td>${q.breakfast === true ? '含早餐' : q.breakfast === false ? '不含' : '—'}</td>
+    </tr>`;
+  }).join('');
+  return `<div class="itin-stay-compare-wrap">
+    <table class="mini-table itin-stay-compare">
+      <thead><tr>
+        <th>住宿</th><th>每晚</th><th>${nights} 晚總價</th><th>評分</th><th>星等</th>
+        <th>免費取消</th><th>早餐</th>
+      </tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+  </div>`;
+}
+
+function itinRecommendedStayResultsHtml(data) {
+  const search = data.search || {};
+  const nights = search.nights || data.analysis?.nights || 1;
+  const results = search.results || [];
+  const cards = results.map(entry => {
+    const p = entry.property || {}, q = entry.quote || {};
+    const nightly = Number(q.price_twd != null ? q.price_twd : q.price) || 0;
+    const total = Number(q.total_twd) || nightly * nights;
+    return `<article class="itin-stay-card">
+      <div class="itin-stay-card-main">
+        <div><b>${escapeHtml(p.name || '住宿')}</b>
+          <span>${escapeHtml(p.area_name || search.city_name || '')}${p.walk_min ? ` · 車站步行約 ${p.walk_min} 分` : ''}</span></div>
+        <div class="itin-stay-price">${fmt(nightly)}<span>/晚</span></div>
+      </div>
+      <div class="itin-stay-total">${nights} 晚約 ${fmt(total)}</div>
+      <ul>${(entry.reasons || []).map(reason => `<li>${escapeHtml(reason)}</li>`).join('')}</ul>
+      <div class="itin-stay-card-actions">
+        <button type="button" class="btn btn-ghost btn-sm"
+          data-property-id="${escapeHtml(p.id || '')}" onclick="itinTrackRecommendedStay(this)">＋ 追蹤這間</button>
+        ${typeof openStayContent === 'function' ? `<button type="button" class="btn btn-ghost btn-sm"
+          data-property-id="${escapeHtml(p.id || '')}" onclick="openStayContent(this.dataset.propertyId)">介紹＆評語</button>` : ''}
+      </div>
+    </article>`;
+  }).join('');
+  return cards
+    ? `<div class="itin-stay-results-head">${escapeHtml(search.city_name || '')} · ${escapeHtml(data.analysis.recommended_area.name)}，找到 ${results.length} 間</div>
+       ${itinStayCompareTableHtml(results, nights)}
+       <div class="itin-stay-cards">${cards}</div>`
+    : '<div class="itin-stay-fit-empty">這個區域目前沒有符合條件的住宿；可放寬預算或評分再查一次。</div>';
+}
+
+async function itinTrackRecommendedStay(button) {
+  const propertyId = button?.dataset?.propertyId;
+  if (!propertyId || !_itinStayAdvice) return;
+  button.disabled = true;
+  try {
+    const trip = _itin.trip || {};
+    const res = await fetch(`${API}/api/stays/tracks`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'property', property_id: propertyId,
+        city: _itinStayAdvice.city_code,
+        checkin: _itinStayAdvice.checkin, checkout: _itinStayAdvice.checkout,
+        adults: _itinStayAdvice.adults, rooms: _itinStayAdvice.rooms,
+        flight_id: trip.flight_id || null, board: '依行程推薦',
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || res.statusText);
+    button.textContent = '✓ 已追蹤';
+    toast('已加入住宿追蹤，每天會更新價格。', 'success');
+  } catch (e) {
+    button.disabled = false;
+    toast(`加入失敗：${e.message}`, 'error');
+  }
 }
 
 function itinChipHtml(item) {
@@ -115,142 +343,9 @@ function itinChipHtml(item) {
   </span>`;
 }
 
-function itinDayHtml(day) {
-  const t = day.totals;
-  const stops = day.items.map((item, i) => itinStopHtml(item, i)).join('');
-  const overflow = day.overflow.length ? `
-    <div class="itin-overflow">
-      <div class="h">排不下的 ${day.overflow.length} 個 —— 留著，沒有刪掉</div>
-      ${day.overflow.map(o => `
-        <div class="itin-over-row">
-          <span>${escapeHtml(o.name)}</span>
-          <span class="why">${escapeHtml(o.reason || '這天塞不下')}</span>
-          <select onchange="itinMoveTo(${o.id}, this.value)"
-                  style="font-size:11px;padding:2px 4px;background:var(--bg);
-                         color:var(--text);border:1px solid var(--border);border-radius:4px">
-            <option value="">移到…</option>
-            ${_itin.days.map(d => d.day_index === day.day_index ? ''
-              : `<option value="${d.day_index}">Day ${d.day_index}</option>`).join('')}
-            <option value="null">退回候選</option>
-          </select>
-          <span class="x" style="cursor:pointer;color:var(--muted)"
-                onclick="itinDelete(${o.id})" title="刪除">✕</span>
-        </div>`).join('')}
-    </div>` : '';
-
-  const meals = (day.meals || []).map(m => `
-    <div class="itin-stop meal">
-      <div class="itin-time">${escapeHtml(m.start)}
-        <span class="end">${escapeHtml(m.end)}</span></div>
-      <div>
-        <div class="itin-name">${escapeHtml(m.label)}（留了 ${m.minutes} 分，還沒決定去哪）</div>
-        <div class="itin-meta">加一家餐廳進來就會取代這段時間；不加就照這段時間算。</div>
-      </div>
-      <div class="itin-acts"></div>
-    </div>`).join('');
-
-  return `
-  <div class="itin-day" data-day="${day.day_index}">
-    <div class="itin-day-head">
-      <span class="itin-day-n">Day ${day.day_index}</span>
-      <span class="itin-day-date">${day.date ? escapeHtml(day.date.slice(5)) : ''}${
-        day.weekday_zh ? `（${day.weekday_zh}）` : ''}</span>
-      <span class="itin-win">
-        <input value="${escapeHtml(day.window_start)}"
-               onchange="itinDayWindow(${day.day_index},'window_start',this.value)"
-               title="這天幾點開始">–<input value="${escapeHtml(day.window_end)}"
-               onchange="itinDayWindow(${day.day_index},'window_end',this.value)"
-               title="這天幾點結束。這是你的耐受度，不是營業時間">
-      </span>
-      ${day.area && day.area.name ? `<span class="itin-flag ${
-        day.area.kind === 'excursion' ? 'away' : ''}"
-        title="${day.area.kind === 'excursion'
-          ? `當日來回，單程約 ${day.area.one_way_min} 分鐘（來回已經從這天的時間裡扣掉）`
-          : '基地城市裡的分區'}">${escapeHtml(day.area.name)}${
-        day.area.kind === 'excursion' ? ` ↔${day.area.one_way_min}分` : ''}</span>` : ''}
-      ${day.anchor ? `<span class="itin-flag">從 ${escapeHtml(day.anchor.name || '起點')} 出發</span>` : ''}
-      <span class="itin-day-tot ${t.over_window ? 'over' : ''}">
-        ${t.count ? `<b>${t.count}</b> 個點` : '空的'}
-        ${t.travel_text ? ` · 移動 <b>~${escapeHtml(t.travel_text)}</b>` : ''}
-        ${t.meal_min ? ` · 吃飯 <b>${t.meal_min} 分</b>` : ''}
-        ${t.end_time ? ` · 到 <b>${escapeHtml(t.end_time)}</b>` : ''}
-        ${t.home_by ? ` · 回住宿 <b>${escapeHtml(t.home_by)}</b>` : ''}
-        ${t.free_min ? ` · <span class="itin-free">還空著 ${t.free_min} 分</span>` : ''}
-      </span>
-      <button class="btn btn-ghost btn-sm" onclick="itinScheduleDay(${day.day_index})"
-        title="照地理位置重排這一天">重排</button>
-      ${day.items.length > 1 ? `<button class="btn btn-ghost btn-sm"
-        onclick="itmapTrace(${day.day_index})"
-        title="向 Google 查這一天每一段的實際路線，畫在圖上。一段一次查詢，會花錢。"
-        >描出實際路線</button>` : ''}
-    </div>
-    ${typeof itmapForDay === 'function' ? itmapForDay(day.day_index)
-      : `<div class="itmap-embed-off">路線圖的程式沒有載到（這一頁可能是更新前開的）——
-           重新整理一次（Cmd/Ctrl + Shift + R）就會出現。</div>`}
-
-    ${(day.warnings || []).map(w => `<div class="itin-warn">${escapeHtml(w)}</div>`).join('')}
-
-    <div class="itin-line" data-drop="${day.day_index}">
-      ${stops || '<div class="plan-empty" style="padding:14px">這天還沒有安排。</div>'}
-      ${meals}
-    </div>
-
-    ${overflow}
-
-    <div class="itin-add">
-      <input class="name" placeholder="地點名稱" id="itin-name-${day.day_index}"
-             onkeydown="if(event.key==='Enter')itinAdd(${day.day_index})">
-      <select id="itin-kind-${day.day_index}">
-        ${Object.entries(ITIN_KIND_LABEL).map(([k, v]) =>
-          `<option value="${k}">${v}</option>`).join('')}
-      </select>
-      <input class="ll" placeholder="緯度,經度（可留空）" id="itin-ll-${day.day_index}"
-             title="M1 還沒接地理編碼，座標要自己貼。沒有座標的點照樣加得進去，只是排不進路線。">
-      <button class="btn btn-track btn-sm" onclick="itinAdd(${day.day_index})">＋ 加入</button>
-    </div>
-  </div>`;
-}
-
-function itinStopHtml(item, index) {
-  const leg = item.leg_in;
-  const legHtml = leg ? `
-    <div class="itin-leg itin-est">↓ ~${escapeHtml(leg.duration_text || '')}
-      ${leg.travel_mode === 'WALK' ? '步行' : '搭車'}
-      ${leg.distance_text ? ` · ${escapeHtml(leg.distance_text)}` : ''}
-      ${leg.basis === 'estimated' ? ' <span title="直線距離換算，不是實際路線">（估算）</span>' : ''}
-    </div>` : '';
-
-  const flags = [];
-  if (item.unroutable) flags.push('<span class="itin-flag warn">沒有座標</span>');
-  if (item.hours_unknown) flags.push('<span class="itin-flag">營業時間未知</span>');
-  if (item.wait_min) flags.push(`<span class="itin-flag">等開門 ${item.wait_min} 分</span>`);
-  if (item.closes_before_done) flags.push('<span class="itin-flag warn">會待到打烊後</span>');
-
-  return `${index > 0 ? legHtml : ''}
-    <div class="itin-stop ${item.unroutable ? 'unrouted' : ''}"
-         draggable="true" data-item="${item.id}">
-      <div class="itin-time">
-        ${item.planned_start ? escapeHtml(item.planned_start) : '—'}
-        ${item.planned_end ? `<span class="end">${escapeHtml(item.planned_end)}</span>` : ''}
-      </div>
-      <div>
-        <div class="itin-name">${escapeHtml(item.name)}${flags.join('')}</div>
-        <div class="itin-meta">
-          ${escapeHtml(ITIN_KIND_LABEL[item.kind] || item.kind)}
-          ${item.address ? ` · ${escapeHtml(item.address)}` : ''}
-          ${item.note ? ` · ${escapeHtml(item.note)}` : ''}
-        </div>
-      </div>
-      <div class="itin-acts">
-        <input class="itin-dwell" value="${item.dwell_min}" title="停留幾分鐘"
-               onchange="itinDwell(${item.id}, this.value)">
-        <button class="${item.locked ? 'on' : ''}" title="${
-          item.locked ? '已釘住：重排不會移走它' : '釘住：這個一定要去'}"
-          onclick="itinToggleLock(${item.id}, ${item.locked ? 'false' : 'true'})">📌</button>
-        <button onclick="itinDelete(${item.id})" title="刪除">✕</button>
-      </div>
-    </div>`;
-}
+/* itinDayHtml / itinStopHtml（密排版、每列都能改的舊編輯版面）在合併展示與
+   編輯之後拿掉了 —— 展示版面（itinerary-view.js 的 itvDayHtml / itvStopHtml）
+   現在是唯一的排版，編輯功能改成掛在它上面的小按鈕與 modal。*/
 
 /* ---------- 拖拉 ----------
    原生 HTML5 DnD，不引第三方。丟下去之後把那一天的 id 順序整個送回伺服器，
@@ -268,22 +363,24 @@ function itinBindDrag() {
     });
     el.addEventListener('dragend', () => {
       el.classList.remove('dragging');
-      document.querySelectorAll('.itin-day.drag-over')
+      document.querySelectorAll('.itv-day.drag-over')
         .forEach(d => d.classList.remove('drag-over'));
     });
   });
 
-  document.querySelectorAll('#trip-itinerary .itin-line').forEach(zone => {
+  // 丟的目標是 .itv-line —— 展示版面裡包住一天所有站點（含吃飯時間塊）的
+  // 那個容器，跟以前編輯版面的 .itin-line 是同一個角色。
+  document.querySelectorAll('#trip-itinerary .itv-line').forEach(zone => {
     zone.addEventListener('dragover', e => {
       e.preventDefault();
-      zone.closest('.itin-day').classList.add('drag-over');
+      zone.closest('.itv-day').classList.add('drag-over');
     });
     zone.addEventListener('dragleave', () => {
-      zone.closest('.itin-day').classList.remove('drag-over');
+      zone.closest('.itv-day').classList.remove('drag-over');
     });
     zone.addEventListener('drop', async e => {
       e.preventDefault();
-      zone.closest('.itin-day').classList.remove('drag-over');
+      zone.closest('.itv-day').classList.remove('drag-over');
       if (_itinDrag == null) return;
       await itinDropInto(Number(zone.dataset.drop), _itinDrag, itinDropIndex(zone, e.clientY));
       _itinDrag = null;
@@ -292,8 +389,10 @@ function itinBindDrag() {
 }
 
 // 丟在哪兩個之間：用每個既有項目的中線判斷，跟使用者眼睛看到的插入點一致。
+// 只算帶 data-item 的節點 —— 吃飯留的時間塊跟移動段落用的是同一個 .itv-stop
+// 外觀類別，但它們不是可以拖放的項目，混進來會讓插入點算錯一格。
 function itinDropIndex(zone, y) {
-  const stops = [...zone.querySelectorAll('.itin-stop')];
+  const stops = [...zone.querySelectorAll('[data-item]')];
   for (let i = 0; i < stops.length; i++) {
     const box = stops[i].getBoundingClientRect();
     if (y < box.top + box.height / 2) return i;
@@ -337,14 +436,35 @@ function itinDayOf(itemId) {
   return day ? day.day_index : null;
 }
 
-async function itinAdd(dayIndex) {
-  const name = (document.getElementById(`itin-name-${dayIndex}`).value || '').trim();
-  if (!name) return;
-  const kind = document.getElementById(`itin-kind-${dayIndex}`).value;
-  const raw = (document.getElementById(`itin-ll-${dayIndex}`).value || '').trim();
+// 手動加一個點（沒座標也能加）。曾經是每天卡片下方一直開著的三個欄位；
+// 合併版面之後那三個欄位太密，跟展示版面的留白衝突，所以收進「＋」按鈕
+// 點開的 modal —— 跟 itinEditItem／itinEditDay 是同一種「隱藏的編輯入口」。
+async function itinAddItemModal(dayIndex) {
+  const kinds = Object.entries(ITIN_KIND_LABEL)
+    .map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
+  const result = await openModal({
+    title: `Day ${dayIndex} 手動加一個點`,
+    bodyHtml: `<div class="itin-edit-form">
+      <label>地點名稱<input id="itin-manual-name" placeholder="Google 搜不到的地方也能加"></label>
+      <div class="itin-edit-grid">
+        <label>類型<select id="itin-manual-kind">${kinds}</select></label>
+        <label>座標（可留空）<input id="itin-manual-ll" placeholder="緯度,經度，例：35.0036,135.7786"></label>
+      </div>
+      <div style="font-size:11px;color:var(--muted)">
+        有座標才排得進路線；先不填也能加，之後用「編輯」補上。用名字找地點、
+        自動帶座標與照片，用上面的搜尋框更快。</div>
+    </div>`,
+    confirmLabel: '加入',
+    onConfirm: () => closeModal({
+      name: document.getElementById('itin-manual-name').value.trim(),
+      kind: document.getElementById('itin-manual-kind').value,
+      ll: document.getElementById('itin-manual-ll').value.trim(),
+    }),
+  });
+  if (!result || !result.name) return;
   let lat = null, lon = null;
-  if (raw) {
-    const parts = raw.split(/[,\s]+/).map(Number);
+  if (result.ll) {
+    const parts = result.ll.split(/[,\s]+/).map(Number);
     if (parts.length === 2 && parts.every(n => Number.isFinite(n))) {
       [lat, lon] = parts;
     } else {
@@ -355,7 +475,7 @@ async function itinAdd(dayIndex) {
   }
   try {
     await planPost(`/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/items`,
-      { name, kind, day_index: dayIndex, lat, lon });
+      { name: result.name, kind: result.kind, day_index: dayIndex, lat, lon });
     await itinRecalc(dayIndex);
   } catch (e) {
     notice('itin-notice', e.message);
@@ -403,6 +523,166 @@ async function itinPatchItem(itemId, body) {
   await loadItinerary(_itinTrip);
 }
 
+function itinFindItem(itemId) {
+  for (const day of _itin.days || []) {
+    const item = [...(day.items || []), ...(day.overflow || [])]
+      .find(row => row.id === itemId);
+    if (item) return { item, dayIndex: day.day_index };
+  }
+  const item = (_itin.candidates || []).find(row => row.id === itemId);
+  return item ? { item, dayIndex: null } : null;
+}
+
+// 卡片本身雙擊直接開編輯 modal —— 跟旁邊那顆 ✏️ 編輯按鈕是同一個入口，只是
+// 不用先瞄準那顆小按鈕。雙擊如果點在連結或按鈕（地圖／官網／📌／✕）上，
+// 讓那顆按鈕自己的動作跑，不要疊開一個編輯 modal。
+function itinStopDblClick(event, itemId) {
+  if (event.target.closest('a, button')) return;
+  itinEditItem(itemId);
+}
+
+async function itinEditItem(itemId) {
+  const found = itinFindItem(itemId);
+  if (!found) return;
+  const { item, dayIndex } = found;
+  const kinds = Object.entries(ITIN_KIND_LABEL).map(([key, label]) =>
+    `<option value="${key}" ${item.kind === key ? 'selected' : ''}>${label}</option>`).join('');
+  const days = (_itin.days || []).map(day =>
+    `<option value="${day.day_index}" ${day.day_index === dayIndex ? 'selected' : ''}>Day ${day.day_index}${day.date ? ` · ${escapeHtml(day.date.slice(5))}` : ''}</option>`
+  ).join('');
+  const body = `
+    <div class="itin-edit-form">
+      <label>名稱<input id="itin-edit-name" value="${escapeHtml(item.name)}"></label>
+      <div class="itin-edit-grid">
+        <label>類型<select id="itin-edit-kind">${kinds}</select></label>
+        <label>安排日<select id="itin-edit-day"><option value="">候選池</option>${days}</select></label>
+        <label>停留分鐘<input id="itin-edit-dwell" type="number" min="5" max="480" value="${item.dwell_min || 60}"></label>
+        <label class="itin-edit-check"><input id="itin-edit-lock" type="checkbox" ${item.locked ? 'checked' : ''}>重排時保留這一站</label>
+      </div>
+      <label>備註<textarea id="itin-edit-note" rows="3" placeholder="例：想看日落，預約 17:30">${escapeHtml(item.note || '')}</textarea></label>
+    </div>`;
+  const result = await openModal({
+    title: `編輯 ${item.name}`,
+    bodyHtml: body,
+    confirmLabel: '儲存變更',
+    onConfirm: () => closeModal({
+      name: document.getElementById('itin-edit-name').value.trim(),
+      kind: document.getElementById('itin-edit-kind').value,
+      day: document.getElementById('itin-edit-day').value,
+      dwell_min: Number(document.getElementById('itin-edit-dwell').value),
+      locked: document.getElementById('itin-edit-lock').checked,
+      note: document.getElementById('itin-edit-note').value.trim(),
+    }),
+  });
+  if (!result) return;
+  if (!result.name || !Number.isFinite(result.dwell_min)
+      || result.dwell_min < 5 || result.dwell_min > 480) {
+    notice('itin-notice', '請填名稱，停留時間需在 5 到 480 分鐘之間。');
+    return;
+  }
+  const target = result.day === '' ? null : Number(result.day);
+  try {
+    const patch = await fetch(`${API}/api/trips/itinerary/items/${itemId}`, {
+      method: 'PATCH', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: result.name, kind: result.kind,
+        dwell_min: result.dwell_min, locked: result.locked, note: result.note }),
+    });
+    if (!patch.ok) throw new Error((await patch.json().catch(() => ({}))).detail || patch.statusText);
+    if (target !== dayIndex) {
+      await planPost(`/api/trips/itinerary/items/${itemId}/move`, { day_index: target });
+    }
+    await itinRecalc(dayIndex);
+    await itinRecalc(target);
+    toast('行程已更新', 'success');
+  } catch (e) {
+    notice('itin-notice', e.message);
+  }
+  await loadItinerary(_itinTrip);
+}
+
+async function itinEditDay(dayIndex) {
+  const day = _itin.days.find(row => row.day_index === dayIndex);
+  if (!day) return;
+  const paces = (_itin.paces || []).map(pace =>
+    `<option value="${pace.key}" ${day.pace === pace.key ? 'selected' : ''}>${escapeHtml(pace.label)}</option>`
+  ).join('');
+  const result = await openModal({
+    title: `Day ${dayIndex} 設定`,
+    bodyHtml: `<div class="itin-edit-form">
+      <div class="itin-edit-grid">
+        <label>開始時間<input id="itin-day-start" value="${escapeHtml(day.window_start)}"></label>
+        <label>結束時間<input id="itin-day-end" value="${escapeHtml(day.window_end)}"></label>
+        <label>旅行步調<select id="itin-day-pace">${paces}</select></label>
+      </div>
+      <label>這天的備註<textarea id="itin-day-note" rows="3" placeholder="例：上午有預約，午後放慢步調">${escapeHtml(day.note || '')}</textarea></label>
+    </div>`,
+    confirmLabel: '套用並重算',
+    onConfirm: () => closeModal({
+      window_start: document.getElementById('itin-day-start').value.trim(),
+      window_end: document.getElementById('itin-day-end').value.trim(),
+      pace: document.getElementById('itin-day-pace').value,
+      note: document.getElementById('itin-day-note').value.trim(),
+    }),
+  });
+  if (!result) return;
+  if (!/^\d{1,2}:\d{2}$/.test(result.window_start)
+      || !/^\d{1,2}:\d{2}$/.test(result.window_end)
+      || result.window_start >= result.window_end) {
+    notice('itin-notice', '請用 09:00 這種格式，且開始時間要早於結束時間。');
+    return;
+  }
+  try {
+    const res = await fetch(`${API}/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/days/${dayIndex}`, {
+      method: 'PATCH', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(result),
+    });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
+    await itinRecalc(dayIndex);
+    toast(`Day ${dayIndex} 已重算`, 'success');
+  } catch (e) {
+    notice('itin-notice', e.message);
+  }
+  await loadItinerary(_itinTrip);
+}
+
+function itinAgentBoxHtml() {
+  const examples = ['第二天晚一點開始', '把最累的景點移到前面', '刪掉不順路的那一站'];
+  return `<details class="itin-workbench" id="itin-agent-workbench"
+      ontoggle="itinSyncWorkbenchButtons()">
+    <summary><strong>請 Agent 調整</strong><span>收起</span></summary>
+    <div class="itin-agent-box">
+      <div class="itin-agent-copy">
+        <strong>用一句話描述要改什麼</strong>
+        <span>Agent 會讀取目前版本，只重算受影響的天數。</span>
+      </div>
+      <div class="itin-agent-compose">
+        <input id="itin-agent-text" aria-label="告訴 Agent 如何調整行程"
+          placeholder="例如：第二天 10 點再開始，把清水寺移到下午"
+          onkeydown="if(event.key==='Enter'){event.preventDefault();itinAskAgent();}">
+        <button class="btn btn-primary btn-sm" onclick="itinAskAgent()">送出調整</button>
+      </div>
+      <div class="itin-agent-examples" aria-label="常用調整範例">${examples.map(text =>
+        `<button type="button" onclick="itinAgentExample('${text}')">${text}</button>`).join('')}</div>
+    </div>
+  </details>`;
+}
+
+function itinAgentExample(text) {
+  const input = document.getElementById('itin-agent-text');
+  if (!input) return;
+  input.value = text;
+  input.focus();
+}
+
+function itinAskAgent() {
+  const input = document.getElementById('itin-agent-text');
+  const request = (input && input.value || '').trim();
+  if (!request) return;
+  const tripName = (_itin.trip && _itin.trip.name) || '目前行程';
+  const message = `針對行程 ${_itinTrip}（${tripName}）：${request}`;
+  if (typeof openChatPanel === 'function') openChatPanel(message, true);
+}
+
 async function itinMoveTo(itemId, value) {
   const from = itinDayOf(itemId);
   const target = value === 'null' ? null : Number(value);
@@ -447,6 +727,31 @@ async function itinScheduleDay(dayIndex) {
   await loadItinerary(_itinTrip);
 }
 
+function itinConfirmScheduleAll() {
+  openModal({
+    title: '重新安排全部順序？',
+    bodyHtml: '<p>系統會重新計算每一天的景點順序與移動時間，手動拖曳的順序會被覆蓋。釘選的景點仍會保留。</p>',
+    confirmLabel: '重新安排',
+    danger: true,
+    onConfirm: async () => {
+      closeModal(true);
+      await itinScheduleAll();
+    },
+  });
+}
+
+function itinConfirmRebuildDays() {
+  openModal({
+    title: '同步旅程天數？',
+    bodyHtml: '<p>適合在出發或回程日期變更後使用。已不存在日期裡的景點會回到候選清單，不會被刪除。</p>',
+    confirmLabel: '同步天數',
+    onConfirm: async () => {
+      closeModal(true);
+      await itinRebuildDays();
+    },
+  });
+}
+
 async function itinScheduleAll() {
   try {
     await planPost(`/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/schedule`, {});
@@ -472,15 +777,6 @@ async function itinRebuildDays() {
 }
 
 
-/* ---------- 模式切換 ---------- */
-
-function itinSetMode(mode) {
-  _itinMode = mode;
-  renderItinerary();
-  window.scrollTo({ top: document.getElementById('trip-itinerary').offsetTop - 20,
-                    behavior: 'smooth' });
-}
-
 /* ---------- 用名字找地點 ----------
    手貼座標是 M1 的權宜之計。從搜尋結果加進來的點會一起帶著營業時間、照片、
    評分與 Google 自己寫的介紹 —— 那正是手貼座標永遠拿不到的東西，也是排程能
@@ -488,17 +784,21 @@ function itinSetMode(mode) {
 
 function itinSearchBoxHtml() {
   return `
-    <div class="itin-add" style="border-top:none;border-bottom:1px solid var(--border);
-         margin-bottom:14px">
-      <input class="name" id="itin-q" placeholder="用名字找地點，例：大阪城、難波 拉麵"
-             onkeydown="if(event.key==='Enter')itinSearch()">
-      <select id="itin-q-day">
-        <option value="">加到哪一天…</option>
-        ${_itin.days.map(d => `<option value="${d.day_index}">Day ${d.day_index}</option>`).join('')}
-      </select>
-      <button class="btn btn-primary btn-sm" onclick="itinSearch()">搜尋</button>
-      <div id="itin-results" style="flex:1 1 100%"></div>
-    </div>`;
+    <details class="itin-workbench" id="itin-search-workbench"
+        ontoggle="itinSyncWorkbenchButtons()">
+      <summary><strong>新增地點</strong><span>收起</span></summary>
+      <div class="itin-add">
+        <input class="name" id="itin-q" aria-label="搜尋地點"
+          placeholder="搜尋景點或餐廳，例如：大阪城、難波拉麵"
+          onkeydown="if(event.key==='Enter')itinSearch()">
+        <select id="itin-q-day" aria-label="加入哪一天">
+          <option value="">先放入候選清單</option>
+          ${_itin.days.map(d => `<option value="${d.day_index}">加入 Day ${d.day_index}</option>`).join('')}
+        </select>
+        <button class="btn btn-primary btn-sm" onclick="itinSearch()">搜尋</button>
+        <div id="itin-results" style="flex:1 1 100%"></div>
+      </div>
+    </details>`;
 }
 
 async function itinSearch() {
@@ -555,39 +855,41 @@ async function itinAddPlace(placeId) {
 
 function itinGenerateBoxHtml() {
   const empty = _itin.days.filter(d => !d.items.length && !d.overflow.length).length;
+  const open = (_itin.stats?.item_count || 0) === 0 ? ' open' : '';
   return `
-    <div class="itin-add" style="border-top:none;border-bottom:1px solid var(--border);
-         margin-bottom:14px;align-items:flex-start">
-      <input class="name" id="itin-pref" style="flex:1 1 100%"
-             placeholder="想怎麼玩？例：想看古蹟和老街、帶小孩一天不要走太多、要吃在地小吃"
-             onkeydown="if(event.key==='Enter')itinGenerate()">
-      <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px"
-             title="每天排幾個點預設是算出來的：時間窗扣掉來回車程與吃飯，再除以平均停留。
+    <details class="itin-workbench" id="itin-generate-workbench"${open}
+        ontoggle="itinSyncWorkbenchButtons()">
+      <summary><strong>用偏好規劃行程</strong><span>收起</span></summary>
+      <div class="itin-add itin-generate-form">
+        <input class="name" id="itin-pref" style="flex:1 1 100%"
+               aria-label="行程偏好"
+               placeholder="例如：喜歡古蹟和老街、帶小孩不要走太多、想吃在地小吃"
+               onkeydown="if(event.key==='Enter')itinGenerate()">
+        <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px"
+               title="每天排幾個點預設是算出來的：時間窗扣掉來回車程與吃飯，再除以平均停留。
 出遠門的那天自己會排得比較少。填了數字就照你的數字排。">
-        每天 <input id="itin-ppd" type="number" min="1" max="8" placeholder="自動"
-                   style="width:56px;padding:4px;background:var(--bg);color:var(--text);
-                          border:1px solid var(--border);border-radius:4px"> 個點
-      </label>
-      <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px">
-        節奏 <select id="itin-pace"
-                   style="padding:4px;background:var(--bg);color:var(--text);
-                          border:1px solid var(--border);border-radius:4px">
-          ${(_itin.paces || [{ key: 'normal', label: '適中' }]).map(p =>
-            `<option value="${p.key}" ${p.key === 'normal' ? 'selected' : ''}>${escapeHtml(p.label)}</option>`).join('')}
-        </select>
-      </label>
-      <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px">
-        <input id="itin-overwrite" type="checkbox"> 覆蓋已排好的（釘選的仍會留著）
-      </label>
-      <button class="btn btn-primary btn-sm" onclick="itinGenerate()">✨ 幫我排</button>
-      <div style="flex:1 1 100%;font-size:11px;color:var(--muted)">
-        ${empty ? `目前有 ${empty} 天是空的，會排這幾天。` : '每天都有安排了，要重排請勾「覆蓋」。'}
-        AI 決定去哪（先決定整趟去哪幾區、哪幾天出遠門，再決定每天的地點），
-        時間、順序、路線由程式與 Google 算 —— 它寫的時間不會出現在你的行程上。
-        吃飯的時間會先留出來，車程會從那一天的時間裡扣掉。
+          每天 <input id="itin-ppd" type="number" min="1" max="8" placeholder="自動"
+                     style="width:56px;padding:4px;background:var(--bg);color:var(--text);
+                            border:1px solid var(--border);border-radius:4px"> 個點
+        </label>
+        <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px">
+          節奏 <select id="itin-pace"
+                     style="padding:4px;background:var(--bg);color:var(--text);
+                            border:1px solid var(--border);border-radius:4px">
+            ${(_itin.paces || [{ key: 'normal', label: '適中' }]).map(p =>
+              `<option value="${p.key}" ${p.key === 'normal' ? 'selected' : ''}>${escapeHtml(p.label)}</option>`).join('')}
+          </select>
+        </label>
+        <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px">
+          <input id="itin-overwrite" type="checkbox"> 覆蓋已排好的（釘選的仍會保留）
+        </label>
+        <button class="btn btn-primary btn-sm" onclick="itinGenerate()">開始規劃</button>
+        <div style="flex:1 1 100%;font-size:11px;color:var(--muted)">
+          ${empty ? `目前有 ${empty} 天是空的，只會安排這些天。` : '每天都有安排；只有勾選覆蓋才會重新規劃。'}
+        </div>
+        <div id="itin-gen-result" style="flex:1 1 100%"></div>
       </div>
-      <div id="itin-gen-result" style="flex:1 1 100%"></div>
-    </div>`;
+    </details>`;
 }
 
 /* ---------- 進度：它在動嗎、還要多久 ----------
@@ -606,11 +908,19 @@ const ITIN_PHASE_LABEL = {
   areas: '查各區車程',
   places: '挑地方、查座標',
   schedule: '算順序與路線',
+  enrich: '補充在地資訊',
 };
 
 function itinProgressHtml(p) {
   if (!p) {
     return '<div class="plan-empty"><span class="spinner"></span> 正在開始…</div>';
+  }
+  // 上一次是失敗收尾的話，重新整理之後看到的要是那句話，不是一個轉圈圈的
+  // 進度條加一個 100%。這一列是「上一次發生了什麼」唯一活得過重新整理的地方。
+  if (p.status === 'failed') {
+    return `<div class="notice error">上一次沒有排成：${escapeHtml(p.error || '')}
+      ${p.note ? `<div style="margin-top:4px">${escapeHtml(p.note)}</div>` : ''}
+      已經排好的天數留著，修好之後再按一次「幫我排」會接著排。</div>`;
   }
   // percent 是 null 的時候**不畫百分比**，畫一條跑馬燈。一條假的進度條比沒有
   // 進度條更糟：使用者會照著它決定要不要繼續等。
@@ -651,6 +961,11 @@ async function itinPollProgress() {
     const p = await planGet(
       `/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/generate/progress`);
     if (p.status === 'idle') return p;
+    // 已完成的舊工作不該在每次打開行程時把「重新規劃」自動展開；進行中、
+    // 中斷或失敗才需要搶到視線。這次操作的完成摘要會由 itinGenerate 自己顯示。
+    if (!p.active && !['failed', 'stale'].includes(p.status)) return p;
+    document.getElementById('itin-generate-workbench')?.setAttribute('open', '');
+    itinSyncWorkbenchButtons();
     box.innerHTML = itinProgressHtml(p);
     return p;
   } catch (_) {
@@ -709,6 +1024,7 @@ async function itinGenerate() {
   itinStopProgress();
   await loadItinerary(_itinTrip);
 
+  itinOpenWorkbench('itin-generate-workbench');
   const after = document.getElementById('itin-gen-result');
   if (!after) return;
   if (!result.generated) {
@@ -732,10 +1048,18 @@ async function itinGenerate() {
       ${result.resolved.map(r =>
         `Day ${r.day}「${escapeHtml(r.asked_for)}」→「${escapeHtml(r.resolved_as)}」`).join('、')}
     </div>` : '';
+  // 一個地方都沒排進去的時候**不准出現綠色的那一塊**。
+  // 那句「排好了：加了 0 個地方」是這個功能最糟的一次失敗：使用者等了三分鐘、
+  // 付了 150 次地點查詢，然後拿到一份空行程和一句看起來像成功的話。
+  const spent = `花了 ${result.budget_used || 0} 次地點查詢`
+    + (result.search_empty ? `（其中 ${result.search_empty} 次沒有任何結果）` : '');
+  const headline = result.failed
+    ? `<div class="notice error">這一次沒有排成：${escapeHtml(result.failed_reason || '')}
+        ${spent}。已經排好的天數留著。</div>`
+    : `<div class="notice ok">排好了：加了 ${result.added.length} 個地方
+        （${escapeHtml(result.model || '')}）。時間與路線是 Google 算的，${spent}。</div>`;
   after.innerHTML = `
-    <div class="notice ok">排好了：加了 ${result.added.length} 個地方
-      （${escapeHtml(result.model || '')}）。時間與路線是 Google 算的，
-      花了 ${result.budget_used || 0} 次地點查詢。</div>
+    ${headline}
     ${itinShapeResultHtml(result.shape, result.stopped_at)}
     ${resolved}
     ${missing}`;
@@ -781,8 +1105,7 @@ function itinShapeResultHtml(shape, stoppedAt) {
    就能解決的事，不該用那個價錢。 */
 
 async function itinFillMeals() {
-  const box = document.getElementById('itin-gen-result')
-           || document.getElementById('itin-notice');
+  let box = document.getElementById('itin-notice');
   const btns = document.querySelectorAll('#trip-itinerary button');
   if (!box) return;
 
@@ -805,6 +1128,7 @@ async function itinFillMeals() {
     return;
   }
 
+  box = itinOperationBox() || box;
   btns.forEach(b => b.disabled = true);
   box.innerHTML = itinProgressHtml(null);
   itinStartProgress();
@@ -822,7 +1146,7 @@ async function itinFillMeals() {
   itinStopProgress();
   await loadItinerary(_itinTrip);
 
-  const after = document.getElementById('itin-gen-result');
+  const after = itinOperationBox();
   if (!after) return;
   // 查無的要講。模型講出一家不存在的餐廳是常態 —— 靜靜少一餐的話，
   // 使用者只會覺得「怎麼還是沒有」。
@@ -851,8 +1175,7 @@ async function itinFillMeals() {
 let _itinMeals = null;
 
 async function itinMealOptions() {
-  const box = document.getElementById('itin-gen-result')
-           || document.getElementById('itin-notice');
+  let box = document.getElementById('itin-notice');
   if (!box) return;
 
   let gaps;
@@ -870,17 +1193,26 @@ async function itinMealOptions() {
   }
   const meals = gaps.reduce((n, g) => n + g.missing.length, 0);
   // 會花錢的按鈕不該在按下去之後才說要花多少。
-  if (!confirm(`有 ${gaps.length} 天缺 ${meals} 餐。`
-      + `每一餐查一次 Google（共 ${meals} 次），每餐給你幾家附近評價高的挑。要查嗎？`)) {
+  // 兩種範圍：只補缺的，或連已經排好的也給選項（「提供選項，而不是只推薦一家」）。
+  const everything = confirm(
+    `有 ${gaps.length} 天缺 ${meals} 餐。\n\n`
+    + `按「確定」＝連已經排好的餐也一起給你選項（每一餐 4 家候選 ＋ 食べログ 高分榜）\n`
+    + `按「取消」＝只找缺的那 ${meals} 餐\n\n`
+    + `每一餐花一次 Google 查詢。`);
+  const scope = everything ? '全部' : '只補缺的';
+  if (!everything && !confirm(`只找缺的那 ${meals} 餐，共 ${meals} 次查詢。要查嗎？`)) {
     return;
   }
 
+  box = itinOperationBox() || box;
   box.innerHTML = '<div class="plan-empty"><span class="spinner"></span> '
-    + `正在找 ${meals} 餐的附近餐廳…`;
+    + `正在找餐廳（${scope}）…每一餐會給你幾家附近的候選，`
+    + `日本的行程還會附上食べログ 的分數與特色。</div>`;
   try {
     _itinMeals = await planPost(
       `/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/meal-options`,
-      { preferences: (document.getElementById('itin-pref')?.value || '').trim() });
+      { preferences: (document.getElementById('itin-pref')?.value || '').trim(),
+        include_filled: everything });
   } catch (e) {
     box.innerHTML = `<div class="notice error">${escapeHtml(e.message)}</div>`;
     return;
@@ -889,7 +1221,8 @@ async function itinMealOptions() {
 }
 
 function itinRenderMealOptions() {
-  const box = document.getElementById('itin-gen-result')
+  const box = document.getElementById('itin-operation-result')
+           || itinOperationBox()
            || document.getElementById('itin-notice');
   if (!box || !_itinMeals) return;
   if (_itinMeals.error) {
@@ -898,13 +1231,17 @@ function itinRenderMealOptions() {
   }
   const meals = (_itinMeals.meals || []).filter(m => (m.candidates || []).length
                                                   || m.note);
+  const shorted = meals.filter(m => (m.candidates || []).length < 4).length;
   if (!meals.length) {
     box.innerHTML = '<div class="notice">沒有找到候選。</div>';
     return;
   }
   box.innerHTML = `
     <div class="meal-pick">
-      <div class="meal-pick-basis">${escapeHtml(_itinMeals.basis || '')}</div>
+      <div class="meal-pick-basis">${escapeHtml(_itinMeals.basis || '')}
+        每一餐至少給四個選項；${shorted
+          ? `有 ${shorted} 餐湊不到四家，那幾餐下面會寫為什麼。`
+          : '湊得出更多就給更多。'}</div>
       ${meals.map(itinMealBlockHtml).join('')}
     </div>`;
 }
@@ -918,24 +1255,58 @@ function itinMealBlockHtml(meal) {
         ? `<span class="meal-pick-near">找「${escapeHtml(meal.anchor.name)}」附近</span>` : ''}
       ${meal.query ? `<span class="meal-pick-q">搜尋：${escapeHtml(meal.query)}</span>` : ''}
     </div>`;
+  const current = meal.current ? `
+    <div class="meal-current">目前排的是
+      <b>${escapeHtml(meal.current.name)}</b>
+      ${meal.current.planned_start ? `<span class="meal-dim">${
+        escapeHtml(meal.current.planned_start)}–${
+        escapeHtml(meal.current.planned_end || '')}</span>` : ''}
+      <span class="meal-dim">下面任何一家都可以換過去</span></div>` : '';
+
+  // 食べログ 這一區的高分榜。它們**不一定在 Google 那份名單裡** —— 那正是列出來的
+  // 理由：「附近有什麼」跟「這一區哪家強」是兩個問題，而使用者兩個都在問。
+  const tb = meal.tabelog || {};
+  const top = (tb.top || []).length ? `
+    <div class="meal-tabelog-top">
+      <div class="meal-tabelog-h">食べログ・${escapeHtml(tb.area || '這一區')} 高分</div>
+      <div class="meal-tabelog-sub">分數、類別、預算與特色都是食べログ 上寫的（中文為翻譯）；
+        選了要多花一次查詢去換位置${
+          tb.priced_out ? `。另有 ${tb.priced_out} 家分數更高，但超出這一餐的預算帶` : ''}。</div>
+      ${tb.top.map((r, i) => itinTbRowHtml(meal, r, i)).join('')}
+    </div>` : '';
+
   if (!(meal.candidates || []).length) {
-    return `<div class="meal-pick-block">${head}
-      <div class="meal-pick-none">${escapeHtml(meal.note || '沒有找到候選。')}</div></div>`;
+    return `<div class="meal-pick-block">${head}${current}
+      <div class="meal-pick-none">${escapeHtml(meal.note || '沒有找到候選。')}</div>
+      ${top}</div>`;
   }
-  return `<div class="meal-pick-block">${head}
+  return `<div class="meal-pick-block">${head}${current}
     <div class="meal-pick-cards">
       ${meal.candidates.map(c => itinMealCardHtml(meal, c)).join('')}
-    </div></div>`;
+    </div>${top}</div>`;
 }
 
 function itinMealCardHtml(meal, c) {
   // 每一個數字都標明是誰說的。評分是 Google 的，走路時間是我們估的。
+  const t = c.tabelog || null;
   const bits = [
+    // 食べログ 放最前面：在日本它比 Google 星等有辨識度得多
+    //（3.5 就是當地前 5%，而 Google 一條街五家拉麵全部 4.3–4.6）。
+    t && t.score ? `<span class="meal-tabelog" title="食べログ 的分數。3.5 分是當地前 5%">
+        食べログ <b>${t.score}</b>${t.review_count
+          ? `<span class="meal-dim">（${t.review_count.toLocaleString()} 人）</span>` : ''}</span>` : null,
     c.rating ? `<span class="meal-rate">★ ${c.rating}</span>${
       c.review_count ? `<span class="meal-dim">（${c.review_count.toLocaleString()} 則）</span>` : ''}` : null,
     c.price ? `<span class="meal-price" title="Google 的價位分級">${
       escapeHtml(c.price.symbol)}<span class="meal-dim"> ${escapeHtml(c.price.label)}</span></span>` : null,
-    c.type ? `<span class="meal-dim">${escapeHtml(c.type)}</span>` : null,
+    t && (t.genre_zh || t.genre)
+      ? `<span class="meal-dim" ${t.genre_zh ? `title="原文：${escapeHtml(t.genre)}"` : ''}>${
+          escapeHtml(t.genre_zh || t.genre)}</span>`
+      : (c.type ? `<span class="meal-dim">${escapeHtml(c.type)}</span>` : null),
+    t && (t.budget_lunch || t.budget_dinner)
+      ? `<span class="meal-dim" title="食べログ 的預算帶">${
+          escapeHtml(t.budget_lunch || t.budget_dinner)}</span>` : null,
+    c.walk && c.walk.metres > 1600 ? '<span class="itv-tag">稍遠</span>' : null,
     c.walk ? `<span class="meal-dim" title="直線距離換算，不是實際路線">從${
       escapeHtml((meal.anchor && meal.anchor.name) || '上一站')}~${
       escapeHtml(c.walk.text || '')}</span>` : null,
@@ -953,17 +1324,194 @@ function itinMealCardHtml(meal, c) {
       <div class="meal-card-body">
         <div class="meal-name">${escapeHtml(c.name || '')}</div>
         <div class="meal-meta">${bits}</div>
-        ${c.summary ? `<div class="meal-sum">${escapeHtml(c.summary)}
-          <span class="meal-dim">— Google</span></div>` : ''}
+        ${t && (t.pr_zh || t.pr) ? `<div class="meal-sum"
+          ${t.pr_zh ? `title="原文：${escapeHtml(t.pr)}"` : ''}>${escapeHtml(t.pr_zh || t.pr)}
+          <span class="meal-dim">— 食べログ${t.pr_zh ? '（翻譯）' : ''}</span></div>`
+          : (c.summary ? `<div class="meal-sum">${escapeHtml(c.summary)}
+          <span class="meal-dim">— Google</span></div>` : '')}
+        ${t && (t.awards || []).length ? `<div>${t.awards.map(a =>
+          `<span class="meal-tbd-award">${escapeHtml(a)}</span>`).join('')}</div>` : ''}
         <div class="meal-acts">
           <button class="btn btn-track btn-sm"
             onclick="itinPickMeal(${meal.day_index}, '${meal.slot}', '${
-              escapeHtml(c.place_id)}', this)">選這家</button>
+              escapeHtml(c.place_id)}', this)">${meal.current ? '換這家' : '選這家'}</button>
+          ${t && t.url ? `<button class="btn btn-ghost btn-sm"
+            title="口コミ 寫什麼好吃、要不要訂位、收不收卡、哪天公休"
+            onclick="itinTbDetail(this, '${escapeHtml(t.url)}')">食べログ詳情</button>` : ''}
           ${c.website ? `<a class="meal-link" href="${escapeHtml(c.website)}"
             target="_blank" rel="noopener">官網 ↗</a>` : ''}
         </div>
       </div>
     </div>`;
+}
+
+/* 食べログ 的分數尺度跟 Google 完全不同（3.5 就是當地前 5%），所以**用字寫出來
+   那個數字代表什麼** —— 不要求使用者知道這件事，也不用顏色當唯一的訊號。
+   門檻取自食べログ 自己的分布：4.0 以上全國不到 0.3%、3.5 以上約前 5%。 */
+function itinTbTier(score) {
+  const s = Number(score);
+  if (!(s > 0)) return '';
+  if (s >= 4.0) return '全國前 0.3%';
+  if (s >= 3.5) return '當地前 5%';
+  if (s >= 3.0) return '水準以上';
+  return '';
+}
+
+/* 榜單上的一家店。名次｜分數｜內容｜動作，四欄對齊（見 CSS 的說明）。 */
+function itinTbRowHtml(meal, r, index) {
+  const meta = [
+    r.budget_lunch || r.budget_dinner
+      ? `<span class="num">${escapeHtml(r.budget_lunch || r.budget_dinner)}</span>` : '',
+    r.review_count ? `<span class="num">${r.review_count.toLocaleString()} 人評價</span>` : '',
+    r.station_zh || r.station ? `<span>${escapeHtml(r.station_zh || r.station)}</span>` : '',
+  ].filter(Boolean).join('');
+  const genre = r.genre_zh || r.genre;
+  const name = escapeHtml((r.name || '').replace(/'/g, ''));
+  return `
+    <div class="meal-tb-row">
+      <div class="meal-tb-rank">${index + 1}</div>
+      <div class="meal-tb-score">
+        <b>${escapeHtml(String(r.score ?? '—'))}</b>
+        <span class="meal-tb-tier">${itinTbTier(r.score)}</span>
+      </div>
+      <div class="meal-tb-main">
+        <div class="meal-tb-name">${escapeHtml(r.name || '')}${
+          genre ? ` <span class="meal-tb-genre">${escapeHtml(genre)}</span>` : ''}</div>
+        ${meta ? `<div class="meal-tb-meta">${meta}</div>` : ''}
+        ${(r.pr_zh || r.pr) ? `<div class="meal-tb-pr"
+          ${r.pr_zh ? `title="原文：${escapeHtml(r.pr)}"` : ''}>${
+          escapeHtml(r.pr_zh || r.pr)}</div>` : ''}
+      </div>
+      <div class="meal-tb-acts">
+        <button class="btn btn-ghost btn-sm"
+          onclick="itinPickMealByName(${meal.day_index}, '${meal.slot}', '${name}', this)">${
+          meal.current ? '換這家' : '選這家'}</button>
+        ${r.url ? `<button class="btn btn-ghost btn-sm" aria-expanded="false"
+          title="口コミ 寫什麼好吃、菜單價錢、要不要訂位、收不收卡、哪天公休"
+          onclick="itinTbDetail(this, '${escapeHtml(r.url)}')">詳情</button>` : ''}
+      </div>
+    </div>`;
+}
+
+/* 一家店在食べログ 上的詳情：口コミ（什麼好吃）、菜單價錢與注意事項（予約可否／
+   付款／定休日）。**按了才抓** —— 一次規劃的榜單有幾十家，全抓一輪是幾十次對
+   別人伺服器的請求；後端抓過存 30 天，重看免費。再按一次收合。 */
+async function itinTbDetail(btn, url) {
+  if (!url) return;
+  const host = btn.closest('.meal-tb-row, .meal-card-body');
+  if (!host) return;
+  const open = host.querySelector('.meal-tb-detail');
+  if (open) {
+    open.remove();
+    btn.textContent = btn.dataset.label || '詳情';
+    btn.setAttribute('aria-expanded', 'false');
+    return;
+  }
+  btn.dataset.label = btn.textContent;
+  btn.disabled = true; btn.textContent = '查食べログ…';
+  let detail;
+  try {
+    detail = await planPost('/api/itinerary/tabelog-detail', { url });
+  } catch (e) {
+    btn.disabled = false; btn.textContent = btn.dataset.label;
+    notice('itin-notice', e.message);
+    return;
+  }
+  btn.disabled = false; btn.textContent = '收合';
+  btn.setAttribute('aria-expanded', 'true');
+  const box = document.createElement('div');
+  box.className = 'meal-tb-detail';
+  box.innerHTML = itinTbDetailHtml(detail, url);
+  host.appendChild(box);
+}
+
+function itinTbDetailHtml(d, url) {
+  // 中文層（後端翻的）：有就用中文當主文、日文原文掛在 hover（title 屬性）——
+  // 翻譯可以錯，原文永遠一步之內查得到。沒有 zh（LLM 沒 key／翻失敗）就照舊全日文。
+  const zh = d.zh || {};
+  // 注意事項 chips：每一個都對得回下面的某一列 —— 它們是同一份資料的重點版，
+  // 不是另一個來源。中文版是查表翻的（不經過模型），所以 chips 永遠敢用中文。
+  const cautionSrc = d.cautions || [];
+  const chips = ((zh.cautions && zh.cautions.length === cautionSrc.length)
+      ? zh.cautions : cautionSrc).map((c, i) =>
+    `<span class="itv-tag warn" title="${escapeHtml(cautionSrc[i] || '')}">${
+      escapeHtml(c)}</span>`).join('');
+  const rows = [
+    ['予約', d.reserve, zh.reserve], ['付款', d.payment, zh.payment],
+    ['營業時間', d.hours, zh.hours], ['定休日', d.closed, zh.closed],
+    ['座位', d.seats, zh.seats], ['個室', d.private_room, zh.private_room],
+    ['吸菸', d.smoking, zh.smoking], ['停車', d.parking, zh.parking],
+    ['帶小孩', d.kids, zh.kids], ['備考', d.remark, zh.remark],
+  ].filter(row => row[1]).map(([k, v, zv]) =>
+    `<span class="meal-tbd-k">${k}</span>` +
+    `<span class="meal-tbd-v" ${zv ? `title="原文：${escapeHtml(v)}"` : ''}>${
+      escapeHtml(zv || v)}</span>`).join('');
+  // 得獎徽章用有邊框的 chip，不用 emoji 當圖示 —— emoji 在不同系統上長得不一樣，
+  // 而且螢幕閱讀器會把它念出來。
+  const awards = (d.awards || []).map(a =>
+    `<span class="meal-tbd-award">${escapeHtml(a)}</span>`).join('');
+  // 菜單與價錢：店家自己刊在食べログ 上的。價錢永遠顯示原文 —— 翻譯不該有
+  // 機會改到錢；菜名有翻就用中文（原文在 hover），沒翻就照原文。
+  const zhMenu = zh.menu || [];
+  const menu = (d.menu || []).map((m, i) => {
+    const zm = zhMenu[i] || {};
+    return `
+    <div class="meal-tbd-dish" ${zm.name ? `title="原文：${escapeHtml(m.name)}"` : ''}>
+      <span>${escapeHtml(zm.name || m.name || '')}${
+        m.kind === 'コース' ? ' <span class="itv-tag">套餐</span>' : ''}</span>
+      <span class="meal-tbd-dish-p">${escapeHtml(m.price || '')}</span>
+      ${(zm.desc || m.desc) ? `<div class="meal-tbd-dish-d">${
+        escapeHtml(zm.desc || m.desc)}</div>` : ''}
+    </div>`;
+  }).join('');
+  // 「什麼好吃」的答案：食べログ 挑出來的口コミ，招牌菜通常直接寫在標題裡。
+  const zhReviews = zh.reviews || [];
+  const reviews = (d.reviews || []).map((r, i) => {
+    const zr = zhReviews[i] || {};
+    return `
+    <div class="meal-tbd-rvw">
+      <div class="meal-tbd-rvw-t">${escapeHtml(zr.title || r.title || '')}</div>
+      ${(zr.excerpt || r.excerpt) ? `<div class="meal-tbd-rvw-x">${
+        escapeHtml(zr.excerpt || r.excerpt)}…</div>` : ''}
+      <span class="meal-tbd-src">— 食べログ 口コミ${
+        r.visited ? `（${escapeHtml(r.visited)} 訪問）` : ''}${
+        zr.title && r.url ? `　<a class="meal-link" href="${escapeHtml(r.url)}"
+          target="_blank" rel="noopener">原文 ↗</a>` : ''}</span>
+    </div>`;
+  }).join('');
+  const translated = !!(zh.reviews || zh.hours || zh.reserve);
+  return `${chips ? `<div class="meal-tbd-chips">${chips}</div>` : ''}
+    ${awards ? `<div>${awards}</div>` : ''}
+    ${rows ? `<div class="meal-tbd-rows">${rows}</div>` : ''}
+    ${menu ? `<div class="meal-tbd-h">菜單與價錢</div>${menu}` : ''}
+    ${reviews ? `<div class="meal-tbd-h">吃過的人怎麼寫</div>${reviews}` : ''}
+    <div class="meal-tbd-basis">
+      <a class="meal-link" href="${escapeHtml(url)}" target="_blank"
+        rel="noopener">在食べログ 開這家 ↗</a><br>
+      ${translated
+        ? '以上取自食べログ 店家頁，中文為翻譯（滑過看原文，口コミ 有原文連結）——沒有一句是生成的。'
+        : '以上每一句都是食べログ 店家頁上寫的，不是生成的。'}</div>`;
+}
+
+async function itinPickMealByName(dayIndex, slot, name, btn) {
+  // 食べログ 榜單上的店沒有 Google 的 place_id 也沒有座標，而排程需要座標。
+  // 所以這一個要多花一次搜尋 —— **按下去之前先說**，不要事後才出現在帳單上。
+  if (!confirm(`「${name}」是食べログ 榜上的店，要再查一次 Google 換位置與營業時間`
+      + `（1 次查詢）。要加進行程嗎？`)) return;
+  if (btn) { btn.disabled = true; btn.textContent = '查詢中…'; }
+  try {
+    await planPost(
+      `/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/meal-options/pick`,
+      { day_index: dayIndex, slot, query: name });
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = '選這家'; }
+    notice('itin-notice', e.message);
+    return;
+  }
+  _itinMeals.meals = (_itinMeals.meals || []).filter(
+    m => !(m.day_index === dayIndex && m.slot === slot));
+  await loadItinerary(_itinTrip);
+  itinRenderMealOptions();
 }
 
 async function itinPickMeal(dayIndex, slot, placeId, btn) {
@@ -991,7 +1539,8 @@ async function itinPickMeal(dayIndex, slot, placeId, btn) {
 async function itinPickAllMeals() {
   const meals = (_itinMeals?.meals || []).filter(m => (m.candidates || []).length);
   if (!meals.length) return;
-  const box = document.getElementById('itin-gen-result')
+  const box = document.getElementById('itin-operation-result')
+           || itinOperationBox()
            || document.getElementById('itin-notice');
   let done = 0, failed = [];
   for (const meal of meals) {
@@ -1009,11 +1558,147 @@ async function itinPickAllMeals() {
   }
   _itinMeals.meals = [];
   await loadItinerary(_itinTrip);
-  const after = document.getElementById('itin-gen-result');
+  const after = itinOperationBox();
   if (after) {
     after.innerHTML = `<div class="notice ok">加了 ${done} 家餐廳，時間已經重算，
       順序沒有動。</div>` + (failed.length
         ? `<div class="notice error" style="margin-top:6px">${
             failed.map(escapeHtml).join('；')}</div>` : '');
   }
+}
+
+
+/* ---------- 版本（像 git 一樣可以回頭） ----------
+   版本的邊界不是一次 API 呼叫，是一段編輯累積下來的結果 —— 後端
+   （itinerary_versions.py）自己會把一段編輯收成一版，前端只負責讀歷史、
+   讓使用者手動封版、以及發起復原。復原是「新增一筆歷史」，不是「刪掉之後的
+   紀錄」，所以這裡不需要任何樂觀更新：復原完照舊整份重載。 */
+
+const ITIN_VERSION_TRIGGER_LABEL = {
+  edit: '手動編輯', agent_generate: 'AI 規劃', agent_schedule: '重排全部', revert: '回復動作',
+};
+
+// 快速「回上一步」，不用開版本歷史面板去挑要回哪一版。
+//
+// 「上一步」的定義：先封版（把還沒收尾的編輯收成它自己的一版 —— 不封的話，
+// 使用者剛做的事會被復原默默蓋掉，而不是變成可以復原回去的一筆歷史），
+// 封完之後歷史清單的第 0 筆永遠是「現在」，第 1 筆才是「現在之前」——
+// 不管使用者按下這顆按鈕的當下有沒有正在編輯，答案都是同一個位置，
+// 不必分兩種情況判斷。
+async function itinUndoLastChange() {
+  try {
+    await planPost(`/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/versions/seal`, {});
+    const data = await planGet(
+      `/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/versions`);
+    const sealed = (data.versions || []).filter(v => !v.open);
+    if (sealed.length < 2) {
+      toast('沒有更早的版本可以回去了', 'info');
+      return;
+    }
+    const target = sealed[1];
+    await planPost(
+      `/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/versions/${target.seq}/revert`, {});
+    toast(`已回到上一步：${target.message || `版本 #${target.seq}`}`, 'success');
+  } catch (e) {
+    toast(`回上一步失敗：${e.message}`, 'error');
+    return;
+  }
+  await loadItinerary(_itinTrip);
+}
+
+async function itinShowVersions() {
+  let versions;
+  try {
+    const data = await planGet(
+      `/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/versions`);
+    versions = data.versions;
+  } catch (e) {
+    toast(`讀取版本失敗：${e.message}`, 'error');
+    return;
+  }
+  itinRenderVersionModal(versions);
+}
+
+function itinVersionRowHtml(v) {
+  if (v.open) {
+    return `
+      <div class="itin-version-row itin-version-open">
+        <span class="itin-version-badge open">進行中</span>
+        <span class="itin-version-time">從 ${relTime(v.opened_at)}開始的編輯，還沒封存</span>
+      </div>`;
+  }
+  // 只回一天要選是哪一天 —— 對應 git 的「只復原這個檔案」。選項照目前的天數
+  // 給，跟目標版本當時有幾天可能不一樣，但使用者要選的是「回哪一天」，
+  // 不是「那個版本有哪幾天」，用現在的天數清單就是對的清單。
+  const dayOptions = (_itin.days || [])
+    .map(d => `<option value="${d.day_index}">只回 Day ${d.day_index}</option>`).join('');
+  return `
+    <div class="itin-version-row">
+      <div class="itin-version-meta">
+        <span class="itin-version-badge">#${v.seq}</span>
+        <span class="itin-version-trigger">${
+          escapeHtml(ITIN_VERSION_TRIGGER_LABEL[v.trigger] || v.trigger)}</span>
+        <span class="itin-version-time" title="${absTime(v.sealed_at)}">${relTime(v.sealed_at)}</span>
+      </div>
+      <div class="itin-version-msg">${escapeHtml(v.message || '')}</div>
+      <div class="itin-version-actions">
+        <select id="itin-version-scope-${v.seq}">
+          <option value="">整趟行程</option>
+          ${dayOptions}
+        </select>
+        <button class="btn btn-ghost btn-sm" onclick="itinRevertVersion(${v.seq})">回復到這版</button>
+      </div>
+    </div>`;
+}
+
+function itinRenderVersionModal(versions) {
+  const body = `<div class="modal-scroll itin-version-list">${
+    versions.length ? versions.map(itinVersionRowHtml).join('')
+      : '<div class="plan-empty">還沒有任何版本紀錄 —— 編輯過一次之後才會開始記。</div>'
+  }</div>`;
+  openModal({
+    title: '版本歷史',
+    bodyHtml: body,
+    confirmLabel: '封存目前的編輯',
+    cancelLabel: '關閉',
+    onConfirm: async () => {
+      try {
+        const result = await planPost(
+          `/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/versions/seal`, {});
+        toast(result.sealed ? '已封存為新版本' : '目前沒有還沒封存的編輯',
+              result.sealed ? 'success' : 'info');
+      } catch (e) {
+        toast(`封存失敗：${e.message}`, 'error');
+      }
+      closeModal(null);
+      itinShowVersions();
+    },
+  });
+}
+
+function itinRevertVersion(seq) {
+  const select = document.getElementById(`itin-version-scope-${seq}`);
+  const dayIndex = select && select.value ? Number(select.value) : null;
+  closeModal(null);
+  itinConfirmRevert(seq, dayIndex);
+}
+
+async function itinConfirmRevert(seq, dayIndex) {
+  const label = dayIndex ? `Day ${dayIndex}` : '整趟行程';
+  const ok = await confirmModal(
+    `回復到版本 #${seq}`,
+    `${label}會變回那個版本當時的樣子。這個動作本身也會留下一筆新的版本紀錄，`
+    + '隨時可以再復原回來。',
+    { confirmLabel: '回復', danger: true });
+  if (!ok) return;
+  try {
+    await planPost(
+      `/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/versions/${seq}/revert`,
+      dayIndex ? { day_index: dayIndex } : {});
+    toast('已回復', 'success');
+  } catch (e) {
+    toast(`回復失敗：${e.message}`, 'error');
+    return;
+  }
+  await loadItinerary(_itinTrip);
 }

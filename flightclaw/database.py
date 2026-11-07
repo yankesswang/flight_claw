@@ -108,6 +108,21 @@ class PriceHistory(Base):
     fx_source = Column(String, nullable=True)
     # live_search | daily_check | scan | manual_refresh | legacy
     source = Column(String, nullable=True)
+    # Which quote actually won when an airline's own site was cross-checked
+    # against Google: google_flights (default/unset) | tigerair_official |
+    # airasia_official. `source` above still says *which pipeline stage* ran
+    # this refresh; this says *whose number* it ended up being — the two are
+    # independent (a daily_check row can still be won by tigerair_official).
+    # See flightclaw/scripts/official_price_check.py.
+    price_provider = Column(String, nullable=True)
+    # Round trips are priced as 去程單程 + 回程單程 (see scan_ops._refresh_round_trip),
+    # and `best_price` above is only the sum. This keeps the two halves —
+    # {"outbound": {...}, "return": {...}}, each with its own TWD price,
+    # airline, provider, flight numbers/times and a one-way booking link — so
+    # the drawer can say "去程 NT$7,200 虎航 / 回程 NT$7,190 Jin Air" instead of
+    # one number with an "A / B" airline string. NULL on one-way rows and on
+    # rows written before this existed. Shape: scan_ops.leg_detail().
+    legs_json = Column(Text, nullable=True)
 
     flight = relationship("TrackedFlight", back_populates="price_history")
 

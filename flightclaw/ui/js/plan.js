@@ -1,12 +1,13 @@
 /* 行程規劃：什麼時間去、去哪裡、要花多少、值不值得。
  *
- * 這一頁的五個分頁對應五個真實的問題，順序就是它們被問到的順序：
+ * 這一頁把原本彼此平行的工具收成一條三階段旅程：整理需求、查看候選、
+ * 比較並建立。使用者仍可用三種精準表單處理不同的不確定性：
  *
  *   說一句話    我知道要什麼，但不想填七個欄位
  *   請假最佳化  日期我可以挑，那哪一天最划算
  *   目的地推薦  我不知道要去哪
  *   單一航線    航線與日期都定了，這班多少錢
- *   比較        我有兩三個選項，幫我算清楚
+ *   比較不再是入口，而是使用者收集候選方案後的下一步。
  *
  * 兩個貫穿全頁的規則，因為它們是這個功能可信與否的分界：
  *
@@ -20,23 +21,30 @@
  * installPlanNav）—— 這樣 boot.js 不用為了兩個新分頁被改動。
  */
 
-const PLAN_VIEWS = ['ask', 'leave', 'discover', 'route', 'compare'];
+const PLAN_VIEWS = ['ask', 'leave', 'discover', 'route', 'compare', 'done'];
 let planView = 'ask';
+let planStage = 'intent';
+let lastSolverView = 'leave';
 let planTags = { tags: [], suits: [], styles: [] };
 let lastParse = null;
 let compareBasket = [];
+let createdTrip = null;
+let creatingTrip = false;
+let lastRoutePlan = null;
+let lastRouteSearchData = null;
+let lastRouteSearchParams = null;
 
 /* ---------- 共用小工具 ---------- */
 
 function planMoney(value) {
-  if (value == null) return '—';
+  if (value == null) return '暫無';
   return 'NT$' + Math.round(value).toLocaleString();
 }
 
 function planRange(low, high) {
-  if (low == null || high == null) return '—';
+  if (low == null || high == null) return '暫無';
   if (Math.round(low) === Math.round(high)) return planMoney(low);
-  return `${planMoney(low)}–${planMoney(high)}`;
+  return `${planMoney(low)} 到 ${planMoney(high)}`;
 }
 
 async function planGet(path) {
@@ -48,6 +56,16 @@ async function planGet(path) {
 async function planPost(path, body) {
   const res = await fetch(`${API}${path}`, {
     method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
+  return res.json();
+}
+
+async function planPatch(path, body) {
+  const res = await fetch(`${API}${path}`, {
+    method: 'PATCH',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   });
@@ -72,17 +90,150 @@ function planToday(offsetDays = 0) {
   return d.toISOString().slice(0, 10);
 }
 
-/* ---------- 分頁切換 ---------- */
+function validatePlanDates(start, end, noticeId, endFieldId, allowSameDay = false) {
+  if (!start || !end) return true;
+  const valid = allowSameDay ? end >= start : end > start;
+  if (valid) return true;
+  inlineError(noticeId, allowSameDay ? '回程不能早於出發日。' : '最晚回程必須晚於可出發日期。');
+  document.getElementById(endFieldId)?.focus();
+  return false;
+}
 
-function switchPlanView(view) {
+function syncPlanParty(adults, rooms, style = '') {
+  const normalizedAdults = Math.max(1, Number(adults) || 2);
+  const normalizedRooms = Math.max(1, Number(rooms) || 1);
+  const cmpAdults = document.getElementById('cmp-adults');
+  const cmpRooms = document.getElementById('cmp-rooms');
+  const cmpStyle = document.getElementById('cmp-style');
+  if (cmpAdults) cmpAdults.value = String(normalizedAdults);
+  if (cmpRooms) cmpRooms.value = String(normalizedRooms);
+  if (cmpStyle && style) cmpStyle.value = style;
+  return { adults: normalizedAdults, rooms: normalizedRooms };
+}
+
+/* ---------- 一條完整的規劃流程 ---------- */
+
+const PLAN_STAGE_STEP = { intent: 1, edit: 1, results: 2, compare: 3, done: 3 };
+
+function setPlanStage(stage, summary = '') {
+  planStage = stage;
+  const tab = document.getElementById('tab-plan');
+  if (tab) tab.dataset.planStage = stage;
+
+  const step = PLAN_STAGE_STEP[stage] || 1;
+  document.querySelectorAll('#plan-progress li').forEach(item => {
+    const n = Number(item.dataset.step);
+    item.classList.toggle('active', n === step);
+    item.classList.toggle('done', n < step);
+    if (n === step) item.setAttribute('aria-current', 'step');
+    else item.removeAttribute('aria-current');
+  });
+
+  const editing = stage === 'edit';
+  const modeHead = document.querySelector('#plan-mode-shell .plan-mode-head');
+  const modeNav = document.getElementById('plan-subnav');
+  if (modeHead) modeHead.hidden = !editing;
+  if (modeNav) modeNav.hidden = !editing;
+
+  const toolbar = document.getElementById('plan-result-toolbar');
+  if (toolbar) toolbar.hidden = stage !== 'results';
+  const summaryEl = document.getElementById('plan-result-summary');
+  if (summaryEl && summary) summaryEl.textContent = summary;
+  updatePlanShortlist();
+}
+
+function switchPlanView(view, { preserveStage = false } = {}) {
   planView = PLAN_VIEWS.includes(view) ? view : 'ask';
+  if (['leave', 'discover', 'route'].includes(planView)) lastSolverView = planView;
+  const manual = planView !== 'ask';
+  const shell = document.getElementById('plan-mode-shell');
+  if (shell) shell.hidden = !manual;
   document.querySelectorAll('#plan-subnav button').forEach(btn => {
-    btn.classList.toggle('active-view', btn.dataset.view === planView);
+    const active = btn.dataset.view === planView;
+    btn.classList.toggle('active-view', active);
+    btn.setAttribute('aria-selected', String(active));
+    btn.tabIndex = active ? 0 : -1;
   });
   document.querySelectorAll('#tab-plan .plan-view').forEach(sec => {
     sec.style.display = sec.dataset.view === planView ? '' : 'none';
   });
-  if (planView === 'compare') renderCompareBasket();
+  if (preserveStage) setPlanStage(planStage);
+  else if (planView === 'ask') setPlanStage('intent');
+  else if (planView === 'compare') {
+    setPlanStage('compare');
+    renderCompareBasket();
+  } else if (planView === 'done') setPlanStage('done');
+  else setPlanStage('edit');
+}
+
+function backToPlanResults() {
+  switchPlanView(lastSolverView);
+  setPlanStage('results');
+}
+
+function openPlanModes() {
+  switchPlanView('leave');
+  const active = document.querySelector('#plan-subnav .active-view');
+  if (active) active.focus();
+}
+
+function showPlanResults(summary) {
+  setPlanStage('results', summary);
+  const toolbar = document.getElementById('plan-result-toolbar');
+  if (toolbar) toolbar.scrollIntoView({ block: 'start' });
+}
+
+function editPlanCriteria() {
+  setPlanStage('edit');
+  const panel = document.querySelector(`#tab-plan .plan-view[data-view="${planView}"] > .panel`);
+  if (panel) panel.scrollIntoView({ block: 'start' });
+}
+
+function updatePlanShortlist() {
+  const bar = document.getElementById('plan-shortlist-bar');
+  const count = document.getElementById('plan-shortlist-count');
+  const cta = document.getElementById('plan-compare-cta');
+  if (!bar || !count || !cta) return;
+  const amount = compareBasket.length;
+  count.textContent = String(amount);
+  bar.hidden = amount === 0 || planStage === 'compare' || planStage === 'done';
+  cta.disabled = false;
+  cta.textContent = amount < 2 ? '新增另一個' : '前往比較';
+}
+
+function clearCompareBasket() {
+  compareBasket = [];
+  renderCompareBasket();
+  updatePlanShortlist();
+}
+
+let _planControlsWired = false;
+
+function wirePlanControls() {
+  if (_planControlsWired) return;
+  _planControlsWired = true;
+
+  // The legacy markup groups each visible label and control in the same
+  // container. Connect them semantically so screen readers announce the same
+  // label sighted users see, without changing any API-facing field ids.
+  document.querySelectorAll('#tab-plan label').forEach(label => {
+    if (label.htmlFor || label.querySelector('input, select, textarea')) return;
+    const control = label.parentElement?.querySelector(':scope > input, :scope > select, :scope > textarea');
+    if (control?.id) label.htmlFor = control.id;
+  });
+
+  const tabs = Array.from(document.querySelectorAll('#plan-subnav [role="tab"]'));
+  tabs.forEach((tab, index) => {
+    tab.addEventListener('keydown', event => {
+      const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1
+        : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0;
+      if (!step) return;
+      event.preventDefault();
+      const next = tabs[(index + step + tabs.length) % tabs.length];
+      switchPlanView(next.dataset.view);
+      next.focus();
+    });
+  });
 }
 
 /* ---------- 說一句話 ---------- */
@@ -103,7 +254,7 @@ async function runParse() {
     `<span class="nl-chip">${escapeHtml(u.label)}：<b>${escapeHtml(String(u.value))}</b>`
     + ` <span style="opacity:.6">←「${escapeHtml(u.matched)}」</span></span>`).join('');
   const missing = (p.missing || []).length
-    ? `<div class="nl-missing">還缺這些（可以直接在下面的表單補，或再講一次）：<ul>`
+    ? `<div class="nl-missing">還缺這些（確認後可以在條件表單補上）：<ul>`
       + p.missing.map(m => `<li>${escapeHtml(m)}</li>`).join('') + '</ul></div>'
     : '';
   const unclear = (p.unclear || []).length
@@ -115,7 +266,7 @@ async function runParse() {
       <div class="nl-chips">${chips}</div>
       ${missing}${unclear}
       <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn btn-primary btn-sm" onclick="applyParse()">就是這樣，開始找 →</button>
+        <button class="btn btn-primary btn-sm" onclick="applyParse()">確認並檢查條件</button>
         <button class="btn btn-ghost btn-sm" onclick="document.getElementById('nl-text').focus()">再講一次</button>
         <span style="align-self:center;font-size:12px;color:var(--muted)">
           會用「${escapeHtml(p.mode_label || '')}」</span>
@@ -123,8 +274,8 @@ async function runParse() {
     </div>`;
 }
 
-/* 解析結果 → 實際去跑那支功能。這一步刻意要使用者按一下，因為把一句可能被
-   誤解的話直接變成一次搜尋，錯了他也不知道是哪裡錯。 */
+/* 解析結果只會填入條件，不會直接搜尋。使用者要先看到完整條件表單，確認日期、
+   目的地與預算後才會花 API 成本。 */
 function applyParse() {
   if (!lastParse) return;
   const s = lastParse.spec || {};
@@ -134,10 +285,21 @@ function applyParse() {
     set('lv-from', s.from_date); set('lv-to', s.to_date);
     set('lv-dest', s.destination || ''); set('lv-origin', s.origin);
     if (s.max_leave != null) set('lv-maxleave', s.max_leave);
+    if (s.adults != null) set('lv-adults', s.adults);
     if (s.nights != null) { set('lv-nmin', s.nights); set('lv-nmax', s.nights); }
     else if (s.nights_max != null) { set('lv-nmin', Math.max(1, s.nights_max - 2)); set('lv-nmax', s.nights_max); }
     switchPlanView('leave');
-    runLeave();
+    notice('lv-notice', '已帶入剛才整理的需求。確認條件後再開始計算。', 'ok');
+    return;
+  }
+
+  if (lastParse.mode === 'route') {
+    set('rt-origin', s.origin); set('rt-dest', s.destination);
+    set('rt-date', s.depart_date || s.from_date); set('rt-return', s.return_date || s.to_date);
+    set('rt-cabin', s.cabin); set('rt-stops', s.nonstop_only ? 'NON_STOP' : 'ANY');
+    if (s.adults != null) set('rt-adults', s.adults);
+    switchPlanView('route');
+    notice('rt-notice', '已帶入剛才整理的需求。確認條件後再搜尋航班。', 'ok');
     return;
   }
   set('ds-from', s.from_date); set('ds-to', s.to_date); set('ds-origin', s.origin);
@@ -157,7 +319,7 @@ function applyParse() {
     cb.checked = (cb.value === 'family' && s.suits_family) || (cb.value === 'senior' && s.suits_senior);
   });
   switchPlanView('discover');
-  runDiscover();
+  notice('ds-notice', '已帶入剛才整理的需求。確認條件後再找目的地。', 'ok');
 }
 
 /* ---------- 情境模板 ---------- */
@@ -169,7 +331,7 @@ async function loadTemplates() {
     const data = await planGet('/api/plan/templates');
     host.innerHTML = data.templates.map((t, i) => `
       <button class="tpl-card" onclick="applyTemplate(${i})">
-        <div class="t"><span class="i">${t.icon}</span>${escapeHtml(t.title)}</div>
+        <div class="t">${escapeHtml(t.title)}</div>
         <div class="b">${escapeHtml(t.blurb)}</div>
         ${(t.needs || []).includes('destination')
           ? '<div class="n">按下去會帶好條件到「單一航線」，等你填目的地</div>' : ''}
@@ -191,10 +353,11 @@ function applyTemplate(index) {
   if (t.mode === 'leave' || t.mode === 'leave_anywhere') {
     set('lv-from', p.from_date); set('lv-to', p.to_date); set('lv-origin', p.origin);
     set('lv-nmin', p.nights_min); set('lv-nmax', p.nights_max); set('lv-maxleave', p.max_leave);
+    if (p.adults != null) set('lv-adults', p.adults);
     const evening = document.getElementById('lv-evening');
     if (evening) evening.checked = !!p.depart_after_work;
     switchPlanView('leave');
-    runLeave();
+    notice('lv-notice', `已套用「${escapeHtml(t.title)}」。確認條件後再開始計算。`, 'ok');
     return;
   }
   set('ds-from', p.from_date); set('ds-to', p.to_date); set('ds-origin', p.origin);
@@ -210,7 +373,7 @@ function applyTemplate(index) {
     cb.checked = (p.suits || []).includes(cb.value);
   });
   switchPlanView('discover');
-  runDiscover();
+  notice('ds-notice', `已套用「${escapeHtml(t.title)}」。確認條件後再找目的地。`, 'ok');
 }
 
 /* 模板給的是一段區間，搜尋要的是一天。區間的第一天通常就是今天，而今天的
@@ -245,21 +408,49 @@ function applyRouteTemplate(t, p) {
 
   const destEl = document.getElementById('rt-dest');
   const dest = (destEl && destEl.value.trim()) || '';
-  const span = `${p.from_date} – ${p.to_date}`;
+  const span = `${p.from_date} 到 ${p.to_date}`;
 
-  if (!dest) {
-    if (destEl) { destEl.focus(); destEl.select(); }
-    notice('rt-notice',
-      `<b>${escapeHtml(t.title)}</b>：已帶入${p.cabin === 'BUSINESS' ? '商務艙、' : ''}`
-      + `出發地 ${escapeHtml(p.origin || CONFIG.home_origin)}，出發日先放 ${escapeHtml(start)}`
-      + `（這個模板看的區間是 ${escapeHtml(span)}，日期可以自己改）。填目的地就能搜。`
-      + (t.note ? `<br><span style="opacity:.75">${escapeHtml(t.note)}</span>` : ''), 'ok');
-    return;
-  }
-  runRoute();
+  if (!dest && destEl) { destEl.focus(); destEl.select(); }
+  notice('rt-notice',
+    `<b>${escapeHtml(t.title)}</b>：已帶入${p.cabin === 'BUSINESS' ? '商務艙、' : ''}`
+    + `出發地 ${escapeHtml(p.origin || CONFIG.home_origin)}，出發日先放 ${escapeHtml(start)}`
+    + `（這個模板看的區間是 ${escapeHtml(span)}，日期可以自己改）。`
+    + (!dest ? '填目的地後再搜尋。' : '確認條件後再搜尋。')
+    + (t.note ? `<br><span style="opacity:.75">${escapeHtml(t.note)}</span>` : ''), 'ok');
 }
 
 /* ---------- 單一航線 ---------- */
+
+function setRouteSort(value) {
+  const sort = document.getElementById('rt-sort');
+  if (sort) sort.value = value;
+  if (lastRouteSearchData && lastRouteSearchParams && typeof renderSearchResults === 'function') {
+    renderSearchResults(lastRouteSearchData, lastRouteSearchParams, { host: 'rt-result', sortId: 'rt-sort' });
+    renderRoutePlanActions();
+  }
+}
+
+function renderRoutePlanActions() {
+  const host = document.getElementById('rt-result');
+  if (!host || !lastRoutePlan) return;
+  host.querySelector('.plan-next-action')?.remove();
+  const { dest, date, ret, adults, rooms } = lastRoutePlan;
+  const sort = document.getElementById('rt-sort')?.value || 'price';
+  host.insertAdjacentHTML('afterbegin', `
+    <div class="plan-next-action">
+      <div><strong>日期與目的地可以了嗎？</strong><span>可以先建立規劃中的旅程，選好機票後再補訂位資訊。</span></div>
+      <div class="dest-actions">
+        <label class="plan-result-sort">排序
+          <select onchange="setRouteSort(this.value)">
+            <option value="price" ${sort === 'price' ? 'selected' : ''}>價格</option>
+            <option value="departure" ${sort === 'departure' ? 'selected' : ''}>出發時間</option>
+          </select>
+        </label>
+        <button class="btn btn-ghost btn-sm" onclick="addToCompare('${dest}','${date}','${ret || ''}')">加入比較</button>
+        <button class="btn btn-primary btn-sm" onclick="createTripFrom('${dest}','${date}','${ret || ''}',${adults},${rooms})">建立旅程</button>
+      </div>
+    </div>`);
+}
 
 /* 借用搜尋分頁那支 /api/search 與它的結果卡片 —— 同一個問題不該有兩套答案的
    長相，而且「加入追蹤」「搭配住宿」那些動作在這裡一樣要能用。 */
@@ -271,14 +462,23 @@ async function runRoute() {
   const ret    = document.getElementById('rt-return').value;
   const cabin  = document.getElementById('rt-cabin').value;
   const stops  = document.getElementById('rt-stops').value;
+  const party = syncPlanParty(
+    document.getElementById('rt-adults').value,
+    document.getElementById('rt-rooms').value,
+  );
 
   if (!dest || !date) {
     notice('rt-notice', '請填目的地與出發日期。');
     document.getElementById(dest ? 'rt-date' : 'rt-dest').focus();
     return;
   }
+  if (!validatePlanDates(date, ret, 'rt-notice', 'rt-return', true)) return;
 
   notice('rt-notice', '');
+  lastRoutePlan = null;
+  lastRouteSearchData = null;
+  lastRouteSearchParams = null;
+  showPlanResults(`${origin} 到 ${dest}，${date}${ret ? ` 到 ${ret}` : '，單程'}，${party.adults} 人`);
   planBusy('rt-result', '查詢票價中…');
   setLoading('btn-rt-search', true);
   const params = { origin, dest, date, ret, cabin, stops };
@@ -286,10 +486,16 @@ async function runRoute() {
     const data = await planPost('/api/search', {
       origin, destination: dest, date, return_date: ret || null, cabin, stops, results: 6,
     });
+    lastRouteSearchData = data;
+    lastRouteSearchParams = params;
     renderSearchResults(data, params, { host: 'rt-result', sortId: 'rt-sort' });
+    const host = document.getElementById('rt-result');
+    if (host && ((data.outbound || []).length || (data.returns || []).length)) {
+      lastRoutePlan = { dest, date, ret, adults: party.adults, rooms: party.rooms };
+      renderRoutePlanActions();
+    }
   } catch (e) {
-    notice('rt-notice', escapeHtml(e.message));
-    planEmpty('rt-result', '');
+    planEmpty('rt-result', `查詢失敗：${e.message}。請修改條件後再試。`);
   } finally {
     setLoading('btn-rt-search', false);
   }
@@ -304,9 +510,21 @@ function leaveValueLabel() {
 }
 
 async function runLeave() {
+  const fromDate = document.getElementById('lv-from').value;
+  const toDate = document.getElementById('lv-to').value;
+  if (!fromDate || !toDate) {
+    inlineError('lv-notice', '請先填可出發日期與最晚回程。');
+    document.getElementById(!fromDate ? 'lv-from' : 'lv-to').focus();
+    return;
+  }
+  if (!validatePlanDates(fromDate, toDate, 'lv-notice', 'lv-to')) return;
+  const party = syncPlanParty(
+    document.getElementById('lv-adults').value,
+    document.getElementById('lv-rooms').value,
+  );
   const params = new URLSearchParams({
-    from_date: document.getElementById('lv-from').value,
-    to_date: document.getElementById('lv-to').value,
+    from_date: fromDate,
+    to_date: toDate,
     origin: document.getElementById('lv-origin').value || CONFIG.home_origin,
     nights_min: document.getElementById('lv-nmin').value,
     nights_max: document.getElementById('lv-nmax').value,
@@ -317,21 +535,28 @@ async function runLeave() {
   const dest = document.getElementById('lv-dest').value.trim().toUpperCase();
   if (dest) params.set('destination', dest);
 
+  showPlanResults(`${dest || '目的地未定'}，${fromDate} 到 ${toDate}，最多請 ${document.getElementById('lv-maxleave').value} 天假，${party.adults} 人`);
   planBusy('lv-result');
   inlineError('lv-notice', '');
+  setLoading('btn-lv-search', true);
   let data;
   try {
     data = await planGet(`/api/plan/leave?${params}`);
   } catch (e) {
-    inlineError('lv-notice', `算不出來：${e.message}`);
-    planEmpty('lv-result', '');
+    planEmpty('lv-result', `算不出來：${e.message}。請修改條件後再試。`);
     return;
+  } finally {
+    setLoading('btn-lv-search', false);
   }
   renderLeave(data);
 }
 
 function renderLeave(data) {
   const host = document.getElementById('lv-result');
+  const party = syncPlanParty(
+    document.getElementById('lv-adults').value,
+    document.getElementById('lv-rooms').value,
+  );
   if (!data.groups || !data.groups.length) {
     host.innerHTML = `<div class="plan-empty">這個區間裡沒有符合條件的組合。放寬「最多請幾天假」或把天數縮短再試。</div>`;
     return;
@@ -369,6 +594,12 @@ function renderLeave(data) {
         p.back_to_work_next_day ? '<span class="leave-warn">隔天要上班</span>' : '',
         p.pinned_reason ? `<span class="leave-note">${escapeHtml(p.pinned_reason)}</span>` : '',
       ].filter(Boolean).join(' · ');
+      const actions = data.destination
+        ? `<div class="dest-actions">
+             <button class="btn btn-ghost btn-sm" onclick="addToCompare('${escapeHtml(data.destination)}','${p.depart}','${p.return_date}')">加入比較</button>
+             <button class="btn btn-primary btn-sm" onclick="createTripFrom('${escapeHtml(data.destination)}','${p.depart}','${p.return_date}',${party.adults},${party.rooms})">建立旅程</button>
+           </div>`
+        : `<button class="btn btn-primary btn-sm" onclick="discoverFromDates('${p.depart}','${p.return_date}')">用這組日期找目的地</button>`;
       return `
         <div class="leave-row ${isBest ? 'best' : ''}">
           <div class="dates">${escapeHtml(p.depart)}<span class="arrow">→</span>${escapeHtml(p.return_date.slice(5))}</div>
@@ -376,10 +607,7 @@ function renderLeave(data) {
           <div class="price ${p.price_twd ? '' : 'none'}">${p.price_twd ? planMoney(p.price_twd) : '無觀測價'}</div>
           <div class="meta">${hol}${delta}${flags ? ` · ${flags}` : ''}
             ${p.cost_per_day ? `<br>折算後每天 ${planMoney(p.cost_per_day)}` : ''}</div>
-          <div>
-            <button class="btn btn-ghost btn-sm" onclick="addToCompare('${escapeHtml(data.destination || '')}','${p.depart}','${p.return_date}')"
-              ${data.destination ? '' : 'disabled title="沒有指定目的地就沒得比較"'}>加入比較</button>
-          </div>
+          <div>${actions}</div>
         </div>`;
     }).join('');
 
@@ -397,6 +625,19 @@ function renderLeave(data) {
     + `共評估 ${data.candidates} 個日期組合。票價來自實際觀測，可能已經變動；`
     + `「折算後每天」是把一天假當成 ${planMoney(data.leave_day_value)} 算出來的。</div>`);
   host.innerHTML = parts.join('');
+}
+
+function discoverFromDates(depart, back) {
+  const start = new Date(`${depart}T00:00:00`);
+  const end = new Date(`${back}T00:00:00`);
+  const nights = Math.max(1, Math.round((end - start) / 86400000));
+  document.getElementById('ds-from').value = depart;
+  document.getElementById('ds-to').value = back;
+  document.getElementById('ds-nights').value = String(nights);
+  document.getElementById('ds-adults').value = document.getElementById('lv-adults').value;
+  document.getElementById('ds-rooms').value = document.getElementById('lv-rooms').value;
+  switchPlanView('discover');
+  notice('ds-notice', '日期已經選好了。補上預算或偏好，就能找適合的目的地。', 'ok');
 }
 
 /* ---------- 目的地推薦 ---------- */
@@ -428,12 +669,26 @@ function checkedValues(hostId) {
 }
 
 async function runDiscover() {
+  const fromDate = document.getElementById('ds-from').value;
+  const toDate = document.getElementById('ds-to').value;
+  if (!fromDate || !toDate) {
+    inlineError('ds-notice', '請先填可出發日期與最晚回程。');
+    document.getElementById(!fromDate ? 'ds-from' : 'ds-to').focus();
+    return;
+  }
+  if (!validatePlanDates(fromDate, toDate, 'ds-notice', 'ds-to')) return;
+  const party = syncPlanParty(
+    document.getElementById('ds-adults').value,
+    document.getElementById('ds-rooms').value,
+    document.getElementById('ds-style').value,
+  );
   const params = new URLSearchParams({
-    from_date: document.getElementById('ds-from').value,
-    to_date: document.getElementById('ds-to').value,
+    from_date: fromDate,
+    to_date: toDate,
     origin: document.getElementById('ds-origin').value || CONFIG.home_origin,
     nights: document.getElementById('ds-nights').value,
-    adults: document.getElementById('ds-adults').value,
+    adults: party.adults,
+    rooms: party.rooms,
     style: document.getElementById('ds-style').value || 'standard',
     nonstop_only: document.getElementById('ds-nonstop').checked,
     budget_is_total: document.getElementById('ds-budget-total').checked,
@@ -447,15 +702,18 @@ async function runDiscover() {
   const suits = checkedValues('ds-suits');
   if (suits.length) params.set('suits', suits.join(','));
 
+  showPlanResults(`${params.get('origin')} 出發，${fromDate} 到 ${toDate}，${params.get('nights')} 晚，${party.adults} 人${budget ? `，預算 ${planMoney(budget)}` : ''}`);
   planBusy('ds-result', '在算每個目的地的整趟成本…');
   inlineError('ds-notice', '');
+  setLoading('btn-ds-search', true);
   let data;
   try {
     data = await planGet(`/api/plan/destinations?${params}`);
   } catch (e) {
-    inlineError('ds-notice', `查不出來：${e.message}`);
-    planEmpty('ds-result', '');
+    planEmpty('ds-result', `查不出來：${e.message}。請修改條件後再試。`);
     return;
+  } finally {
+    setLoading('btn-ds-search', false);
   }
   renderDiscover(data);
 }
@@ -479,7 +737,7 @@ function renderDiscover(data) {
       if (o.flight_time) facts.push(`<span class="fact">飛 ${o.flight_time.hours} 小時（估算）</span>`);
       facts.push(`<span class="fact">${o.nonstop === 'yes' ? '有直飛' : '直飛未確認'}</span>`);
       if (o.weather && o.weather.available) {
-        facts.push(`<span class="fact">${o.weather.temp_min}–${o.weather.temp_max}°C</span>`);
+        facts.push(`<span class="fact">${o.weather.temp_min} 到 ${o.weather.temp_max}°C</span>`);
         if (o.weather.rain_day_pct != null) {
           facts.push(`<span class="fact ${o.weather.rain_day_pct > 45 ? 'warn' : ''}">雨天約 ${o.weather.rain_day_pct}%</span>`);
         }
@@ -500,7 +758,7 @@ function renderDiscover(data) {
           <div class="dest-actions">
             <button class="btn btn-ghost btn-sm" onclick="showCostBreakdown('${o.destination}','${o.depart}','${o.return_date}',${data.adults || 2})">成本明細</button>
             <button class="btn btn-ghost btn-sm" onclick="addToCompare('${o.destination}','${o.depart}','${o.return_date}')">加入比較</button>
-            <button class="btn btn-track btn-sm" onclick="createTripFrom('${o.destination}','${o.depart}','${o.return_date}',${data.adults || 2})">建立旅程</button>
+            <button class="btn btn-primary btn-sm" onclick="createTripFrom('${o.destination}','${o.depart}','${o.return_date}',${data.adults || 2},${data.rooms || 1})">建立旅程</button>
           </div>
         </div>`;
     }).join('') + '</div>');
@@ -578,22 +836,23 @@ function addToCompare(dest, depart, back) {
   }
   if (compareBasket.length >= 6) { toast('一次最多比較 6 個', 'error'); return; }
   compareBasket.push({ destination: dest, depart, return_date: back || null });
-  toast(`已加入比較（${compareBasket.length} 個）`, 'success',
-        { action: { label: '去比較', onClick: () => { switchPlanView('compare'); } } });
+  toast(`已加入候選方案（${compareBasket.length} 個）`, 'success');
   renderCompareBasket();
+  updatePlanShortlist();
 }
 
 function removeFromCompare(index) {
   compareBasket.splice(index, 1);
   renderCompareBasket();
+  updatePlanShortlist();
 }
 
 function renderCompareBasket() {
   const host = document.getElementById('cmp-basket');
   if (!host) return;
   if (!compareBasket.length) {
-    host.innerHTML = `<div class="plan-empty">還沒有東西可以比。到「請假最佳化」或「目的地推薦」按「加入比較」，
-      或直接在下面手動加一個組合。</div>`;
+    host.innerHTML = `<div class="plan-empty">還沒有候選方案。回到上一階段加入方案，或在下面直接新增。</div>`;
+    updatePlanShortlist();
     return;
   }
   host.innerHTML = compareBasket.map((o, i) => `
@@ -602,6 +861,7 @@ function renderCompareBasket() {
         <span class="arrow">→</span>${escapeHtml(o.return_date || '單程')}</div>
       <button class="btn btn-ghost btn-sm" onclick="removeFromCompare(${i})">移除</button>
     </div>`).join('');
+  updatePlanShortlist();
 }
 
 function addManualCompare() {
@@ -609,12 +869,14 @@ function addManualCompare() {
   const depart = document.getElementById('cmp-depart').value;
   const back = document.getElementById('cmp-return').value;
   if (!dest || !depart) { toast('目的地與出發日期是必填的', 'error'); return; }
+  if (!validatePlanDates(depart, back, 'cmp-notice', 'cmp-return', true)) return;
   addToCompare(dest, depart, back || null);
 }
 
 async function runCompare() {
   if (compareBasket.length < 2) { toast('至少要兩個選項才能比較', 'error'); return; }
   planBusy('cmp-result');
+  inlineError('cmp-notice', '');
   let data;
   try {
     data = await planPost('/api/plan/compare', {
@@ -630,6 +892,8 @@ async function runCompare() {
   }
   const parts = [];
   if (data.verdict) parts.push(`<div class="cmp-verdict">${escapeHtml(data.verdict)}</div>`);
+  const adults = Number(document.getElementById('cmp-adults').value) || 2;
+  const rooms = Number(document.getElementById('cmp-rooms').value) || 1;
   parts.push('<div class="cmp-cols">' + (data.options || []).map(o => `
     <div class="cmp-col ${o.destination === data.winner ? 'win' : ''}">
       <div class="h">${escapeHtml(o.city_name || o.destination)}
@@ -637,22 +901,74 @@ async function runCompare() {
       <div style="font-size:12px;color:var(--muted);margin-bottom:8px">
         ${escapeHtml(o.depart)} → ${escapeHtml(o.return_date || '')} · ${o.days} 天</div>
       ${costBreakdownHtml(o)}
+      <div class="dest-actions" style="margin-top:12px">
+        <button class="btn ${o.destination === data.winner ? 'btn-primary' : 'btn-ghost'} btn-sm"
+          onclick="createTripFrom('${o.destination}','${o.depart}','${o.return_date || ''}',${adults},${rooms})">建立這趟旅程</button>
+      </div>
     </div>`).join('') + '</div>');
   document.getElementById('cmp-result').innerHTML = parts.join('');
 }
 
 /* ---------- 建立旅程（跨到「我的旅程」分頁） ---------- */
 
-async function createTripFrom(dest, depart, back, adults) {
+async function createTripFrom(dest, depart, back, adults, rooms = 1) {
+  if (creatingTrip) return;
+  creatingTrip = true;
+  document.getElementById('tab-plan')?.setAttribute('aria-busy', 'true');
   try {
     const trip = await planPost('/api/trips', {
-      destination: dest, depart_date: depart, return_date: back, adults: adults || 2,
+      destination: dest, depart_date: depart, return_date: back || null,
+      adults: adults || 2, rooms: rooms || 1,
     });
-    toast('已建立旅程，行前清單也產生好了', 'success',
-          { action: { label: '去看看', onClick: () => openTrip(trip.id) } });
+    showTripCreated(trip);
   } catch (e) {
     toast(`建立失敗：${e.message}`, 'error');
+  } finally {
+    creatingTrip = false;
+    document.getElementById('tab-plan')?.removeAttribute('aria-busy');
   }
+}
+
+function showTripCreated(trip) {
+  createdTrip = trip;
+  const title = document.getElementById('plan-done-title');
+  const summary = document.getElementById('plan-done-summary');
+  if (title) title.textContent = `${trip.name || trip.destination} 已建立`;
+  if (summary) {
+    summary.textContent = `${trip.depart_date}${trip.return_date ? ` 到 ${trip.return_date}` : ''}。行前清單已經準備好，下一步可以開始安排每天要去哪裡。`;
+  }
+  switchPlanView('done');
+  const panel = document.querySelector('.plan-done-panel');
+  if (panel) panel.scrollIntoView({ block: 'start' });
+}
+
+async function openCreatedTrip(startItinerary) {
+  if (!createdTrip || typeof openTrip !== 'function') return;
+  await openTrip(createdTrip.id);
+  if (startItinerary) {
+    const host = document.getElementById('trip-itinerary');
+    if (host) host.scrollIntoView({
+      behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+      block: 'start',
+    });
+  }
+}
+
+function startAnotherPlan() {
+  createdTrip = null;
+  lastParse = null;
+  lastRoutePlan = null;
+  lastRouteSearchData = null;
+  lastRouteSearchParams = null;
+  clearCompareBasket();
+  ['lv-result', 'ds-result', 'rt-result', 'cmp-result', 'nl-result'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.innerHTML = '';
+  });
+  const text = document.getElementById('nl-text');
+  if (text) text.value = '';
+  switchPlanView('ask');
+  if (text) text.focus();
 }
 
 /* ---------- 首次進入 ---------- */
@@ -660,6 +976,7 @@ async function createTripFrom(dest, depart, back, adults) {
 let _planLoaded = false;
 
 async function loadPlan() {
+  wirePlanControls();
   if (!_planLoaded) {
     _planLoaded = true;
     // 預設值填一個「從現在起三個月」的合理區間，讓使用者按下去就有東西看。
@@ -678,7 +995,7 @@ async function loadPlan() {
     leaveValueLabel();
     await Promise.all([loadTemplates(), loadPlanTags()]);
   }
-  switchPlanView(planView);
+  switchPlanView(planView, { preserveStage: true });
 }
 
 /* ---------- 接進既有的分頁機制 ----------

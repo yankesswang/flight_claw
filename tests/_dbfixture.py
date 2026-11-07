@@ -26,6 +26,15 @@ for path in (ROOT / "flightclaw", ROOT / "flightclaw" / "scripts"):
 import database  # noqa: E402
 import scan_ops  # noqa: E402
 
+# 這兩個模組只是為了**把它們的表註冊進 Base.metadata**：`init_db()` 建的是
+# 「目前已經 import 進來的模型」，而正式環境一定會走到 api.py 把全部載齊。
+# 少了它們，測試用的 DB 缺 trips／itinerary 那幾張表，而缺的那張只在某個測試
+# 剛好走到那條路徑時才炸 —— 例如 `trips.delete()` 會順手清掉當地行程
+# （itinerary.purge），它是延後 import 的，所以在 create_all 之後才註冊，
+# 於是那張表永遠不存在。這種缺陷長得像「那個測試壞了」，不像「fixture 少建表」。
+import itinerary_models  # noqa: E402,F401
+import trip_models  # noqa: E402,F401
+
 _UNSET = object()
 
 

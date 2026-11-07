@@ -37,6 +37,7 @@ sys.path.insert(0, SCRIPTS)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import alerts
+import fx
 import notify
 import scan_ops
 import signals
@@ -175,6 +176,21 @@ def _trip_signal_lines() -> tuple[list[str], list[dict]]:
     return lines, picked
 
 
+def _row_twd(row) -> float | None:
+    """TWD for one price row — prefers the value frozen at capture time.
+
+    A tracked route's history can mix currencies across its lifetime (most
+    visibly since a round trip now prices as 去程單程+回程單程 summed in TWD,
+    while older rows still hold the round-trip search's native-currency
+    total). Comparing raw `best_price` across that mix reads a real price
+    move as a huge swing just because the unit changed underfoot — this is
+    what keeps 跌幅/新低 comparisons apples-to-apples.
+    """
+    if row.price_twd is not None:
+        return row.price_twd
+    return fx.to_twd(row.best_price, row.currency or "TWD")
+
+
 def _previous_price(flight_id: str) -> float | None:
     with get_session() as session:
         row = (
@@ -183,18 +199,18 @@ def _previous_price(flight_id: str) -> float | None:
             .order_by(PriceHistory.timestamp.desc())
             .first()
         )
-        return row.best_price if row else None
+        return _row_twd(row) if row else None
 
 
 def _history_low(flight_id: str) -> float | None:
     with get_session() as session:
-        row = (
-            session.query(PriceHistory.best_price)
+        rows = (
+            session.query(PriceHistory)
             .filter(PriceHistory.flight_id == flight_id, PriceHistory.best_price > 0)
-            .order_by(PriceHistory.best_price.asc())
-            .first()
+            .all()
         )
-        return row[0] if row else None
+        twd_values = [v for v in (_row_twd(row) for row in rows) if v is not None and v > 0]
+        return min(twd_values) if twd_values else None
 
 
 def run() -> dict:
@@ -269,8 +285,12 @@ def run() -> dict:
             f" | 建議: {advice['action']} ({advice['score']})"
         )
 
+        # 用 TWD 值比對，不要用 outcome.price 的原幣別 —— 追蹤歷史可能混著
+        # 舊制（單一幣別的來回搜尋總價）跟新制（單程加總後已經是 TWD），拿原幣別
+        # 直接相減，幣別一換算就會被讀成一次巨幅漲跌，觸發假警報。
+        current_twd = outcome.price_twd if outcome.price_twd is not None else outcome.price
         decision = alerts.evaluate(
-            flight["id"], outcome.price, prev_price, advice,
+            flight["id"], current_twd, prev_price, advice,
             flight["target_price"], depart_date=flight["date"],
             rule=rule, history_low=low_before,
         )

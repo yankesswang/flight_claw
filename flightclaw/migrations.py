@@ -686,6 +686,73 @@ def _backfill_llm_usage(conn):
     ), rows)
 
 
+def _m021_itinerary_version_indexes(conn):
+    """版本紀錄的查詢索引。表本身由 create_all 建（新表不需要 migration），
+    跟 m015／m016 對其他當地行程新表做的是同一件事。
+
+    版本列表要「這個 trip 的版本，新到舊」；`touch()` 每次 mutation 都要問
+    「這個 trip 現在有沒有開著的版本」——後者查的是 `sealed_at IS NULL`，
+    複合索引把 trip_id 放前面就同時撐住兩種查法，不必再開一張部分索引。
+    """
+    if not _table_exists(conn, "itinerary_versions"):
+        return
+    conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_itin_versions_trip_seq "
+        "ON itinerary_versions(trip_id, seq DESC)"))
+    conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_itin_versions_trip_sealed "
+        "ON itinerary_versions(trip_id, sealed_at)"))
+
+
+def _m022_itinerary_web_tips(conn):
+    """景點在地資訊的定格副本欄位。理由跟 m018 一樣：`itinerary_items` 早就被
+    create_all 建過了，之後加的每個欄位都要走 migration，不管多新。
+    """
+    if not _table_exists(conn, "itinerary_items"):
+        return
+    _add_column(conn, "itinerary_items", "web_tips_json", "TEXT")
+    _add_column(conn, "itinerary_items", "web_sources_json", "TEXT")
+
+
+def _m023_price_provider(conn):
+    """Whose number a price row actually is, when an airline's own site got
+    cross-checked against Google (see flightclaw/scripts/official_price_check.py).
+    NULL/unset means the row predates this or nothing beat Google's quote —
+    both read as "google_flights" in practice, so no backfill needed.
+    """
+    _add_column(conn, "price_history", "price_provider", "VARCHAR")
+
+
+def _m024_tracked_flights_route_index(conn):
+    """Let the planner start from the small side of the route join.
+
+    每一支「這條航線這個日期多少錢」的查詢都是 tracked_flights ⋈ price_history。
+    tracked_flights 沒有 (origin, destination) 索引的時候，SQLite 沒有便宜的方法
+    找出符合的那幾列，於是它反過來 **SCAN price_history**：為了找出 2 列航班，
+    掃過 121 萬列價格。實測一趟旅程要開三支這種查詢（去程、回程、來回票），
+    `GET /api/trips/{id}` 因此要 8.5 秒；首頁的 /api/vacations 走同一個模式
+    （7.3 秒），兩邊一起搶同一個 SQLite 連線的時候，開一趟旅程要 16～20 秒。
+
+    同一句 SQL：建索引前 6.03s，建索引後 0.034s。
+
+    ANALYZE 是配套的：這個 DB 從來沒有統計資料，planner 只能靠猜。索引存在但
+    統計不存在的時候，它仍然可能挑錯邊 —— 統計便宜（不到一秒），別讓它憑空猜。
+    """
+    conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_tracked_flights_route"
+        " ON tracked_flights (origin, destination, date)"
+    ))
+    conn.execute(text("ANALYZE"))
+
+
+def _m025_price_history_legs(conn):
+    """Per-leg breakdown of a round-trip observation (see database.PriceHistory
+    .legs_json). Old rows stay NULL — the drawer falls back to the summed
+    figure and the "A / B" airline label those rows already carry.
+    """
+    _add_column(conn, "price_history", "legs_json", "TEXT")
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "initial", _m001_baseline),
     (2, "add_booking_url", _m002_price_history_booking_url),
@@ -707,6 +774,11 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (18, "itinerary_reason_columns", _m018_itinerary_reason_columns),
     (19, "itinerary_areas_and_meals", _m019_itinerary_areas_and_meals),
     (20, "api_usage_ledger", _m020_api_usage),
+    (21, "itinerary_version_indexes", _m021_itinerary_version_indexes),
+    (22, "itinerary_web_tips", _m022_itinerary_web_tips),
+    (23, "price_provider", _m023_price_provider),
+    (24, "tracked_flights_route_index", _m024_tracked_flights_route_index),
+    (25, "price_history_legs", _m025_price_history_legs),
 ]
 
 

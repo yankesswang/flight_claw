@@ -32,6 +32,7 @@ from fli.models import (
 from fli.search import SearchDates
 from helpers import build_filters as build_roundtrip_filters
 from flight_links import search_results_url
+from official_price_check import official_booking_url, official_range
 from search_utils import cheapest_offer, offer_total, search_with_currency
 
 import oneway_sources
@@ -210,7 +211,7 @@ def flight_id_for(origin: str, dest: str, date_str: str) -> str:
     return f"{origin}-{dest}-{date_str}-OW"
 
 
-def upsert_result(session: Session, origin, dest, date_str, price, airline, currency):
+def upsert_result(session: Session, origin, dest, date_str, price, airline, currency, provider=None):
     if not _valid_price(price):
         return False
 
@@ -232,12 +233,17 @@ def upsert_result(session: Session, origin, dest, date_str, price, airline, curr
     else:
         tf.currency = currency or "TWD"
 
+    # An official-price win links to that airline's own filled-in search; the
+    # Google Flights link would show a different price than the one saved.
+    booking_url = (official_booking_url(provider, origin, dest, date_str)
+                   or search_results_url(origin, dest, date_str, None, currency))
     ph = PriceHistory(
         flight_id=fid,
         timestamp=datetime.now(timezone.utc),
         best_price=price,
         airline=airline,
-        booking_url=search_results_url(origin, dest, date_str, None, currency),
+        booking_url=booking_url,
+        price_provider=provider,
     )
     session.add(ph)
     session.commit()
@@ -535,6 +541,8 @@ def scan(session: Session, destinations=None):
     failed_routes = 0
     stored = 0
 
+    won_official = 0
+
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         futures = {pool.submit(fetch_date_prices, o, d): (o, d) for o, d in routes}
         for future in as_completed(futures):
@@ -544,12 +552,28 @@ def scan(session: Session, destinations=None):
                 failed_routes += 1
                 print(f"  [{done}/{total}] {orig}→{dest} → ERROR")
                 continue
+
+            # One extra call per route (not per date) for Tigerair/AirAsia's own
+            # daily-fare data over the same window — cheap, best-effort, and the
+            # whole reason it exists is that Google's price-graph sometimes
+            # misses an airline's own promo fare buckets. China Airlines is
+            # deliberately not here; see official_price_check's module docstring.
+            official = official_range(orig, dest, START, END)
+
             for date_str, price, currency in prices:
-                if upsert_result(session, orig, dest, date_str, price, None, currency):
+                write_price, write_currency, provider = price, currency, None
+                official_hit = official.get(_parse_date(date_str))
+                if official_hit is not None and (not _valid_price(price) or official_hit[0] < to_twd(price, currency)):
+                    write_price, write_currency, provider = official_hit[0], "TWD", official_hit[1]
+                    won_official += 1
+                if upsert_result(session, orig, dest, date_str, write_price, None, write_currency, provider):
                     stored += 1
             twd_lo = min((to_twd(p, c) for _, p, c in prices if _valid_price(p)), default=None)
             cheapest = f"最低 NT${twd_lo:,}" if twd_lo else "無價格"
             print(f"  [{done}/{total}] {orig}→{dest} → {len(prices)} 天 ({cheapest})")
+
+    if won_official:
+        print(f"官網直查（虎航/AirAsia）比 Google 便宜並勝出：{won_official} 筆")
 
     print(f"\nScan done. {done} routes, {failed_routes} failed, {stored:,} date-prices stored.")
 

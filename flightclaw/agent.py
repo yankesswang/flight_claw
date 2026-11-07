@@ -165,6 +165,12 @@ TOOL_SCHEMAS = [
                     "destination": {"type": "string", "description": "目的地 IATA 代碼"},
                     "date": {"type": "string", "description": "出發日期 YYYY-MM-DD"},
                     "return_date": {"type": "string", "description": "回程日期 YYYY-MM-DD（來回票才填）"},
+                    "cabin": {"type": "string", "enum": ["ECONOMY", "PREMIUM_ECONOMY", "BUSINESS", "FIRST"]},
+                    "stops": {
+                        "type": "string",
+                        "enum": ["ANY", "NON_STOP", "ONE_STOP"],
+                        "description": "轉機條件。使用者說「只要直飛」「不要轉機」就填 NON_STOP",
+                    },
                     "target_price": {"type": "number", "description": "目標價（TWD），低於它就提醒"},
                     "board": {"type": "string", "description": "放進哪個追蹤版面，預設「AI助理」"},
                 },
@@ -248,6 +254,52 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "search_stay_by_name",
+            "description": (
+                "指名找一間住宿：使用者直接說了旅館名字（「XX 飯店這幾天多少」「幫我查 Kyostay Iroha」）"
+                "時用這個，不要用 search_stays 再從清單裡猜。回傳那一間的房價、取消條款與"
+                "相對市場的位置。城市仍然必填 —— 同名旅館到處都有，而且價格歷史掛在城市上。"
+                "回傳的 name_matched=0 代表來源找不到名稱對得上的，要照實說，"
+                "不要把它旁邊的飯店當成使用者要的那間。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "旅館名稱，照使用者說的原字（中英文皆可）"},
+                    "city": {"type": "string", "description": "城市名、城市代碼或機場代碼；不確定就先問使用者"},
+                    "checkin": {"type": "string", "description": "入住日 YYYY-MM-DD"},
+                    "checkout": {"type": "string", "description": "退房日 YYYY-MM-DD"},
+                    "adults": {"type": "integer", "description": "住幾個人（沒說就問，不要假設）"},
+                    "limit": {"type": "integer", "description": "回幾間，預設 3"}
+                },
+                "required": ["query", "city", "checkin", "checkout"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "recommend_stays_for_itinerary",
+            "description": (
+                "根據一趟已排好的逐日行程推薦住宿。工具會先用景點座標、每天分布與晚歸地點"
+                "選住宿區，再搜尋該區的實際住宿候選。使用者說『照我的行程住哪』時，"
+                "先用 list_itineraries 取得 trip_id，再用這個；不要改用一般 search_stays 猜區域。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "trip_id": {"type": "string"},
+                    "budget_nightly": {"type": "number", "description": "每晚預算上限 TWD"},
+                    "min_rating": {"type": "number", "description": "最低住宿評分"},
+                    "limit": {"type": "integer", "description": "回幾間，預設 3"},
+                },
+                "required": ["trip_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "track_stay",
             "description": (
                 "把一間旅館加入每日追蹤（釘選）。可用 flight_id 綁到已追蹤的機票，"
@@ -322,6 +374,104 @@ TOOL_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_itineraries",
+            "description": (
+                "列出使用者的旅程與 trip_id。使用者說『我的大阪行程』『下個月那趟』"
+                "但沒有給 trip_id 時先呼叫；不要猜 trip_id。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "include_past": {"type": "boolean", "description": "是否包含已結束的旅程"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_itinerary",
+            "description": (
+                "讀一趟目前的逐日行程、景點 item_id、順序、時間與警告。"
+                "修改行程前一定先呼叫，不能憑對話記憶猜景點或 item_id。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"trip_id": {"type": "string"}},
+                "required": ["trip_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "edit_itinerary_item",
+            "description": (
+                "修改、移動或刪除行程裡的一個既有景點。position 從 1 開始。"
+                "只在使用者明確要求修改時呼叫；先用 get_itinerary 取得 item_id。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "trip_id": {"type": "string"},
+                    "action": {"type": "string", "enum": ["update", "move", "delete"]},
+                    "item_id": {"type": "integer"},
+                    "item_name": {"type": "string", "description": "沒有 item_id 時才用名稱"},
+                    "target_day": {"type": "integer", "description": "要移到第幾天"},
+                    "position": {"type": "integer", "description": "該天第幾站，從 1 開始"},
+                    "name": {"type": "string", "description": "新的名稱"},
+                    "kind": {"type": "string", "enum": ["sight", "food", "shop", "activity", "rest", "transport", "stay"]},
+                    "dwell_min": {"type": "integer", "description": "停留分鐘"},
+                    "note": {"type": "string"},
+                    "locked": {"type": "boolean", "description": "重排時是否保留這一站"},
+                },
+                "required": ["trip_id", "action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "update_itinerary_day",
+            "description": "修改某一天可用時間、步調或備註，完成後會照原順序重算時間。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "trip_id": {"type": "string"},
+                    "day_index": {"type": "integer"},
+                    "window_start": {"type": "string", "description": "HH:MM"},
+                    "window_end": {"type": "string", "description": "HH:MM"},
+                    "pace": {"type": "string", "enum": ["relaxed", "normal", "packed"]},
+                    "note": {"type": "string"},
+                },
+                "required": ["trip_id", "day_index"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "add_itinerary_place",
+            "description": (
+                "把使用者明確指名的地點加到某一天。會查 Google 驗證地點、座標與營業時間；"
+                "找不到原名時不會拿別家代替。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "trip_id": {"type": "string"},
+                    "place_name": {"type": "string"},
+                    "day_index": {"type": "integer"},
+                    "kind": {"type": "string", "enum": ["sight", "food", "shop", "activity", "rest", "transport", "stay"]},
+                    "dwell_min": {"type": "integer"},
+                },
+                "required": ["trip_id", "place_name", "day_index"],
+            },
+        },
+    },
 ]
 
 # 動作膠囊（前端顯示用）的中文標籤
@@ -334,21 +484,36 @@ _ACTION_LABELS = {
     "search_cheapest_dates": lambda a: "📅 找便宜日期 {}→{} {}~{}".format(
         a.get("origin", "?"), a.get("destination", "?"),
         a.get("from_date", ""), a.get("to_date", "")),
-    "track_flight": lambda a: "📌 追蹤 {}→{} {}".format(
-        a.get("origin", "?"), a.get("destination", "?"), a.get("date", "")),
+    # 轉機條件寫進膠囊：使用者說了「只要直飛」，要看得到它真的被套用。
+    "track_flight": lambda a: "📌 追蹤 {}→{} {}{}".format(
+        a.get("origin", "?"), a.get("destination", "?"), a.get("date", ""),
+        {"NON_STOP": "・直飛", "ONE_STOP": "・最多一轉"}.get(a.get("stops"), "")),
     "list_tracked": lambda a: "📋 讀取追蹤清單",
     "untrack_flight": lambda a: f"🗑️ 移除 {a.get('flight_id', '')}",
     "list_boards": lambda a: "🗂️ 讀取版面",
     "get_price_history": lambda a: f"📈 價格歷史 {a.get('flight_id', '')}",
     "search_stays": lambda a: "🏨 找住宿 {} {}~{}".format(
         a.get("city", "?"), a.get("checkin", ""), a.get("checkout", "")),
+    "search_stay_by_name": lambda a: "🏨 查指定旅館 {} {}~{}".format(
+        a.get("query", "?"), a.get("checkin", ""), a.get("checkout", "")),
+    "recommend_stays_for_itinerary": lambda a: "依行程分析住宿 {}".format(
+        a.get("trip_id", "")),
     "track_stay": lambda a: f"📌 追蹤住宿 {a.get('property_id', '')}",
     "record_booking": lambda a: "🧾 記錄訂房 NT${:,.0f}".format(a.get("booked_price") or 0),
     "list_stays": lambda a: "🏨 讀取住宿追蹤",
     "trip_cost": lambda a: f"🧮 總成本 {a.get('flight_id', '')}",
+    "list_itineraries": lambda a: "讀取旅程清單",
+    "get_itinerary": lambda a: f"讀取行程 {a.get('trip_id', '')}",
+    "edit_itinerary_item": lambda a: "修改行程：{}".format(
+        a.get("item_name") or f"項目 {a.get('item_id', '')}"),
+    "update_itinerary_day": lambda a: f"修改 Day {a.get('day_index', '')}",
+    "add_itinerary_place": lambda a: f"加入 {a.get('place_name', '')}",
 }
 
-_MUTATING_TOOLS = {"track_flight", "untrack_flight", "track_stay", "record_booking"}
+_MUTATING_TOOLS = {
+    "track_flight", "untrack_flight", "track_stay", "record_booking",
+    "edit_itinerary_item", "update_itinerary_day", "add_itinerary_place",
+}
 
 
 # ---------- System prompt ----------
@@ -372,7 +537,7 @@ def build_system_prompt() -> str:
         holiday_names = "、".join(holidays.known_names())
     except Exception:
         holiday_names = ""
-    return f"""你是 FlightClaw 的機票助理，透過工具幫使用者查機票、追蹤價格、管理追蹤清單。
+    return f"""你是 FlightClaw 的旅行助理，透過工具幫使用者查機票、追蹤價格、管理追蹤清單與動態修改當地行程。
 
 今天日期：{today}（台北時間，星期{weekday}）
 使用者出發地：{home_label} —— 使用者沒講出發地時一律用它。
@@ -404,6 +569,17 @@ def build_system_prompt() -> str:
 11. 推薦住宿時把工具回傳的 reasons 照實講（步行幾分、在價格帶哪個位置、評分與評論數），
    不要說「非常適合您」這種沒有依據的話。工具回 unverifiable 的條件要如實講「這個查不到」。
 12. 住宿報價若標了 is_demo，一定要明講「這是示範資料，不是真實房價」。
+12.5 使用者直接講出旅館名字（「XX 飯店這幾天多少」「幫我追 Kyostay Iroha」）時用
+   search_stay_by_name，不要用 search_stays 再從一堆候選裡挑一間名字像的給他。
+   工具回 name_matched=0 就照實說「找不到名稱對得上的」，並問是不是別的城市或別的寫法。
+13. 使用者問「依我的行程住哪裡」時，用 recommend_stays_for_itinerary；它會讀旅程裡已設定的
+    人數、房數與日期，不要再問一次，也不要只看目的城市就猜住宿區。
+14. 行程：使用者沒有給 trip_id 時先 list_itineraries；任何修改前先 get_itinerary，
+    用它回傳的 item_id 操作。不要靠名稱猜同名景點，也不要把對話裡的舊行程當成現況。
+15. 使用者明確說要移動、刪除、改時間、改停留時間或加入地點時才修改。修改後用工具
+    回傳的新時間簡短確認；如果排不下或出現公休警告，要一起說。
+16. 『移到下午』不是一個精確時間：依照當天現有順序把它移到下午附近；如果工具結果
+    仍不是下午，直接說目前排程結果並請使用者給希望的開始時間或調整前面的項目。
 
 輸出格式（嚴格遵守）：
 - 全部用繁體中文；航空公司一律用工具結果裡的中文名，不要自己翻譯或改回英文。

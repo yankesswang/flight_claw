@@ -1,3 +1,4 @@
+import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
 import { Linking, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { api, useFetch } from '../api';
@@ -6,10 +7,21 @@ import { num, relTime, shortDate, twd } from '../format';
 import { color, space, toneFor } from '../theme';
 
 // ---------- 機票追蹤 ----------
+type TrackedLeg = { price_twd?: number | null; airline?: string | null; flights?: { flight_number?: string | null }[] };
+
+function legLine(label: string, leg?: TrackedLeg | null) {
+  if (!leg) return null;
+  const no = (leg.flights || []).map((x) => x.flight_number).filter(Boolean).join(' ');
+  return `${label} ${twd(leg.price_twd)} ${leg.airline || ''}${no ? ` ${no}` : ''}`.trim();
+}
+
 type Tracked = {
   id: string; origin: string; destination: string; date: string; return_date?: string | null;
   target_price?: number | null; board?: string;
-  current_price?: { best_price?: number | null; airline?: string | null; booking_url?: string | null; timestamp?: string } | null;
+  current_price?: {
+    best_price?: number | null; airline?: string | null; booking_url?: string | null; timestamp?: string;
+    legs?: { outbound?: TrackedLeg | null; return?: TrackedLeg | null } | null;
+  } | null;
   cheapest_price?: number | null;
   history: { timestamp: string; best_price?: number | null }[];
   analysis?: { action?: string; summary?: string; confidence?: string };
@@ -37,6 +49,12 @@ function FlightTrackCard({ f }: { f: Tracked }) {
           <Text style={s.subSmall}>
             低點 {twd(f.cheapest_price)}{f.target_price != null ? ` · 目標 ${twd(f.target_price)}` : ''}
           </Text>
+          {f.current_price?.legs ? (
+            <Text style={s.subSmall}>
+              {[legLine('去程', f.current_price.legs.outbound), legLine('回程', f.current_price.legs.return)]
+                .filter(Boolean).join(' · ')}
+            </Text>
+          ) : null}
         </View>
         {f.current_price?.timestamp ? (
           <Text style={s.subSmall}>{relTime(f.current_price.timestamp)}</Text>
@@ -64,7 +82,7 @@ function FlightsTab() {
     >
       {active.length === 0 ? (
         <Empty
-          emoji="✈️"
+          icon="airplane-outline"
           title="還沒有追蹤中的機票"
           sub={'到網頁版搜尋後按「追蹤」，或請 AI 助理說\n「幫我追 TPE 到東京 12 月的票」。'}
         />
@@ -86,13 +104,23 @@ function StayTrackCard({ t }: { t: StayTrack }) {
   return (
     <Card>
       <View style={s.rowBetween}>
-        <Text style={s.route} numberOfLines={1}>{t.property?.name || '住宿'}</Text>
+        <View style={s.titleRow}>
+          <Ionicons name="bed-outline" size={16} color={color.inkSoft} />
+          <Text style={s.route} numberOfLines={2}>{t.property?.name || '住宿'}</Text>
+        </View>
         {t.advice?.action ? <Badge signal={t.advice.action} label={t.advice.action_label} /> : null}
       </View>
-      <Text style={s.sub}>
-        {t.property?.city_name || t.track?.city_name} · {shortDate(t.track?.checkin)} 入住 · {t.track?.nights} 晚
-        {t.property?.rating ? ` · ⭐ ${t.property.rating}` : ''}
-      </Text>
+      <View style={s.metaRow}>
+        <Text style={s.sub}>
+          {t.property?.city_name || t.track?.city_name} · {shortDate(t.track?.checkin)} 入住 · {t.track?.nights} 晚
+        </Text>
+        {t.property?.rating ? (
+          <View style={s.starRow}>
+            <Ionicons name="star" size={11} color={color.warn} />
+            <Text style={s.sub}>{t.property.rating}</Text>
+          </View>
+        ) : null}
+      </View>
       <View style={[s.rowBetween, { marginTop: 10, alignItems: 'flex-end' }]}>
         <View>
           <Text style={s.price}>
@@ -105,7 +133,10 @@ function StayTrackCard({ t }: { t: StayTrack }) {
         {t.latest?.fetched_at ? <Text style={s.subSmall}>{relTime(t.latest.fetched_at)}</Text> : null}
       </View>
       {t.latest?.free_cancel_until ? (
-        <Text style={s.deadline}>🕓 免費取消至 {shortDate(t.latest.free_cancel_until.slice(0, 10))}</Text>
+        <View style={s.deadlineRow}>
+          <Ionicons name="time-outline" size={13} color={color.warn} />
+          <Text style={s.deadline}>免費取消至 {shortDate(t.latest.free_cancel_until.slice(0, 10))}</Text>
+        </View>
       ) : t.latest?.refundable === false ? (
         <Text style={s.subSmall}>不可退款方案</Text>
       ) : null}
@@ -126,7 +157,7 @@ function StaysTab() {
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={color.accent} />}
     >
       {tracks.length === 0 ? (
-        <Empty emoji="🏨" title="還沒有追蹤中的住宿" sub="在網頁版搜尋住宿並加入追蹤後，這裡會同步顯示。" />
+        <Empty icon="bed-outline" title="還沒有追蹤中的住宿" sub="在網頁版搜尋住宿並加入追蹤後，這裡會同步顯示。" />
       ) : tracks.map((t) => <StayTrackCard key={t.track?.id} t={t} />)}
     </ScrollView>
   );
@@ -178,7 +209,7 @@ function FxTab() {
       }
     >
       {items.length === 0 ? (
-        <Empty emoji="💱" title="還沒有追蹤中的貨幣" sub="在網頁版加入要換的貨幣後，這裡會顯示現在換划不划算。" />
+        <Empty icon="swap-horizontal-outline" title="還沒有追蹤中的貨幣" sub="在網頁版加入要換的貨幣後，這裡會顯示現在換划不划算。" />
       ) : items.map((it) => {
         const rate = it.analysis?.rate ?? rateFor(it.pair);
         const hist = histories[it.pair] ?? [];
@@ -231,6 +262,9 @@ export default function TrackScreen() {
 
 const s = StyleSheet.create({
   rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 },
+  metaRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4, flexWrap: 'wrap' },
+  starRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   route: { color: color.ink, fontSize: 16.5, fontWeight: '800', flexShrink: 1 },
   pairCode: { color: color.faint, fontSize: 12, fontWeight: '600' },
   sub: { color: color.muted, fontSize: 13, marginTop: 4 },
@@ -238,5 +272,6 @@ const s = StyleSheet.create({
   price: { color: color.ink, fontSize: 22, fontWeight: '800' },
   perNight: { color: color.muted, fontSize: 13, fontWeight: '600' },
   summary: { color: color.inkSoft, fontSize: 13, lineHeight: 19, marginTop: 10 },
-  deadline: { color: color.warn, fontSize: 12.5, fontWeight: '700', marginTop: 8 },
+  deadlineRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 8 },
+  deadline: { color: color.warn, fontSize: 12.5, fontWeight: '700' },
 });

@@ -3,7 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#F5F8FC">
   <title>Flight Claw</title>
+  <!-- 同步載入、在 body 畫出來之前就套用存好的主題 —— 順序不能動，晚一步就會
+       先閃一下錯的顏色再跳回使用者存的那個，見 theme.js 開頭的說明。 -->
+  <script src="ui/js/theme.js"></script>
   <link rel="icon" type="image/svg+xml" href="ui/favicon.svg">
   <link rel="alternate icon" type="image/png" href="ui/favicon.png">
   <link rel="apple-touch-icon" href="ui/apple-touch-icon.png">
@@ -42,6 +46,7 @@
     <button data-group="mine">我的</button>
   </nav>
   <div class="header-utils">
+    <button id="btn-theme" class="theme-toggle" aria-label="主題"></button>
     <button data-tab="status">系統狀態</button>
     <button data-tab="usage">API 花費</button>
   </div>
@@ -302,8 +307,13 @@
         <div class="stay-filter-core">
           <div class="stay-filter-field stay-filter-destination">
             <label for="st-city">目的地</label>
-            <input id="st-city" placeholder="例如：京都" list="stay-city-options" autocomplete="off">
-            <datalist id="stay-city-options"></datalist>
+            <div class="city-combobox" id="city-combobox">
+              <input id="st-city" type="text" placeholder="例如：京都、東京、KIX" autocomplete="off"
+                     role="combobox" aria-expanded="false" aria-haspopup="listbox"
+                     aria-controls="stay-city-listbox" aria-autocomplete="list">
+              <button type="button" class="city-combobox-clear" id="st-city-clear" aria-label="清除目的地" hidden>&times;</button>
+              <ul class="city-combobox-list" id="stay-city-listbox" role="listbox" aria-label="城市清單" hidden></ul>
+            </div>
             <span>可輸入城市中文、英文或代碼</span>
           </div>
           <div class="stay-filter-field">
@@ -322,6 +332,15 @@
               <option value="3">3 人</option>
               <option value="4">4 人</option>
             </select>
+          </div>
+          <!-- 指名搜尋：填了就只查這間，偏好只影響排序不排除（見 stays.js doStaySearch）。 -->
+          <div class="stay-filter-field stay-filter-hotel">
+            <label for="st-hotel">指定旅館<small>選填</small></label>
+            <div class="stay-hotel-input">
+              <input id="st-hotel" type="text" placeholder="例如：Kyostay Iroha、The Royal Park Hotel Kyoto" autocomplete="off">
+              <button type="button" class="stay-hotel-clear" id="st-hotel-clear" aria-label="清除旅館名稱" hidden>&times;</button>
+            </div>
+            <span>填名字就直接查這一間的房價與取消條款；留空則搜尋整座城市的候選。查過的那間打中文也認得，沒查過的用英文原名命中率較高。</span>
           </div>
         </div>
 
@@ -524,42 +543,8 @@
     </div><!-- /trend-scan-controls -->
 
     <!-- 看板篩選：只在選了追蹤看板時出現，和掃描窗口的「趨勢篩選」對應 -->
-    <div id="trend-board-controls" style="display:none">
-      <div class="panel" style="margin-bottom:20px">
-        <div class="panel-title-row">
-          <div>
-            <div class="panel-title">看板篩選</div>
-            <div class="panel-sub">只看選中的分區、目的地或出發月份。日曆、世界地圖、趨勢圖與列表會一起套用。</div>
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn btn-ghost btn-sm" onclick="setBoardFilterAll(true)">全選</button>
-            <button class="btn btn-ghost btn-sm" onclick="setBoardFilterAll(false)">全不選</button>
-          </div>
-        </div>
-        <div class="form-grid">
-          <div class="trend-picker-field">
-            <label>分區與目的地（可複選）</label>
-            <details class="trend-dest-picker" id="bd-dest-picker">
-              <summary>
-                <span id="bd-dest-summary">載入中…</span>
-                <span class="trend-picker-caret">⌄</span>
-              </summary>
-              <div class="trend-picker-menu" id="bd-dest-options"></div>
-            </details>
-          </div>
-          <div class="trend-picker-field">
-            <label>時間分區（出發月份，可複選）</label>
-            <details class="trend-dest-picker" id="bd-month-picker">
-              <summary>
-                <span id="bd-month-summary">載入中…</span>
-                <span class="trend-picker-caret">⌄</span>
-              </summary>
-              <div class="trend-picker-menu" id="bd-month-options"></div>
-            </details>
-          </div>
-        </div>
-      </div>
-    </div>
+    <!-- 追蹤看板不提供任何篩選／勾選：看板只顯示已追蹤的機票，
+         「選擇」一律留在掃描視角，避免跟「選機票來追蹤」混淆。 -->
 
     <div id="trends-notice" style="margin-bottom:12px"></div>
 
@@ -649,6 +634,14 @@
             <option value="PREMIUM_ECONOMY">豪華經濟艙</option>
             <option value="BUSINESS">商務艙</option>
             <option value="FIRST">頭等艙</option>
+          </select>
+        </div>
+        <div>
+          <label>停靠</label>
+          <select id="m-stops">
+            <option value="ANY">不限</option>
+            <option value="NON_STOP">直飛</option>
+            <option value="ONE_STOP">一次中轉</option>
           </select>
         </div>
         <div>
@@ -797,91 +790,116 @@
     </div>
   </section>
   <!-- ========= 行程規劃 =========
-       四個分頁對應四個真實的問題，順序就是它們被問到的順序。內容全部由
-       ui/js/plan.js 產生 —— 這裡只放骨架與表單，因為這一頁的每個結果都是
-       算出來的，寫死在 HTML 裡的假資料只會在第一次載入時騙人。 -->
+       第一層只問使用者想完成什麼。自然語言是預設入口，三種精準表單放在
+       第二層，既保留能力，也讓第一次使用的人不用先理解整個系統。 -->
   <section id="tab-plan">
-    <div class="page-head">
+    <div class="page-head plan-page-head">
       <div>
-        <div class="eyebrow">PLAN</div>
         <div class="page-title">行程規劃</div>
-        <p class="page-copy">不只是「哪張機票最便宜」，而是什麼時間去、去哪裡、整趟要花多少。請假天數與住宿一起算進來，因為那才是你真正付出的代價。</p>
+        <p class="page-copy">先說你想去哪、何時能走或預算多少。我們會先整理條件，再帶你看最適合的結果。</p>
       </div>
     </div>
 
-    <div class="plan-sub-nav" id="plan-subnav">
-      <button class="btn btn-ghost btn-sm active-view" data-view="ask" onclick="switchPlanView('ask')">說一句話</button>
-      <button class="btn btn-ghost btn-sm" data-view="leave" onclick="switchPlanView('leave')">請假最佳化</button>
-      <button class="btn btn-ghost btn-sm" data-view="discover" onclick="switchPlanView('discover')">目的地推薦</button>
-      <button class="btn btn-ghost btn-sm" data-view="route" onclick="switchPlanView('route')">單一航線</button>
-      <button class="btn btn-ghost btn-sm" data-view="compare" onclick="switchPlanView('compare')">比較</button>
-    </div>
+    <ol class="plan-progress" id="plan-progress" aria-label="規劃進度">
+      <li class="active" data-step="1"><span>1</span><b>整理需求</b></li>
+      <li data-step="2"><span>2</span><b>查看候選</b></li>
+      <li data-step="3"><span>3</span><b>比較並建立</b></li>
+    </ol>
 
     <!-- ---- 說一句話 ---- -->
     <div class="plan-view" data-view="ask">
-      <div class="panel">
-        <div class="panel-title-row">
-          <div>
-            <div class="panel-title">直接講你要什麼</div>
-            <div class="panel-sub">例：「幫我找十月請一天假、五天內、兩萬五以下、從台北直飛的地方」。系統會拆成條件並告訴你它是從哪幾個字看出來的，你確認之後才會真的去查。</div>
-          </div>
-        </div>
-        <div class="nl-box">
-          <textarea id="nl-text" rows="2" placeholder="十月請一天假、五天內、兩萬五以下、從台北直飛的地方"
+      <div class="panel plan-command-panel">
+        <div class="plan-step-label">從這裡開始</div>
+        <div class="panel-title">用一句話描述這趟旅行</div>
+        <div class="panel-sub">日期、預算、天數和目的地不必完整。送出後會先讓你確認條件，不會直接搜尋。</div>
+        <div class="nl-box plan-command-box">
+          <textarea id="nl-text" rows="3" aria-label="描述旅行需求" placeholder="例如：十月從台北出發，請一天假，五天內，預算兩萬五，只看直飛"
                     onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();runParse();}"></textarea>
-          <button class="btn btn-primary" onclick="runParse()">解析</button>
+          <button class="btn btn-primary" onclick="runParse()">整理條件</button>
         </div>
         <div id="nl-notice"></div>
         <div id="nl-result"></div>
-      </div>
-
-      <div class="panel">
-        <div class="panel-title-row">
-          <div>
-            <div class="panel-title">或者從一個情境開始</div>
-            <div class="panel-sub">連假的日期是查表查出來的，官方公布新年度行事曆之後這些按鈕會自動指向新的連假。</div>
-          </div>
+        <div class="plan-entry-actions">
+          <button class="plan-text-action" type="button" onclick="openPlanModes()">我想自己填條件</button>
+          <details class="plan-examples">
+            <summary>查看常見情境</summary>
+            <div class="plan-examples-body">
+              <div id="tpl-notice"></div>
+              <div class="tpl-grid" id="tpl-grid"></div>
+            </div>
+          </details>
         </div>
-        <div id="tpl-notice"></div>
-        <div class="tpl-grid" id="tpl-grid"></div>
       </div>
     </div>
 
+    <div class="plan-mode-shell" id="plan-mode-shell" hidden>
+      <div class="plan-mode-head">
+        <div>
+          <div class="plan-step-label">選擇你的問題</div>
+          <div class="panel-title">這次想先決定什麼？</div>
+        </div>
+        <button class="plan-text-action" type="button" onclick="switchPlanView('ask')">回到一句話規劃</button>
+      </div>
+      <div class="plan-sub-nav" id="plan-subnav" role="tablist" aria-label="行程規劃方式">
+        <button class="plan-mode-btn active-view" role="tab" aria-selected="true" aria-controls="plan-view-leave" data-view="leave" onclick="switchPlanView('leave')">
+          <strong>何時去</strong><span>用最少請假換最多旅行天數</span>
+        </button>
+        <button class="plan-mode-btn" role="tab" aria-selected="false" aria-controls="plan-view-discover" data-view="discover" onclick="switchPlanView('discover')">
+          <strong>去哪裡</strong><span>依日期、預算和偏好找目的地</span>
+        </button>
+        <button class="plan-mode-btn" role="tab" aria-selected="false" aria-controls="plan-view-route" data-view="route" onclick="switchPlanView('route')">
+          <strong>查航線</strong><span>目的地確定，只查合適票價</span>
+        </button>
+      </div>
+
+      <div class="plan-result-toolbar" id="plan-result-toolbar" hidden>
+        <div>
+          <span>目前條件</span>
+          <strong id="plan-result-summary"></strong>
+        </div>
+        <button class="btn btn-ghost btn-sm" type="button" onclick="editPlanCriteria()">修改條件</button>
+      </div>
+
     <!-- ---- 請假最佳化 ---- -->
-    <div class="plan-view" data-view="leave" style="display:none">
+    <div class="plan-view" id="plan-view-leave" role="tabpanel" data-view="leave" style="display:none">
       <div class="panel">
         <div class="panel-title-row">
           <div>
-            <div class="panel-title">請假最佳化</div>
-            <div class="panel-sub">結果依「請幾天假」分組 —— 請 1 天和請 3 天是完全不同的決策，混在一起排序只會讓後者永遠贏。目的地留空就只算日曆，不比價。</div>
+            <div class="panel-title">找最值得出發的日期</div>
+            <div class="panel-sub">目的地可以留空。結果會依請假天數分組，讓不同成本的選項不混在一起。</div>
           </div>
         </div>
-        <div class="form-grid">
+        <div class="form-grid plan-core-fields">
           <div><label>出發地</label><input id="lv-origin" maxlength="3" data-origin-placeholder></div>
-          <div><label>目的地（可留空）</label><input id="lv-dest" maxlength="3" placeholder="NRT"></div>
-          <div><label>從</label><input id="lv-from" type="date"></div>
-          <div><label>到</label><input id="lv-to" type="date"></div>
-          <div><label>最少幾晚</label><input id="lv-nmin" type="number" min="1" max="30" value="3"></div>
-          <div><label>最多幾晚</label><input id="lv-nmax" type="number" min="1" max="30" value="6"></div>
+          <div><label>目的地 <span class="label-optional">選填</span></label><input id="lv-dest" maxlength="3" placeholder="NRT"></div>
+          <div><label>可出發日期</label><input id="lv-from" type="date"></div>
+          <div><label>最晚回程</label><input id="lv-to" type="date"></div>
           <div><label>最多請幾天假</label><input id="lv-maxleave" type="number" min="0" max="20" value="3"></div>
-          <div style="display:flex;align-items:flex-end;padding-bottom:11px">
-            <label class="check-row">
-              <input id="lv-evening" type="checkbox">
-              <span>下班後才飛（出發當天不請假）</span>
-            </label>
+        </div>
+        <details class="plan-advanced">
+          <summary>進階條件</summary>
+          <div class="form-grid plan-advanced-fields">
+            <div><label>最少幾晚</label><input id="lv-nmin" type="number" min="1" max="30" value="3"></div>
+            <div><label>最多幾晚</label><input id="lv-nmax" type="number" min="1" max="30" value="6"></div>
+            <div><label>幾個人</label><input id="lv-adults" type="number" min="1" max="12" value="2"></div>
+            <div><label>幾間房</label><input id="lv-rooms" type="number" min="1" max="6" value="1"></div>
+            <div class="full">
+              <label class="check-row">
+                <input id="lv-evening" type="checkbox">
+                <span>下班後才飛，出發當天不請假</span>
+              </label>
+            </div>
           </div>
-        </div>
-
-        <div class="leave-value">
-          <label for="lv-value">我的一天特休值</label>
-          <input id="lv-value" type="range" min="0" max="12000" step="500" value="4000"
-                 oninput="leaveValueLabel()" onchange="runLeave()">
-          <span class="v" id="lv-value-out">NT$4,000</span>
-          <span class="why">這個數字決定「便宜一萬一但要多請一天假」到底划不划算。把假折成錢之後，價格與假期才能放在同一個尺度上比較 —— 而折算率是你的，不是這個程式替你決定的。</span>
-        </div>
-
-        <div style="display:flex;gap:8px">
-          <button class="btn btn-primary" onclick="runLeave()">算給我看</button>
+          <div class="leave-value">
+            <label for="lv-value">一天特休對你的價值</label>
+            <input id="lv-value" type="range" min="0" max="12000" step="500" value="4000"
+                   oninput="leaveValueLabel()">
+            <span class="v" id="lv-value-out">NT$4,000</span>
+            <span class="why">用來比較便宜機票和多請一天假之間的取捨。</span>
+          </div>
+        </details>
+        <div class="plan-submit-row">
+          <button class="btn btn-primary" id="btn-lv-search" onclick="runLeave()">算給我看</button>
         </div>
         <div id="lv-notice"></div>
       </div>
@@ -889,119 +907,165 @@
     </div>
 
     <!-- ---- 目的地推薦 ---- -->
-    <div class="plan-view" data-view="discover" style="display:none">
+    <div class="plan-view" id="plan-view-discover" role="tabpanel" data-view="discover" style="display:none">
       <div class="panel">
         <div class="panel-title-row">
           <div>
-            <div class="panel-title">我不知道要去哪</div>
-            <div class="panel-sub">回傳 3–5 個，每一個都在某一個面向上真的最好（最便宜／天氣最穩／航班最多／飛最近）。沒有通過篩選的城市會附上被刷掉的理由。</div>
+            <div class="panel-title">找適合這趟旅行的目的地</div>
+            <div class="panel-sub">先用日期、天數和預算縮小範圍，再用偏好做細選。</div>
           </div>
         </div>
-        <div class="form-grid">
+        <div class="form-grid plan-core-fields">
           <div><label>出發地</label><input id="ds-origin" maxlength="3" data-origin-placeholder></div>
-          <div><label>從</label><input id="ds-from" type="date"></div>
-          <div><label>到</label><input id="ds-to" type="date"></div>
+          <div><label>可出發日期</label><input id="ds-from" type="date"></div>
+          <div><label>最晚回程</label><input id="ds-to" type="date"></div>
           <div><label>玩幾晚</label><input id="ds-nights" type="number" min="1" max="30" value="4"></div>
           <div><label>預算 TWD</label><input id="ds-budget" type="number" placeholder="25000"></div>
-          <div><label>幾個人</label><input id="ds-adults" type="number" min="1" max="12" value="2"></div>
-          <div><label>最長飛行時數</label><input id="ds-hours" type="number" step="0.5" placeholder="5"></div>
-          <div><label>花費風格</label><select id="ds-style"></select></div>
-          <div class="full" style="display:flex;gap:18px;flex-wrap:wrap">
-            <label class="check-row">
-              <input id="ds-budget-total" type="checkbox" checked>
-              <span>預算是整趟總額（含住宿與當地花費），不是只有機票</span>
-            </label>
-            <label class="check-row">
-              <input id="ds-nonstop" type="checkbox">
-              <span>只要有查證過直飛的</span>
-            </label>
-          </div>
-          <div class="full"><label>想看什麼</label><div class="opt-chips" id="ds-tags"></div></div>
-          <div class="full"><label>同行對象</label><div class="opt-chips" id="ds-suits"></div></div>
         </div>
-        <button class="btn btn-primary" onclick="runDiscover()">找給我看</button>
+        <details class="plan-advanced">
+          <summary>進階條件與旅行偏好</summary>
+          <div class="form-grid plan-advanced-fields">
+            <div><label>幾個人</label><input id="ds-adults" type="number" min="1" max="12" value="2"></div>
+            <div><label>幾間房</label><input id="ds-rooms" type="number" min="1" max="6" value="1"></div>
+            <div><label>最長飛行時數</label><input id="ds-hours" type="number" step="0.5" placeholder="5"></div>
+            <div><label>花費風格</label><select id="ds-style"></select></div>
+            <div class="full plan-check-stack">
+              <label class="check-row">
+                <input id="ds-budget-total" type="checkbox" checked>
+                <span>預算含住宿與當地花費</span>
+              </label>
+              <label class="check-row">
+                <input id="ds-nonstop" type="checkbox">
+                <span>只看已確認有直飛的目的地</span>
+              </label>
+            </div>
+            <div class="full"><label>想看什麼</label><div class="opt-chips" id="ds-tags"></div></div>
+            <div class="full"><label>同行對象</label><div class="opt-chips" id="ds-suits"></div></div>
+          </div>
+        </details>
+        <div class="plan-submit-row"><button class="btn btn-primary" id="btn-ds-search" onclick="runDiscover()">推薦目的地</button></div>
         <div id="ds-notice"></div>
       </div>
       <div id="ds-result"></div>
     </div>
 
     <!-- ---- 單一航線 ---- -->
-    <div class="plan-view" data-view="route" style="display:none">
+    <div class="plan-view" id="plan-view-route" role="tabpanel" data-view="route" style="display:none">
       <div class="panel">
         <div class="panel-title-row">
           <div>
-            <div class="panel-title">已經知道要飛哪一條</div>
-            <div class="panel-sub">日期固定、目的地固定的時候，問題只剩「這班多少錢」。情境模板裡的商務艙與探親會把條件帶到這裡，不用跳出這一頁。</div>
+            <div class="panel-title">查一條確定的航線</div>
+            <div class="panel-sub">先填目的地和日期。艙等、轉機與排序可以再調整。</div>
           </div>
         </div>
-        <div class="form-grid">
+        <div class="form-grid plan-core-fields">
           <div><label>出發地</label><input id="rt-origin" maxlength="3" data-origin-placeholder></div>
           <div><label>目的地</label><input id="rt-dest" maxlength="3" placeholder="NRT"
                    onkeydown="if(event.key==='Enter'){event.preventDefault();runRoute();}"></div>
           <div><label>出發日期</label><input id="rt-date" type="date"></div>
-          <div><label>回程日期（可留空）</label><input id="rt-return" type="date"></div>
-          <div>
-            <label>艙等</label>
-            <select id="rt-cabin">
-              <option value="ECONOMY">經濟艙</option>
-              <option value="PREMIUM_ECONOMY">豪華經濟艙</option>
-              <option value="BUSINESS">商務艙</option>
-              <option value="FIRST">頭等艙</option>
-            </select>
-          </div>
-          <div>
-            <label>停靠</label>
-            <select id="rt-stops">
-              <option value="ANY">不限</option>
-              <option value="NON_STOP">直飛</option>
-              <option value="ONE_STOP">一次中轉</option>
-            </select>
-          </div>
-          <div>
-            <label>排序</label>
-            <select id="rt-sort" onchange="rerenderSearchResults()">
-              <option value="price">價格低到高</option>
-              <option value="departure">出發時間早到晚</option>
-            </select>
-          </div>
+          <div><label>回程日期 <span class="label-optional">選填</span></label><input id="rt-return" type="date"></div>
         </div>
-        <button class="btn btn-primary" id="btn-rt-search" onclick="runRoute()">搜尋最低票價</button>
+        <details class="plan-advanced">
+          <summary>同行人數、艙等與轉機</summary>
+          <div class="form-grid plan-advanced-fields">
+            <div><label>幾個人</label><input id="rt-adults" type="number" min="1" max="12" value="2"></div>
+            <div><label>幾間房</label><input id="rt-rooms" type="number" min="1" max="6" value="1"></div>
+            <div>
+              <label>艙等</label>
+              <select id="rt-cabin">
+                <option value="ECONOMY">經濟艙</option>
+                <option value="PREMIUM_ECONOMY">豪華經濟艙</option>
+                <option value="BUSINESS">商務艙</option>
+                <option value="FIRST">頭等艙</option>
+              </select>
+            </div>
+            <div>
+              <label>停靠</label>
+              <select id="rt-stops">
+                <option value="ANY">不限</option>
+                <option value="NON_STOP">直飛</option>
+                <option value="ONE_STOP">一次中轉</option>
+              </select>
+            </div>
+            <div>
+              <label>排序</label>
+              <select id="rt-sort" onchange="rerenderSearchResults()">
+                <option value="price">價格低到高</option>
+                <option value="departure">出發時間早到晚</option>
+              </select>
+            </div>
+          </div>
+        </details>
+        <div class="plan-submit-row"><button class="btn btn-primary" id="btn-rt-search" onclick="runRoute()">搜尋票價</button></div>
         <div id="rt-notice"></div>
       </div>
       <div id="rt-result"></div>
     </div>
 
     <!-- ---- 比較 ---- -->
-    <div class="plan-view" data-view="compare" style="display:none">
+    <div class="plan-view" id="plan-view-compare" role="tabpanel" data-view="compare" style="display:none">
       <div class="panel">
         <div class="panel-title-row">
           <div>
-            <div class="panel-title">比較</div>
-            <div class="panel-sub">不同目的地、不同日期、不同天數都可以混著比 —— 真正的問題常常是「東京五天 vs 福岡六天」，拆成兩個功能就沒有一個能回答。</div>
+            <div class="panel-title">比較不同旅行選項</div>
+            <div class="panel-sub">先加入至少兩個城市與日期，再比較整趟成本。</div>
           </div>
+          <button class="btn btn-ghost btn-sm" type="button" onclick="backToPlanResults()">返回候選方案</button>
         </div>
         <div id="cmp-basket"></div>
-        <div class="form-grid" style="margin-top:14px">
-          <div><label>目的地</label><input id="cmp-dest" maxlength="3" placeholder="KIX"></div>
-          <div><label>出發</label><input id="cmp-depart" type="date"></div>
-          <div><label>回程</label><input id="cmp-return" type="date"></div>
-          <div style="display:flex;align-items:flex-end">
-            <button class="btn btn-ghost" onclick="addManualCompare()">＋ 加入</button>
+        <details class="plan-advanced">
+          <summary>再加一個選項</summary>
+          <div class="form-grid plan-advanced-fields plan-compare-fields">
+            <div><label>目的地</label><input id="cmp-dest" maxlength="3" placeholder="KIX"></div>
+            <div><label>出發</label><input id="cmp-depart" type="date"></div>
+            <div><label>回程</label><input id="cmp-return" type="date"></div>
+            <div class="plan-inline-action">
+              <button class="btn btn-ghost" onclick="addManualCompare()">加入選項</button>
+            </div>
           </div>
-          <div><label>幾個人</label><input id="cmp-adults" type="number" min="1" max="12" value="2"></div>
-          <div><label>幾間房</label><input id="cmp-rooms" type="number" min="1" max="6" value="1"></div>
-          <div><label>花費風格</label>
-            <select id="cmp-style">
-              <option value="saver">省著花</option>
-              <option value="standard" selected>標準</option>
-              <option value="comfort">舒服玩</option>
-            </select></div>
-        </div>
-        <button class="btn btn-primary" onclick="runCompare()">比較整趟成本</button>
+        </details>
+        <details class="plan-advanced">
+          <summary>人數、房間與花費風格</summary>
+          <div class="form-grid plan-advanced-fields">
+            <div><label>幾個人</label><input id="cmp-adults" type="number" min="1" max="12" value="2"></div>
+            <div><label>幾間房</label><input id="cmp-rooms" type="number" min="1" max="6" value="1"></div>
+            <div><label>花費風格</label>
+              <select id="cmp-style">
+                <option value="saver">省著花</option>
+                <option value="standard" selected>標準</option>
+                <option value="comfort">舒服玩</option>
+              </select></div>
+          </div>
+        </details>
+        <div class="plan-submit-row"><button class="btn btn-primary" onclick="runCompare()">比較整趟成本</button></div>
         <div id="cmp-notice"></div>
       </div>
       <div id="cmp-result"></div>
     </div>
+
+    <div class="plan-view" id="plan-view-done" data-view="done" style="display:none">
+      <div class="panel plan-done-panel">
+        <div class="plan-done-mark" aria-hidden="true">✓</div>
+        <div>
+          <div class="panel-title" id="plan-done-title">旅程已建立</div>
+          <div class="panel-sub" id="plan-done-summary"></div>
+          <div class="plan-done-actions">
+            <button class="btn btn-primary" type="button" onclick="openCreatedTrip(true)">開始排當地行程</button>
+            <button class="btn btn-ghost" type="button" onclick="openCreatedTrip(false)">查看旅程</button>
+            <button class="plan-text-action" type="button" onclick="startAnotherPlan()">規劃另一趟</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    </div><!-- /plan-mode-shell -->
+
+    <aside class="plan-shortlist-bar" id="plan-shortlist-bar" aria-live="polite" hidden>
+      <div><strong id="plan-shortlist-count">0</strong> 個候選方案</div>
+      <div class="plan-shortlist-actions">
+        <button class="plan-text-action" type="button" onclick="clearCompareBasket()">清除</button>
+        <button class="btn btn-primary btn-sm" type="button" id="plan-compare-cta" onclick="switchPlanView('compare')">前往比較</button>
+      </div>
+    </aside>
   </section>
 
   <!-- ========= 我的旅程 =========
@@ -1023,6 +1087,7 @@
             <div class="panel-title">需要你動作的事</div>
             <div class="panel-sub">每一則都說得出「為什麼是今天通知」。說不出來的就不會出現在這裡 —— 每天丟一則日常報價，代價是你會學會忽略這個頻道。</div>
           </div>
+          <span class="sig-count" id="trips-signal-count" hidden></span>
         </div>
         <div id="trips-signals"></div>
       </div>
@@ -1116,6 +1181,7 @@
 <script src="ui/js/plan.js"></script>
 <script src="ui/js/trips.js"></script>
 <script src="ui/js/itinerary-map.js"></script>
+<script src="ui/js/itinerary-livemap.js"></script>
 <script src="ui/js/itinerary-view.js"></script>
 <script src="ui/js/itinerary.js"></script>
 <script src="ui/js/usage.js"></script>

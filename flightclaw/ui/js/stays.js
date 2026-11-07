@@ -152,9 +152,12 @@ async function ensureStayBands(combos) {
 /* 四個檢視一起重畫。分開重畫就會出現「列表說 2/4 最便宜、日曆說 2/11 最便宜」。 */
 function repaintCostViews() {
   const deals = applyStayCost(_currentDeals);
+  const tableDeals = typeof isBoardScope === 'function' && !isBoardScope()
+    && typeof _currentTableDeals !== 'undefined' && _currentTableDeals.length
+    ? applyStayCost(_currentTableDeals) : deals;
   renderCalendar(deals, _trendsMonths);
   setMapData({ top_deals: deals, monthly_summary: applyStayCost(_currentMonthly || []) });
-  renderDealsTable(deals);
+  renderDealsTable(tableDeals);
   if (typeof isBoardScope === 'function' && isBoardScope()) {
     if (typeof renderBoardChart === 'function') renderBoardChart(_trackedAllFlights || []);
   } else {
@@ -597,9 +600,9 @@ function searchFlightLegsHtml(flight) {
     </div>`).join('');
 }
 
-function prefillSelectedFlightTrack(origin, dest, date, ret, cabin) {
+function prefillSelectedFlightTrack(origin, dest, date, ret, cabin, stops) {
   closeDrawer();
-  prefillTrack(origin, dest, date, ret, cabin);
+  prefillTrack(origin, dest, date, ret, cabin, stops);
 }
 
 async function openSearchFlightStay(selectionKey) {
@@ -647,7 +650,7 @@ async function openSearchFlightStay(selectionKey) {
       <div class="selected-trip-legs">${searchFlightLegsHtml(flight)}</div>
       <div class="selected-trip-actions">
         ${flight.booking_url ? `<a href="${flight.booking_url}" target="_blank" rel="noopener" class="btn btn-ghost btn-sm">訂這班 ↗</a>` : ''}
-        <button class="btn btn-track btn-sm" onclick="prefillSelectedFlightTrack('${params.origin}','${params.dest}','${params.date}','${params.ret}','${params.cabin}')">＋ 追蹤機票</button>
+        <button class="btn btn-track btn-sm" onclick="prefillSelectedFlightTrack('${params.origin}','${params.dest}','${params.date}','${params.ret}','${params.cabin}','${params.stops||'ANY'}')">＋ 追蹤機票</button>
       </div>
     </div>
 
@@ -700,7 +703,12 @@ function updateStayFilterSummary() {
     breakfast ? '含早餐' : null,
   ].filter(Boolean);
   const activeSummary = document.getElementById('stay-filter-active-summary');
-  if (activeSummary) activeSummary.textContent = active.length ? active.join('、') : '目前不設偏好限制';
+  const hotel = stayHotelQuery();
+  if (activeSummary) {
+    activeSummary.textContent = hotel
+      ? `指名搜尋「${hotel}」・偏好只排序不排除`
+      : (active.length ? active.join('、') : '目前不設偏好限制');
+  }
 }
 
 function resetStayFilters() {
@@ -718,6 +726,211 @@ function resetStayFilters() {
   if (freeCancel) freeCancel.checked = true;
   if (breakfast) breakfast.checked = false;
   updateStayFilterSummary();
+}
+
+// ---------- 目的地城市 combobox ----------
+// 取代原生 <input list> + <datalist>：iOS Safari 幾乎不畫 datalist 建議清單、
+// 無法依地區分組、標不出比對到的字串，觸控熱區也吃系統預設沒得調。
+// 這裡是純前端過濾（152 個城市全部常駐記憶體），不需要 debounce。
+
+const CITY_RECENT_KEY = 'flightclaw_stay_recent_cities';
+let _cityIndex = [];             // 展平＋排序過的城市陣列，建一次重複用
+let _cityListOpen = false;
+let _cityActiveIndex = -1;
+let _cityVisibleOptions = [];    // 目前畫出來、可用方向鍵走訪的城市，依畫面順序
+
+function cityRecentCodes() {
+  try { return JSON.parse(localStorage.getItem(CITY_RECENT_KEY) || '[]'); }
+  catch (e) { return []; }
+}
+
+function cityRecentPush(code) {
+  try {
+    const list = cityRecentCodes().filter(c => c !== code);
+    list.unshift(code);
+    localStorage.setItem(CITY_RECENT_KEY, JSON.stringify(list.slice(0, 5)));
+  } catch (e) { /* 私密模式或存滿了就算了，不擋選城市 */ }
+}
+
+function buildCityIndex() {
+  _cityIndex = Object.values(_cityMeta).sort((a, b) =>
+    (a.region || '').localeCompare(b.region || '', 'zh-Hant') ||
+    (a.name || '').localeCompare(b.name || '', 'zh-Hant'));
+}
+
+function cityMatches(city, q) {
+  if (!q) return true;
+  const needle = q.toLowerCase();
+  return (city.name || '').toLowerCase().includes(needle)
+    || (city.name_en || '').toLowerCase().includes(needle)
+    || (city.code || '').toLowerCase().includes(needle)
+    || (city.region || '').toLowerCase().includes(needle);
+}
+
+function cityHighlight(text, q) {
+  if (!q || !text) return escapeHtml(text || '');
+  const idx = text.toLowerCase().indexOf(q.toLowerCase());
+  if (idx === -1) return escapeHtml(text);
+  return escapeHtml(text.slice(0, idx))
+    + '<span class="cc-hl">' + escapeHtml(text.slice(idx, idx + q.length)) + '</span>'
+    + escapeHtml(text.slice(idx + q.length));
+}
+
+function renderCityOption(city, q, index) {
+  return `<li class="city-combobox-option" role="option" id="cc-opt-${index}"
+    data-code="${escapeHtml(city.code)}" aria-selected="false">
+    <span class="cc-name">
+      <span>${cityHighlight(city.name, q)}</span>
+      ${city.name_en ? `<span class="cc-en">${cityHighlight(city.name_en, q)}</span>` : ''}
+    </span>
+    <span class="cc-code">${escapeHtml(city.code)}</span>
+  </li>`;
+}
+
+function renderCityList(query) {
+  const list = document.getElementById('stay-city-listbox');
+  const box = document.getElementById('city-combobox');
+  const input = document.getElementById('st-city');
+  if (!list || !box || !input) return;
+  const q = (query || '').trim();
+
+  const sections = [];   // { label: string|null, cities: [] }
+  if (!q) {
+    const recent = cityRecentCodes().map(code => _cityMeta[code]).filter(Boolean);
+    if (recent.length) sections.push({ label: '最近查詢', cities: recent });
+  }
+  const recentCodes = new Set((sections[0]?.cities || []).map(c => c.code));
+  const matches = _cityIndex.filter(c => cityMatches(c, q) && !recentCodes.has(c.code));
+
+  if (q) {
+    if (matches.length) sections.push({ label: null, cities: matches });
+  } else {
+    let group = null;
+    matches.forEach(c => {
+      const label = c.region || '其他';
+      if (!group || group.label !== label) { group = { label, cities: [] }; sections.push(group); }
+      group.cities.push(c);
+    });
+  }
+
+  _cityVisibleOptions = [];
+  if (!sections.length) {
+    list.innerHTML = `<li class="city-combobox-empty"><b>找不到「${escapeHtml(q)}」</b>仍可直接送出這個名稱查詢，或試試城市代碼／英文名</li>`;
+  } else {
+    list.innerHTML = sections.map(sec => {
+      const head = sec.label ? `<li class="city-combobox-group" role="presentation">${escapeHtml(sec.label)}</li>` : '';
+      const rows = sec.cities.map(c => renderCityOption(c, q, _cityVisibleOptions.push(c) - 1)).join('');
+      return head + rows;
+    }).join('');
+  }
+
+  list.hidden = false;
+  box.classList.add('is-open');
+  input.setAttribute('aria-expanded', 'true');
+  _cityListOpen = true;
+  _cityActiveIndex = -1;
+  updateCityActiveDescendant();
+}
+
+function closeCityList() {
+  const list = document.getElementById('stay-city-listbox');
+  const box = document.getElementById('city-combobox');
+  const input = document.getElementById('st-city');
+  if (list) list.hidden = true;
+  if (box) box.classList.remove('is-open');
+  if (input) {
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+  }
+  _cityListOpen = false;
+  _cityActiveIndex = -1;
+}
+
+function updateCityActiveDescendant() {
+  const input = document.getElementById('st-city');
+  const list = document.getElementById('stay-city-listbox');
+  if (!list || !input) return;
+  list.querySelectorAll('.city-combobox-option').forEach((el, i) => {
+    const active = i === _cityActiveIndex;
+    el.classList.toggle('is-active', active);
+    el.setAttribute('aria-selected', String(active));
+  });
+  if (_cityActiveIndex >= 0) {
+    input.setAttribute('aria-activedescendant', `cc-opt-${_cityActiveIndex}`);
+    list.querySelector(`#cc-opt-${_cityActiveIndex}`)?.scrollIntoView({ block: 'nearest' });
+  } else {
+    input.removeAttribute('aria-activedescendant');
+  }
+}
+
+function moveCityActive(delta) {
+  if (!_cityListOpen) { renderCityList(document.getElementById('st-city')?.value); return; }
+  if (!_cityVisibleOptions.length) return;
+  const n = _cityVisibleOptions.length;
+  _cityActiveIndex = ((_cityActiveIndex + delta) % n + n) % n;
+  updateCityActiveDescendant();
+}
+
+function selectCity(city) {
+  const input = document.getElementById('st-city');
+  if (!input || !city) return;
+  input.value = city.name;
+  cityRecentPush(city.code);
+  closeCityList();
+  updateCityClearButton();
+  input.focus();
+}
+
+function updateCityClearButton() {
+  const input = document.getElementById('st-city');
+  const clearBtn = document.getElementById('st-city-clear');
+  if (clearBtn) clearBtn.hidden = !(input && input.value);
+}
+
+let _cityComboboxInited = false;
+function initCityCombobox() {
+  if (_cityComboboxInited) return;
+  const input = document.getElementById('st-city');
+  const list = document.getElementById('stay-city-listbox');
+  const box = document.getElementById('city-combobox');
+  const clearBtn = document.getElementById('st-city-clear');
+  if (!input || !list || !box) return;
+  _cityComboboxInited = true;
+
+  input.addEventListener('input', () => {
+    updateCityClearButton();
+    renderCityList(input.value);
+  });
+  input.addEventListener('focus', () => renderCityList(input.value));
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); moveCityActive(1); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); moveCityActive(-1); }
+    else if (e.key === 'Enter') {
+      if (_cityListOpen && _cityActiveIndex >= 0) {
+        e.preventDefault();
+        selectCity(_cityVisibleOptions[_cityActiveIndex]);
+      }
+    } else if (e.key === 'Escape') {
+      if (_cityListOpen) { e.preventDefault(); closeCityList(); }
+    }
+  });
+  // mousedown（不是 click）：先選城市再讓 input blur，不然 blur 會搶在 click 前把清單關掉。
+  list.addEventListener('mousedown', (e) => {
+    const li = e.target.closest('.city-combobox-option');
+    if (!li) return;
+    e.preventDefault();
+    selectCity(_cityMeta[li.dataset.code]);
+  });
+  clearBtn?.addEventListener('click', () => {
+    input.value = '';
+    updateCityClearButton();
+    input.focus();
+    renderCityList('');
+  });
+  document.addEventListener('click', (e) => {
+    if (_cityListOpen && !box.contains(e.target)) closeCityList();
+  });
+  updateCityClearButton();
 }
 
 async function loadStayTab() {
@@ -739,16 +952,12 @@ async function loadStayTab() {
     _stayTabInited = true;
     const adults = document.getElementById('st-adults');
     if (adults && STAY.adults) adults.value = String(STAY.adults);
-    // 城市自動完成：值是中文名（API 與 stayCityOf 都認得），label 帶代碼。
-    const dl = document.getElementById('stay-city-options');
-    if (dl) {
-      dl.innerHTML = Object.values(_cityMeta)
-        .sort((a, b) => (a.region || '').localeCompare(b.region || ''))
-        .map(c => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.code)}${c.name_en ? ' · ' + escapeHtml(c.name_en) : ''}</option>`)
-        .join('');
-    }
+    // 城市選單：值是中文名（API 與 stayCityOf 都認得），自訂 combobox 見下方。
+    buildCityIndex();
+    initCityCombobox();
+    initStayHotelField();
     ['st-checkin', 'st-checkout', 'st-adults', 'st-budget', 'st-min-rating',
-     'st-min-stars', 'st-free-cancel', 'st-breakfast'].forEach(id => {
+     'st-min-stars', 'st-free-cancel', 'st-breakfast', 'st-hotel'].forEach(id => {
       const field = document.getElementById(id);
       if (field) {
         field.addEventListener('input', updateStayFilterSummary);
@@ -777,8 +986,30 @@ async function refreshStayTabTracks() {
   } catch (e) { /* 列表失敗不擋搜尋 */ }
 }
 
+/* 指定旅館欄位：只是一個輸入框加一個清除鈕，但它決定 doStaySearch 走哪條路，
+   所以清空時要立刻把摘要改回「城市搜尋」——否則使用者會以為還在指名模式。 */
+function initStayHotelField() {
+  const input = document.getElementById('st-hotel');
+  const clear = document.getElementById('st-hotel-clear');
+  if (!input || !clear) return;
+  const sync = () => { clear.hidden = !input.value.trim(); };
+  input.addEventListener('input', sync);
+  clear.addEventListener('click', () => {
+    input.value = '';
+    sync();
+    updateStayFilterSummary();
+    input.focus();
+  });
+  sync();
+}
+
+function stayHotelQuery() {
+  return (document.getElementById('st-hotel')?.value || '').trim();
+}
+
 async function doStaySearch() {
   const cityInput = (document.getElementById('st-city').value || '').trim();
+  const hotel = stayHotelQuery();
   const checkin = document.getElementById('st-checkin').value;
   const checkout = document.getElementById('st-checkout').value;
   const adults = Number(document.getElementById('st-adults').value || STAY.adults || 2);
@@ -791,7 +1022,9 @@ async function doStaySearch() {
   const host = document.getElementById('stay-tab-results');
 
   if (!cityInput || !checkin || !checkout) {
-    if (notice) notice.innerHTML = '<div class="stay-note">請填寫城市、入住與退房日期。</div>';
+    if (notice) notice.innerHTML = hotel
+      ? '<div class="stay-note">指定旅館也需要城市與日期：城市決定這間存在哪個市場、也才能加入追蹤。</div>'
+      : '<div class="stay-note">請填寫城市、入住與退房日期。</div>';
     return;
   }
   if (checkout <= checkin) {
@@ -801,7 +1034,7 @@ async function doStaySearch() {
   if (notice) notice.innerHTML = '';
   if (host) {
     host.setAttribute('aria-busy', 'true');
-    host.innerHTML = staySearchSkeleton();
+    host.innerHTML = staySearchSkeleton(hotel);
   }
   setLoading('btn-stay-search', true);
 
@@ -809,15 +1042,19 @@ async function doStaySearch() {
     await ensureStayReference();
     // stayCityOf 認得代碼／機場／名字；都認不得就原字串丟給 API 解析。
     const city = stayCityOf(cityInput.toUpperCase()) || cityInput;
-    const body = {
-      city, checkin, checkout, adults, limit: 9,
-      budget_nightly: budget,
-      min_rating: minRating,
-      min_stars: minStars,
-      free_cancel: freeCancel,
-      breakfast,
-    };
-    const res = await fetch(`${API}/api/stays/search`, {
+    // 指名搜尋走另一個端點：那邊的偏好只排序不排除，所以這裡也不送篩選條件 ——
+    // 送了會讓人以為「查不到」是被自己的預算擋掉的。
+    const body = hotel
+      ? { query: hotel, city, checkin, checkout, adults, limit: 9 }
+      : {
+          city, checkin, checkout, adults, limit: 9,
+          budget_nightly: budget,
+          min_rating: minRating,
+          min_stars: minStars,
+          free_cancel: freeCancel,
+          breakfast,
+        };
+    const res = await fetch(`${API}/api/stays/search${hotel ? '/by-name' : ''}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
@@ -825,6 +1062,7 @@ async function doStaySearch() {
     if (!res.ok) throw new Error(data.detail?.error || data.detail || res.statusText);
     _stayTabLastResult = { data, checkin, checkout };
     renderStayTabResults(data, checkin, checkout);
+    if (notice) notice.innerHTML = stayNameSearchNotice(data);
   } catch (e) {
     if (host) host.innerHTML = '';
     if (notice) notice.innerHTML = `<div class="stay-note">查價失敗：${escapeHtml(e.message)}</div>`;
@@ -834,7 +1072,43 @@ async function doStaySearch() {
   }
 }
 
-function staySearchSkeleton() {
+/* 指名搜尋的結果說明。分成三種話，因為它們要使用者做的事不一樣：
+   找到了 → 看報價；找到但不只一間 → 自己認一下；一間都沒對上 → 換個寫法或確認城市。 */
+function stayNameSearchNotice(data) {
+  if (!data || data.mode !== 'name') return '';
+  const query = escapeHtml(data.query || '');
+  if (data.via_known_property) {
+    return Number(data.fetched || 0) === 0
+      ? `<div class="stay-note">「${query}」是你之前查過的那間，這次直接問了它的房價頁：這幾天沒有回傳可訂的房型。` +
+        '這不一定代表客滿（也可能是人數不符），換日期或人數再試一次。</div>'
+      : `<div class="stay-note">直接查了你之前查過的「${query}」的房價頁 —— 房型、人數、餐食與退款條款以那一頁為準，比搜尋卡完整。</div>`;
+  }
+  if (!data.matched) {
+    // 來源的第一張卡是它對這個名字的答案。中英文譯名不同時（「Hotel Granvia
+    // Kyoto」→「京都格蘭比亞大酒店」）逐字比對永遠是 0，所以問使用者、不假裝命中。
+    const pick = data.provider_pick
+      ? `訂房來源把「${escapeHtml(data.provider_pick)}」排在第一個 —— 中英文譯名不同時常是同一間，請自己確認再追蹤。`
+      : '';
+    return `<div class="stay-note">沒有名稱直接對得上「${query}」的住宿。${pick}` +
+      '也可能是這幾天它沒有開放訂房（查不到的飯店不會出現在結果裡）；換個寫法、換日期或確認城市，都值得再試一次。</div>';
+  }
+  const band = data.band_used ? '' : '（這組日期還沒有可信的市場價格帶，想比貴不貴可以再跑一次城市搜尋）';
+  return `<div class="stay-note">以旅館名稱搜尋「${query}」：找到 ${data.matched} 間名稱相符。` +
+    `偏好條件在指名搜尋只影響排序理由，不會把你指定的那間排除掉。${escapeHtml(band)}</div>`;
+}
+
+function staySearchSkeleton(hotel) {
+  if (hotel) {
+    return `<div class="stay-loading-shell" role="status">
+      <div class="stay-loading-copy">
+        <span class="spinner" aria-hidden="true"></span>
+        <div><b>正在查「${escapeHtml(hotel)}」</b><span>向訂房來源要這間的房價與取消條款，約 30–60 秒。</span></div>
+      </div>
+      <div class="stay-skeleton-grid" aria-hidden="true">
+        ${[1, 2].map(() => `<div class="stay-skeleton-card"><i></i><i></i><i></i><i></i></div>`).join('')}
+      </div>
+    </div>`;
+  }
   return `<div class="stay-loading-shell" role="status">
     <div class="stay-loading-copy">
       <span class="spinner" aria-hidden="true"></span>
@@ -1369,7 +1643,7 @@ function _renderStayDetailChart(panel, history) {
       datasets: [{
         label: '每晚（TWD）',
         data: history.map(h => h.price_twd != null ? h.price_twd : h.price),
-        borderColor: '#2563EB',
+        borderColor: themeColor('--blue', '#2563EB'),
         backgroundColor: 'rgba(37,99,235,.08)',
         fill: true, tension: .25, pointRadius: 3,
       }],

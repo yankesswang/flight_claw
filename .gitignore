@@ -20,6 +20,9 @@ flightclaw/data/tracked.json
 # OS
 .DS_Store
 
+# Local structural code index (regenerated with `codegraph init -i`)
+.codegraph/
+
 # 世界地圖底圖的原始 TopoJSON 快取（build_world_map.py 會自己重抓）
 scripts/.cache/
 

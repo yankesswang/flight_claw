@@ -124,6 +124,30 @@ class TypeFilter(unittest.TestCase):
 
 
 class Generation(Fakes):
+    def test_prompt_requests_rich_but_non_factual_recommendations(self):
+        self.assertIn("2 到 3 句", itinerary_agent._SYSTEM_PLACES)
+        self.assertIn("60 到 120 個中文字", itinerary_agent._SYSTEM_PLACES)
+        self.assertIn("不要編年份", itinerary_agent._SYSTEM_PLACES)
+
+    def test_the_same_google_place_is_not_added_on_two_days(self):
+        trip_id = self.make_trip()
+        self.proposal = {"days": [
+            {"day": 1, "places": [{"name": "同一座教堂", "query": "day one"}]},
+            {"day": 2, "places": [{"name": "另一個譯名", "query": "day two"}]},
+        ]}
+        same = place("聖奧古斯丁")
+        self.results = {"day one": same, "day two": same}
+
+        result = itinerary_agent.generate(
+            trip_id, places_per_day=1, fill_meals=False)
+        matches = [item for day in result["plan"]["days"]
+                   for item in day["items"] + day["overflow"]
+                   if item.get("place_id") == "ChIJ_聖奧古斯丁"]
+
+        self.assertEqual(len(matches), 1)
+        self.assertTrue(any("這趟旅程已經排過" in m.get("reason", "")
+                            for m in result["missing"]))
+
     def test_it_fills_the_days_and_schedules_them(self):
         trip_id = self.make_trip()
         self.proposal = {"days": [
@@ -392,6 +416,108 @@ class ItDoesNotClobberWhatTheUserDid(Fakes):
         self.assertIn("釘住的", names)
         self.assertNotIn("沒釘的", names)
         self.assertIn("AI 的", names)
+
+
+class WhenTheSearchLayerIsBroken(Fakes):
+    """搜尋層整個回空的時候，這一輪要**停下來並且講出來**。
+
+    2026-08-28 的真跑：一趟大阪 17 天，連按兩次「幫我排」，兩次都送滿 150 次
+    searchText、兩次都是 0 個結果、兩次都寫下 `status=done`、`error` 空白。
+    帳本上是 300 次成功呼叫，畫面上是一份空行程和一句綠色的「排好 0 個地方」。
+
+    這裡守的就是那三件事：連續回空要中止、回空要跟命中分開記、
+    一個地方都沒排進去不准叫成功。
+    """
+
+    def test_a_streak_of_empty_searches_stops_the_run(self):
+        """連續回空到上限就停 —— 而且理由要說是搜尋壞了，不是這幾個地方查無。"""
+        trip_id = self.make_trip("2026-11-05", "2026-11-14")
+        self.shape = {
+            "districts": [{"name": "舊城區", "query": "d1"}],
+            "excursions": [{"name": f"遠一點{i}", "query": f"e{i}",
+                            "est_one_way_min": 30}
+                           for i in range(itinerary_agent.EMPTY_STREAK_MAX)],
+        }
+        self.results = {}                      # 每一次搜尋都回空
+
+        with self.assertRaises(itinerary_agent.GenerateError) as caught:
+            itinerary_agent.generate(trip_id)
+        self.assertIn("搜尋那一層壞了", str(caught.exception))
+
+        # 而且畫面看得到：那一列是 failed，不是 done。
+        progress = itinerary.progress(trip_id)
+        self.assertEqual(progress["status"], "failed")
+        self.assertIn("搜尋那一層壞了", progress["error"])
+
+    def test_it_stops_long_before_the_budget_is_gone(self):
+        """停在第八次，不是第 150 次。燒完預算再交白卷是上一版的行為。"""
+        trip_id = self.make_trip("2026-11-05", "2026-11-14")
+        self.shape = {"districts": [{"name": "舊城區", "query": "d1"}],
+                      "excursions": [{"name": f"遠一點{i}", "query": f"e{i}",
+                                      "est_one_way_min": 30} for i in range(11)]}
+        self.results = {}
+
+        with self.assertRaises(itinerary_agent.GenerateError):
+            itinerary_agent.generate(trip_id, search_budget=150)
+        # 訊息裡那個數字就是實際送出去的次數 —— 遠小於預算。
+        self.assertLess(itinerary.progress(trip_id)["done"], 20)
+
+    def test_the_streak_also_stops_the_day_by_day_loop(self):
+        """不是只有第一批樞紐查詢有守門 —— 挑地方那個迴圈裡也要停得下來。"""
+        trip_id = self.make_trip("2026-11-05", "2026-11-14")
+        self.shape = {"districts": [{"name": "舊城區", "query": "d1"}],
+                      "excursions": []}      # 不走 _verify_areas 那條路
+        self.proposal = {"days": [
+            {"day": day, "places": [{"name": f"地方{day}-{i}", "query": f"q{day}-{i}"}
+                                    for i in range(4)]}
+            for day in range(1, 11)]}
+        self.results = {}
+
+        with self.assertRaises(itinerary_agent.GenerateError) as caught:
+            itinerary_agent.generate(trip_id)
+        self.assertIn("搜尋那一層壞了", str(caught.exception))
+        self.assertEqual(itinerary.progress(trip_id)["status"], "failed")
+
+    def test_zero_places_is_a_failure_not_a_green_done(self):
+        """一個地方都沒排進去 = failed。**但結果照樣回，理由不准被丟掉。**"""
+        trip_id = self.make_trip()
+        self.proposal = {"days": [{"day": 1, "places": [
+            {"name": "查不到的地方", "query": "q"}]}]}
+        self.results = {}
+
+        result = itinerary_agent.generate(trip_id)
+        self.assertTrue(result["failed"])
+        self.assertIn("一個地方都沒排進去", result["failed_reason"])
+        # 400 會把這一串一起丟掉，而它正是使用者要看的東西。
+        self.assertTrue(result["missing"])
+
+        progress = itinerary.progress(trip_id)
+        self.assertEqual(progress["status"], "failed")
+        self.assertIn("一個地方都沒排進去", progress["error"])
+
+    def test_empty_searches_are_counted_apart_from_the_bill(self):
+        """帳單是 spent，收穫是 empty。兩個一樣高的時候代表壞掉，不是冷門。"""
+        trip_id = self.make_trip()
+        self.proposal = {"days": [{"day": 1, "places": [
+            {"name": "有的", "query": "a"}, {"name": "沒有的", "query": "b"}]}]}
+        self.results = {"a": place("有的")}
+
+        result = itinerary_agent.generate(trip_id, places_per_day=2)
+        self.assertGreaterEqual(result["search_empty"], 1)
+        # 查無的那幾次一樣被計費，所以 empty 只是 spent 的一部分 ——
+        # 不計費才是說謊，`budget_used` 要一直是帳單上的那個數字。
+        self.assertLess(result["search_empty"], result["budget_used"])
+        self.assertIn("回空", itinerary.progress(trip_id)["note"])
+
+    def test_a_hit_resets_the_streak(self):
+        """零星查無不該中止整輪 —— 模型偶爾給一個不存在的店名是常態。"""
+        budget = itinerary_agent._Budget(150)
+        for _ in range(itinerary_agent.EMPTY_STREAK_MAX - 1):
+            budget.record_empty()
+        budget.record_hit()
+        budget.record_empty()
+        self.assertFalse(budget.searches_broken)
+        self.assertEqual(budget.empty, itinerary_agent.EMPTY_STREAK_MAX)
 
 
 if __name__ == "__main__":

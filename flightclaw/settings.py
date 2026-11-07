@@ -185,6 +185,51 @@ def maps_daily_elements() -> int:
     return max(0, env_int("FLIGHTCLAW_MAPS_DAILY_ELEMENTS", DEFAULT_MAPS_DAILY_ELEMENTS))
 
 
+DEFAULT_WEB_ENRICH_MAX_PAGES = 4
+DEFAULT_WEB_ENRICH_CONCURRENCY = 3
+DEFAULT_WEB_ENRICH_CACHE_DAYS = 30
+DEFAULT_WEB_ENRICH_FAIL_STREAK_MAX = 5
+
+
+def web_enrich_enabled() -> bool:
+    """景點在地資訊補強的總開關。`FLIGHTCLAW_WEB_ENRICH_ENABLED`。
+
+    跟住宿一樣預設關閉，不跟地圖一樣預設開著 —— 這是額外的網路搜尋＋爬取＋
+    LLM 摘要，每個景點都要多花錢多花時間，該是使用者的決定，不是升級的副作用。
+    而且**沒有 `SERPAPI_API_KEY` 就什麼都不會發生**，即使這裡設成開啟。
+    """
+    return env_bool("FLIGHTCLAW_WEB_ENRICH_ENABLED", False)
+
+
+def web_enrich_max_pages() -> int:
+    """每個景點最多抓幾個網頁來源。`FLIGHTCLAW_WEB_ENRICH_MAX_PAGES`。"""
+    return max(1, env_int("FLIGHTCLAW_WEB_ENRICH_MAX_PAGES", DEFAULT_WEB_ENRICH_MAX_PAGES))
+
+
+def web_enrich_concurrency() -> int:
+    """同時抓幾個網頁。`FLIGHTCLAW_WEB_ENRICH_CONCURRENCY`。"""
+    return max(1, env_int("FLIGHTCLAW_WEB_ENRICH_CONCURRENCY", DEFAULT_WEB_ENRICH_CONCURRENCY))
+
+
+def web_enrich_cache_days() -> int:
+    """快取幾天內算新鮮。`FLIGHTCLAW_WEB_ENRICH_CACHE_DAYS`。
+
+    比 `MapsPlaceCache` 的營業時間快取久很多是刻意的：地點不會自己移動，
+    網路上寫過的在地心得也不會每天變。
+    """
+    return max(1, env_int("FLIGHTCLAW_WEB_ENRICH_CACHE_DAYS", DEFAULT_WEB_ENRICH_CACHE_DAYS))
+
+
+def web_enrich_fail_streak_max() -> int:
+    """連續失敗這麼多次就停止這一輪剩下的補強。`FLIGHTCLAW_WEB_ENRICH_FAIL_STREAK_MAX`。
+
+    理由跟 `EMPTY_STREAK_MAX` 一樣：連續壞掉代表這一層本身有問題（額度用完、
+    SerpApi 掛了），不是這幾個景點剛好查無。
+    """
+    return max(1, env_int("FLIGHTCLAW_WEB_ENRICH_FAIL_STREAK_MAX",
+                          DEFAULT_WEB_ENRICH_FAIL_STREAK_MAX))
+
+
 DEFAULT_BIND_HOST = "127.0.0.1"
 DEFAULT_PORT = 543
 

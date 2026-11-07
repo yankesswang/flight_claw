@@ -1,36 +1,74 @@
-import React from 'react';
+import { Ionicons } from '@expo/vector-icons';
+import * as Haptics from 'expo-haptics';
+import React, { useRef } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Pressable,
+  StyleProp,
   StyleSheet,
   Text,
   View,
   ViewStyle,
 } from 'react-native';
-import { color, radius, space, toneFor } from '../theme';
+import { color, radius, shadow, space, toneFor, type } from '../theme';
 
-// ---------- 卡片 ----------
-export function Card({ children, style, onPress }: {
+function tap(style: Haptics.ImpactFeedbackStyle = Haptics.ImpactFeedbackStyle.Light) {
+  Haptics.impactAsync(style).catch(() => {});
+}
+
+// ---------- 按下時輕微縮放的觸控回饋（取代單純 opacity 變化）----------
+export function PressScale({ children, onPress, style, disabled, haptic = true }: {
   children: React.ReactNode;
-  style?: ViewStyle | ViewStyle[];
   onPress?: () => void;
+  style?: StyleProp<ViewStyle>;
+  disabled?: boolean;
+  haptic?: boolean;
 }) {
-  const body = <View style={[s.card, style as ViewStyle]}>{children}</View>;
-  if (!onPress) return body;
+  const scale = useRef(new Animated.Value(1)).current;
+  const animate = (to: number) =>
+    Animated.spring(scale, { toValue: to, useNativeDriver: true, speed: 40, bounciness: 0 }).start();
+  if (!onPress) return <View style={style}>{children}</View>;
+  // 版面樣式（flex/padding/背景）要落在 Pressable 本身才會參與父層 flex 分配；
+  // Animated.View 只負責 scale transform，不能背版面樣式，否則像 flex:1 這種會失效。
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => (pressed ? { opacity: 0.72 } : null)}>
-      {body}
+    <Pressable
+      onPress={() => { if (haptic) tap(); onPress(); }}
+      onPressIn={() => animate(0.97)}
+      onPressOut={() => animate(1)}
+      disabled={disabled}
+      style={style}
+    >
+      <Animated.View style={[{ transform: [{ scale }] }, disabled && { opacity: 0.4 }]}>
+        {children}
+      </Animated.View>
     </Pressable>
   );
 }
 
+// ---------- 卡片 ----------
+export function Card({ children, style, onPress }: {
+  children: React.ReactNode;
+  style?: StyleProp<ViewStyle>;
+  onPress?: () => void;
+}) {
+  const body = <View style={[s.card, style]}>{children}</View>;
+  if (!onPress) return body;
+  return <PressScale onPress={onPress}>{body}</PressScale>;
+}
+
 // ---------- 頁首 ----------
-export function PageHead({ eyebrow, title, copy }: { eyebrow: string; title: string; copy?: string }) {
+export function PageHead({ eyebrow, title, copy, right }: {
+  eyebrow: string; title: string; copy?: string; right?: React.ReactNode;
+}) {
   return (
-    <View style={{ paddingHorizontal: space(5), paddingTop: space(3), paddingBottom: space(4) }}>
-      <Text style={s.eyebrow}>{eyebrow}</Text>
-      <Text style={s.pageTitle}>{title}</Text>
-      {copy ? <Text style={s.pageCopy}>{copy}</Text> : null}
+    <View style={s.headWrap}>
+      <View style={{ flex: 1 }}>
+        <Text style={s.eyebrow}>{eyebrow}</Text>
+        <Text style={s.pageTitle}>{title}</Text>
+        {copy ? <Text style={s.pageCopy}>{copy}</Text> : null}
+      </View>
+      {right}
     </View>
   );
 }
@@ -38,7 +76,10 @@ export function PageHead({ eyebrow, title, copy }: { eyebrow: string; title: str
 export function SectionTitle({ children, right }: { children: React.ReactNode; right?: React.ReactNode }) {
   return (
     <View style={s.sectionRow}>
-      <Text style={s.sectionTitle}>{children}</Text>
+      <View style={s.sectionRowLeft}>
+        <View style={s.sectionTick} />
+        <Text style={s.sectionTitle}>{children}</Text>
+      </View>
       {right}
     </View>
   );
@@ -55,6 +96,18 @@ export function Badge({ signal, label }: { signal?: string | null; label?: strin
   );
 }
 
+// ---------- 小圖示 + 文字（取代 emoji 前綴）----------
+export function IconText({ icon, children, color: fg = color.muted, size = 13 }: {
+  icon: keyof typeof Ionicons.glyphMap; children: React.ReactNode; color?: string; size?: number;
+}) {
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+      <Ionicons name={icon} size={size + 2} color={fg} />
+      <Text style={{ color: fg, fontSize: size, fontWeight: '600' }}>{children}</Text>
+    </View>
+  );
+}
+
 // ---------- 分段切換 ----------
 export function Segmented({ options, value, onChange }: {
   options: { key: string; label: string }[];
@@ -66,13 +119,9 @@ export function Segmented({ options, value, onChange }: {
       {options.map((o) => {
         const active = o.key === value;
         return (
-          <Pressable
-            key={o.key}
-            onPress={() => onChange(o.key)}
-            style={[s.segBtn, active && s.segBtnActive]}
-          >
+          <PressScale key={o.key} onPress={() => onChange(o.key)} style={[s.segBtn, active && s.segBtnActive]}>
             <Text style={[s.segText, active && s.segTextActive]}>{o.label}</Text>
-          </Pressable>
+          </PressScale>
         );
       })}
     </View>
@@ -92,23 +141,29 @@ export function Loading({ label = '載入中…' }: { label?: string }) {
 export function ErrorBox({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
     <View style={s.centerBox}>
-      <Text style={{ fontSize: 32 }}>🛰️</Text>
-      <Text style={[s.centerText, { color: color.inkSoft, fontWeight: '600' }]}>連不上 Flight Claw 後端</Text>
+      <View style={[s.iconCircle, { backgroundColor: color.dangerSoft }]}>
+        <Ionicons name="cloud-offline-outline" size={26} color={color.danger} />
+      </View>
+      <Text style={[s.centerText, { color: color.inkSoft, fontWeight: '700' }]}>連不上 Flight Claw 後端</Text>
       <Text style={s.centerSub}>{message}</Text>
       {onRetry ? (
-        <Pressable onPress={onRetry} style={s.retryBtn}>
+        <PressScale onPress={onRetry} style={s.retryBtn}>
           <Text style={{ color: '#fff', fontWeight: '700' }}>重試</Text>
-        </Pressable>
+        </PressScale>
       ) : null}
     </View>
   );
 }
 
-export function Empty({ emoji = '🪶', title, sub }: { emoji?: string; title: string; sub?: string }) {
+export function Empty({ icon = 'sparkles-outline', title, sub }: {
+  icon?: keyof typeof Ionicons.glyphMap; title: string; sub?: string;
+}) {
   return (
     <View style={s.centerBox}>
-      <Text style={{ fontSize: 32 }}>{emoji}</Text>
-      <Text style={[s.centerText, { color: color.inkSoft, fontWeight: '600' }]}>{title}</Text>
+      <View style={[s.iconCircle, { backgroundColor: color.lineSoft }]}>
+        <Ionicons name={icon} size={26} color={color.muted} />
+      </View>
+      <Text style={[s.centerText, { color: color.inkSoft, fontWeight: '700' }]}>{title}</Text>
       {sub ? <Text style={s.centerSub}>{sub}</Text> : null}
     </View>
   );
@@ -137,7 +192,8 @@ export function Sparkline({ values, height = 42, tint = color.info }: {
             style={{
               flex: 1,
               height: h,
-              borderRadius: 2,
+              borderTopLeftRadius: 2,
+              borderTopRightRadius: 2,
               backgroundColor: i === lastIdx ? tint : isLow ? color.good : color.line,
             }}
           />
@@ -152,9 +208,14 @@ export function KV({ k, v, strong }: { k: string; v: string; strong?: boolean })
   return (
     <View style={s.kvRow}>
       <Text style={s.kvKey}>{k}</Text>
-      <Text style={[s.kvVal, strong && { color: color.ink, fontWeight: '700' }]}>{v}</Text>
+      <Text style={[s.kvVal, strong && { color: color.ink, fontWeight: '800', fontSize: 14.5 }]}>{v}</Text>
     </View>
   );
+}
+
+// ---------- 分隔線 ----------
+export function Divider({ inset = 0 }: { inset?: number }) {
+  return <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: color.line, marginLeft: inset }} />;
 }
 
 const s = StyleSheet.create({
@@ -166,26 +227,25 @@ const s = StyleSheet.create({
     padding: space(4),
     marginHorizontal: space(5),
     marginBottom: space(3),
-    shadowColor: '#1A2432',
-    shadowOpacity: 0.05,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 2,
+    ...shadow.card,
+  },
+  headWrap: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    paddingHorizontal: space(5),
+    paddingTop: space(3),
+    paddingBottom: space(4),
   },
   eyebrow: {
-    color: color.accent,
-    fontSize: 12,
-    fontWeight: '800',
-    letterSpacing: 2.5,
+    color: color.muted,
+    ...type.eyebrow,
   },
   pageTitle: {
     color: color.ink,
-    fontSize: 28,
-    fontWeight: '800',
-    marginTop: 2,
-    letterSpacing: 0.3,
+    ...type.display,
+    marginTop: 3,
   },
-  pageCopy: { color: color.muted, fontSize: 13, marginTop: 6, lineHeight: 19 },
+  pageCopy: { color: color.muted, ...type.caption, marginTop: 6 },
   sectionRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -194,7 +254,9 @@ const s = StyleSheet.create({
     marginTop: space(3),
     marginBottom: space(2.5),
   },
-  sectionTitle: { color: color.ink, fontSize: 17, fontWeight: '800' },
+  sectionRowLeft: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  sectionTick: { width: 4, height: 14, borderRadius: 2, backgroundColor: color.accent },
+  sectionTitle: { color: color.ink, ...type.h2 },
   badge: {
     borderRadius: radius.chip,
     paddingHorizontal: 10,
@@ -204,7 +266,7 @@ const s = StyleSheet.create({
   badgeText: { fontSize: 12, fontWeight: '800' },
   segWrap: {
     flexDirection: 'row',
-    backgroundColor: '#E9EBEF',
+    backgroundColor: color.lineSoft,
     borderRadius: 12,
     padding: 3,
     marginHorizontal: space(5),
@@ -218,15 +280,12 @@ const s = StyleSheet.create({
   },
   segBtnActive: {
     backgroundColor: color.surface,
-    shadowColor: '#1A2432',
-    shadowOpacity: 0.08,
-    shadowRadius: 6,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 2,
+    ...shadow.soft,
   },
   segText: { color: color.muted, fontSize: 14, fontWeight: '600' },
   segTextActive: { color: color.ink, fontWeight: '800' },
   centerBox: { alignItems: 'center', paddingVertical: space(12), paddingHorizontal: space(8), gap: 8 },
+  iconCircle: { width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center', marginBottom: 4 },
   centerText: { color: color.muted, fontSize: 15 },
   centerSub: { color: color.faint, fontSize: 13, textAlign: 'center', lineHeight: 19 },
   retryBtn: {
@@ -239,7 +298,7 @@ const s = StyleSheet.create({
   kvRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    paddingVertical: 7,
+    paddingVertical: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: color.line,
   },

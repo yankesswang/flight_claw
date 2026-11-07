@@ -32,6 +32,7 @@ SYD,雪梨,Sydney,澳洲,大洋洲,-33.94,151.18,1,SYD
 AKL,奧克蘭,Auckland,紐西蘭,大洋洲,-37.01,174.79,1,AKL
 TPE,台北,Taipei Taoyuan,台灣,東北亞,25.08,121.23,0,TPE
 AKJ,旭川,Asahikawa,日本,東北亞,43.67,142.45,0,AKJ
+AOJ,青森,Aomori,日本,東北亞,40.74,140.69,0,AOJ
 AXT,秋田,Akita,日本,東北亞,39.62,140.22,0,AXT
 CTS,札幌新千歲,Sapporo New Chitose,日本,東北亞,42.78,141.69,1,SPK
 FKS,福島,Fukushima,日本,東北亞,37.23,140.43,0,FKS
@@ -43,10 +44,12 @@ HNA,花卷,Hanamaki,日本,東北亞,39.43,141.13,0,HNA
 HND,東京羽田,Tokyo Haneda,日本,東北亞,35.55,139.78,1,TYO
 HSG,佐賀,Saga,日本,東北亞,33.15,130.3,0,HSG
 IBR,茨城,Ibaraki,日本,東北亞,36.18,140.42,0,IBR
+ISG,石垣島,Ishigaki,日本,東北亞,24.4,124.25,0,ISG
 ITM,大阪伊丹,Osaka Itami,日本,東北亞,34.79,135.44,0,OSA
 KCZ,高知,Kochi,日本,東北亞,33.55,133.67,0,KCZ
 KIJ,新潟,Niigata,日本,東北亞,37.95,139.12,0,KIJ
 KIX,大阪,Osaka Kansai,日本,東北亞,34.43,135.24,1,OSA
+KKJ,北九州,Kitakyushu,日本,東北亞,33.83,131.04,0,KKJ
 KMI,宮崎,Miyazaki,日本,東北亞,31.88,131.45,0,KMI
 KMJ,熊本,Kumamoto,日本,東北亞,32.84,130.86,1,KMJ
 KMQ,小松,Komatsu,日本,東北亞,36.39,136.41,1,KMQ
@@ -58,8 +61,10 @@ OIT,大分,Oita,日本,東北亞,33.48,131.74,1,OIT
 OKA,沖繩那霸,Okinawa Naha,日本,東北亞,26.2,127.65,1,OKA
 OKJ,岡山,Okayama,日本,東北亞,34.76,133.86,0,OKJ
 SDJ,仙台,Sendai,日本,東北亞,38.14,140.92,1,SDJ
+SHI,宮古下地島,Miyako Shimojishima,日本,東北亞,24.83,125.15,0,SHI
 TAK,高松,Takamatsu,日本,東北亞,34.21,134.02,1,TAK
 TOY,富山,Toyama,日本,東北亞,36.65,137.19,1,TOY
+UKB,神戶,Kobe,日本,東北亞,34.63,135.22,0,UKB
 YGJ,米子,Yonago,日本,東北亞,35.49,133.24,0,YGJ
 CJU,濟州,Jeju,韓國,東北亞,33.51,126.49,1,CJU
 GMP,首爾金浦,Seoul Gimpo,韓國,東北亞,37.56,126.79,0,SEL

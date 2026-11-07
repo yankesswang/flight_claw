@@ -196,7 +196,7 @@ VENDOR_PRICING = {
                 "FLIGHTCLAW_PRICE_COMPOSIO_CALL。",
     },
     "serpapi": {
-        "label": "SerpApi（Google Hotels）",
+        "label": "SerpApi（Google Hotels + 網頁搜尋）",
         "kind": "per_unit",
         "basis": "call",
         "unit": "次搜尋",

@@ -36,12 +36,16 @@ from datetime import date, datetime, timedelta, timezone
 try:
     from . import cities
     from .database import get_session
-    from .itinerary_models import ItineraryDay, ItineraryItem, ItineraryJob, ItineraryLeg
+    from .itinerary_models import (
+        ItineraryDay, ItineraryItem, ItineraryJob, ItineraryLeg, ItineraryVersion,
+    )
     from .trip_models import Trip
 except ImportError:  # loaded via sys.path, which is how every entry point runs
     import cities
     from database import get_session
-    from itinerary_models import ItineraryDay, ItineraryItem, ItineraryJob, ItineraryLeg
+    from itinerary_models import (
+        ItineraryDay, ItineraryItem, ItineraryJob, ItineraryLeg, ItineraryVersion,
+    )
     from trip_models import Trip
 
 CANDIDATE, SCHEDULED, OVERFLOW, DROPPED = "candidate", "scheduled", "overflow", "dropped"
@@ -72,7 +76,19 @@ DWELL_MIN, DWELL_MAX = 5, 480
 
 # 用餐時段。這是「幾點吃」，不是「吃多久」——
 # 一頓 12:00 的午餐排到 15:30 去吃，時間上塞得下，實際上那天沒有人這樣過。
+# `query` 是搜尋這一餐要用的字，預設就是 label。早餐不一樣：搜「早餐」在日本
+# 回的是連鎖店與飯店自助餐，而使用者要的是那種開門就有人在排的咖啡店 ——
+# 所以這一餐明講「咖啡廳」。這也是 label 與 query 要分開兩個欄位的唯一理由。
+#
+# **早餐的時段刻意收在 09:30 之前，而不是 10:00。** 判準是 `meal_slots_in`：
+# 時段跟這一天的時間窗要重疊到吃得完一頓（45 分）才算數。預設的一天是
+# 09:00 開始，跟 07:30–09:30 只重疊 30 分鐘 —— 所以**預設不排早餐**。
+# 把它拉到 10:00 的話每一天都會多一頓 45 分鐘的飯，整份行程往後推、每天少一個點，
+# 而使用者只是想「有的話可以排」，不是想被安排。要早餐就把那一天的開始時間
+# 調到 08:45 以前 —— 那本來就是他在講「我那天要早起」。
 MEAL_SLOTS = (
+    {"slot": "breakfast", "label": "早餐", "start": "07:30", "end": "09:30",
+     "hold": 45, "query": "早餐 咖啡廳"},
     {"slot": "lunch", "label": "午餐", "start": "11:30", "end": "14:00", "hold": 60},
     {"slot": "dinner", "label": "晚餐", "start": "17:30", "end": "20:30", "hold": 75},
 )
@@ -508,6 +524,17 @@ def _simulate(order: list[dict], ctx: dict) -> dict:
                 arrive = opens
             closes_before_done = arrive + meta["dwell"] > closes
 
+            # 營業時間是硬限制，不是提醒文字。未釘選的點如果到現場已經逛不完，
+            # 留在時間軸上會讓一份不可執行的行程看起來像已經確認過；移到 overflow
+            # 才能讓使用者改天、縮短停留或明確釘選它。
+            if closes_before_done and not meta["locked"]:
+                overflow.append({
+                    "id": point["id"],
+                    "reason": (f"營業時間 {_to_hhmm(closes)} 結束，照目前順序會待到 "
+                               f"{_to_hhmm(arrive + meta['dwell'])}"),
+                })
+                continue
+
         # 指定了餐期的餐廳，最早也只能在餐期開始的時候到 —— 10:40 到一家午餐店
         # 門口，跟到一家還沒開門的店門口是同一件事。
         meal_slot = meta.get("meal_slot")
@@ -528,7 +555,15 @@ def _simulate(order: list[dict], ctx: dict) -> dict:
         if end > window_end and not meta["locked"]:
             overflow.append({"id": point["id"], "reason": f"__over__{end}"})
             continue
-        if end > window_end:
+        home_after_this = int(home.get(point["node"], 0))
+        if end + home_after_this > window_end and not meta["locked"]:
+            overflow.append({
+                "id": point["id"],
+                "reason": (f"逛完再回住宿會到 {_to_hhmm(end + home_after_this)}，"
+                           f"超過每日結束時間 {_to_hhmm(window_end)}"),
+            })
+            continue
+        if end > window_end or end + home_after_this > window_end:
             over_window = True
 
         if leg is not None:
@@ -562,8 +597,9 @@ def _simulate(order: list[dict], ctx: dict) -> dict:
                 meal["covered_by"] = point["id"]
 
     end_visits = clock
-    # 還沒吃到的那幾餐：行程走完了不代表那天不用吃晚餐。這一段會排在最後面，
-    # 而它不算進「幾點逛完」——否則每一種順序的分數都會被晚餐拉成一樣。
+    # 還沒吃到的那幾餐：行程走完了不代表那天不用吃晚餐。排序仍可以另外看
+    # `end_visits`，但對使用者顯示的「結束」與「回到住宿」必須包含這段時間；
+    # 否則時間軸明明有 17:30–18:45 的晚餐，摘要卻會說 14:00 結束。
     clock = _serve_meals(pending, clock, clock, window_end, meals_out, trailing=True)
 
     return_min = int(home.get(prev_node, 0)) if prev_node is not None else 0
@@ -584,7 +620,11 @@ def _simulate(order: list[dict], ctx: dict) -> dict:
         "unserved": [m for m in pending if not m.get("done") or m.get("skipped")
                      or m.get("missed")],
         "return_min": return_min,
-        "home_by": end_visits + return_min,
+        # 排序用「逛完後直接回去」比較路線；顯示給使用者的 home_by 則必須把
+        # 尾端餐期算進去。混用同一個數字會讓晚餐固定在 17:30 時，排序只剩下
+        # 「最後一站離飯店最近」，反而不再從飯店附近開始走。
+        "home_by_visits": end_visits + return_min,
+        "home_by": clock + return_min,
     }
 
 
@@ -605,7 +645,7 @@ def _plan_score(order: list[dict], ctx: dict) -> tuple:
     """
     result = _simulate(order, ctx)
     return (len(result["overflow"]), result["meal_late_min"],
-            result["home_by"], result["wait"], result["travel"])
+            result["home_by_visits"], result["wait"], result["travel"])
 def _leg_table(nodes: list[tuple], trip_id: str | None) -> tuple[dict, list[str]]:
     """每一對節點之間的一段路。先查 Google，查不到的用估算補上。
 
@@ -721,6 +761,48 @@ def _display(row: ItineraryItem) -> dict:
     }
 
 
+def _web_tips(row: ItineraryItem) -> dict:
+    """在地資訊：從 web_tips_json / web_sources_json 讀，跟 _display 同一個
+    理由 —— 只給畫面看，不參與排程，沒有就是沒有（不補預設文案）。"""
+    tips = _json_field(row.web_tips_json, None)
+    sources = _json_field(row.web_sources_json, None)
+    if not tips and not sources:
+        return {}
+    return {"web_tips": tips, "web_sources": sources}
+
+
+def _visit_tip(row: ItineraryItem) -> str:
+    """每個點都有的實用逛法，不冒充景點史實。
+
+    Google 的 editorialSummary 有就顯示，但覆蓋率不是百分之百；模型的 `why` 也只在
+    自動生成的點上存在。這段只使用我們確定知道的行程資料（類型、停留時間、餐期）來
+    補足「到了之後怎麼安排」，所以既有行程與手動新增的點不需要重查或重排也能受益。
+    """
+    dwell = row.dwell_min if row.dwell_min is not None else DEFAULT_DWELL.get(row.kind, 60)
+    duration = _spoken_duration(dwell) or f"{dwell} 分"
+    if row.kind == "food":
+        meal = "午餐" if row.meal_slot == "lunch" else "晚餐" if row.meal_slot == "dinner" else "這餐"
+        return (f"{meal}預留 {duration}。熱門時段可把候位與點餐時間一起算進這一站，"
+                "用餐接近尾聲時再確認下一段交通，避免壓縮後面的行程。")
+    if row.kind == "shop":
+        return (f"這站預留 {duration}。先鎖定最想逛的店舖或品項，再用剩餘時間自由探索，"
+                "會比逐間走完更不容易拖到下一站。")
+    if row.kind == "activity":
+        return (f"這項體驗預留 {duration}。若現場需要報到、寄物或換票，建議提早抵達，"
+                "並把結束前幾分鐘留給整理與移動。")
+    if row.kind == "rest":
+        return (f"這段休息預留 {duration}。可以依當天體力彈性縮短或延長，"
+                "但建議保留一部分作為延誤緩衝。")
+    if row.kind == "transport":
+        return (f"這個交通節點預留 {duration}。抵達後先確認月台、出口或接續路線，"
+                "再使用剩餘時間處理購票與補給。")
+    if row.kind == "stay":
+        return (f"這站預留 {duration} 辦理住宿相關事項。證件、寄放行李與下一段出發方式"
+                "可以在這裡一次確認。")
+    return (f"這個景點預留 {duration}。建議先走主要參觀動線，再依現場人潮決定是否延伸"
+            "到周邊；離開前保留幾分鐘回到下一段交通。")
+
+
 def _serialize_item(row: ItineraryItem, extra: dict | None = None) -> dict:
     data = {
         "id": row.id,
@@ -743,10 +825,12 @@ def _serialize_item(row: ItineraryItem, extra: dict | None = None) -> dict:
         "source": row.source,
         "locked": bool(row.locked),
         "note": row.note,
+        "visit_tip": _visit_tip(row),
         "has_hours": bool(row.hours_json),
         # 排程寫下的理由。重新整理之後畫面還講得出同一句話，靠的是這三個欄位。
         "reason": row.overflow_reason,
         **_display(row),
+        **_web_tips(row),
         "wait_min": row.wait_min or None,
         "closes_before_done": bool(row.closes_before_done),
         "hours_unknown": not row.hours_json,
@@ -973,6 +1057,20 @@ def update_item(item_id: int, **fields) -> dict | None:
         return _serialize_item(row)
 
 
+def set_web_tips(item_id: int, tips: list, sources: list) -> dict | None:
+    """寫入景點補強出來的在地資訊。獨立於 update_item 的通用白名單之外，跟
+    add_item 對 place_payload 的專用處理是同一個理由 —— 這是補強流程自己寫的
+    定格副本，不該被使用者編輯行程時的欄位白名單意外擋掉或清空。"""
+    with get_session() as session:
+        row = session.get(ItineraryItem, item_id)
+        if row is None:
+            return None
+        row.web_tips_json = json.dumps(tips, ensure_ascii=False) if tips else None
+        row.web_sources_json = json.dumps(sources, ensure_ascii=False) if sources else None
+        session.commit()
+        return _serialize_item(row)
+
+
 def move_item(item_id: int, day_index: int | None, sort_order: int | None = None) -> dict | None:
     """拖拉排序。移到另一天就清掉排好的時間 —— 那些時間屬於舊的那一天。"""
     with get_session() as session:
@@ -1010,6 +1108,25 @@ def reorder_day(trip_id: str, day_index: int, item_ids: list[int]) -> bool:
                 row.sort_order = position * 10
         session.commit()
         return True
+
+
+def purge(trip_id: str) -> dict:
+    """把這趟旅程的當地行程整個清掉。旅程被刪的時候呼叫。
+
+    這些表的外鍵都寫著 `ON DELETE CASCADE`，但 **SQLite 預設不執行外鍵** ——
+    要 `PRAGMA foreign_keys=ON` 才算數，而這個專案沒有開。於是刪掉一趟旅程之後，
+    它的天數、項目、路段全部留在資料庫裡，指著一個不存在的 trip_id：
+    查不到、刪不掉、也不會有人發現。這個函式是那句 CASCADE 的實作。
+    """
+    counts = {}
+    with get_session() as session:
+        for label, model in (("legs", ItineraryLeg), ("items", ItineraryItem),
+                             ("days", ItineraryDay), ("jobs", ItineraryJob),
+                             ("versions", ItineraryVersion)):
+            counts[label] = session.query(model).filter(
+                model.trip_id == trip_id).delete(synchronize_session=False)
+        session.commit()
+    return counts
 
 
 def delete_item(item_id: int) -> bool:
@@ -1254,7 +1371,7 @@ def schedule_day(trip_id: str, day_index: int, optimise: bool = True) -> dict | 
             "wait_min": result["wait"],
             "gap_min": result["gap_min"],
             "return_min": result["return_min"],
-            "end_time": _to_hhmm(result["end"]) if placed else None,
+            "end_time": _to_hhmm(result["end_wall"]) if placed else None,
             "home_by": _to_hhmm(result["home_by"]) if placed else None,
             "stops": len(placed),
         }
@@ -1295,7 +1412,7 @@ def schedule_day(trip_id: str, day_index: int, optimise: bool = True) -> dict | 
                 "distance_text": (_spoken_distance(result["distance"])
                                   if result["distance"] else None),
                 "start_time": day.window_start,
-                "end_time": _to_hhmm(result["end"]) if placed else None,
+                "end_time": _to_hhmm(result["end_wall"]) if placed else None,
                 "over_window": result["over_window"],
                 "basis": _basis_of(placed),
             },

@@ -2,6 +2,7 @@
 """FlightClaw REST API - run with: python3 api.py"""
 
 import os
+import re
 import sys
 import time
 import urllib.parse
@@ -13,7 +14,7 @@ from typing import Optional
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -491,6 +492,51 @@ def list_flights(board: Optional[str] = None):
         ]
 
 
+def _track_leg_price(origin: str, destination: str, date: str, cabin: str, stops: str):
+    """One interactive one-way search — used to price each half of a
+    brand-new round-trip track independently. `interactive=True` keeps this
+    fast and retry-free since it runs inside a synchronous POST the user is
+    waiting on, not a background job (see `scan_ops._attempt_leg` for the
+    retrying counterpart used on subsequent refreshes)."""
+    filters = build_filters(origin, destination, date, None, cabin, stops)
+    results, currency = search_with_currency(filters, top_n=1, interactive=True)
+    if not results:
+        return None, None, currency, None
+    result, _token = results[0]
+    price, airline = _extract_price_and_airline(result)
+    return (price if _valid_price(price) else None), airline, currency, result
+
+
+def _track_round_trip_price(origin: str, destination: str, date: str, return_date: str, cabin: str, stops: str):
+    """Round-trip price for a brand-new track = 去程單程 + 回程單程, summed in
+    TWD — the same method `/api/vacations` (低價地圖) uses to build its
+    combos, so the number a person just saw there is the number that greets
+    them the moment they track it. Returns (total_twd, airline, legs), all
+    None when either leg can't be priced; `legs` is the per-leg breakdown
+    stored in PriceHistory.legs_json (see scan_ops.leg_detail).
+    """
+    out_price, out_airline, out_cur, out_result = _track_leg_price(origin, destination, date, cabin, stops)
+    if not _valid_price(out_price):
+        return None, None, None
+    ret_price, ret_airline, ret_cur, ret_result = _track_leg_price(destination, origin, return_date, cabin, stops)
+    if not _valid_price(ret_price):
+        return None, None, None
+    out_twd = _vacation_twd(out_price, out_cur)
+    ret_twd = _vacation_twd(ret_price, ret_cur)
+    if not out_twd or not ret_twd:
+        return None, None, None
+    airline = " / ".join(a for a in (out_airline, ret_airline) if a) or None
+    legs = {
+        "outbound": scan_ops.leg_detail(
+            origin, destination, date, out_result, out_price, out_cur, out_twd, out_airline,
+        ),
+        "return": scan_ops.leg_detail(
+            destination, origin, return_date, ret_result, ret_price, ret_cur, ret_twd, ret_airline,
+        ),
+    }
+    return out_twd + ret_twd, airline, legs
+
+
 @app.post("/api/flights", status_code=201)
 def track_flight(req: TrackRequest):
     origin = req.origin.upper().strip()
@@ -504,25 +550,31 @@ def track_flight(req: TrackRequest):
         if session.get(TrackedFlight, route_id):
             raise HTTPException(409, f"Already tracking {route_id}")
 
-        try:
-            filters = build_filters(origin, destination, req.date, req.return_date, req.cabin, req.stops)
-        except KeyError as e:
-            raise HTTPException(400, f"Unknown airport code: {e}")
-
-        results, currency = search_with_currency(filters, top_n=1, interactive=True)
-
         now = datetime.now(timezone.utc)
         best_price = None
         airline = None
         booking_url = None
+        rt_legs = None
 
-        if results:
-            result, token = results[0]
-            best_price, airline = _extract_price_and_airline(result)
-            if _valid_price(best_price):
-                booking_url = _flight_link(origin, destination, req.date, req.return_date, currency, token)
+        try:
+            if req.return_date:
+                currency = "TWD"
+                best_price, airline, rt_legs = _track_round_trip_price(
+                    origin, destination, req.date, req.return_date, req.cabin, req.stops,
+                )
             else:
-                best_price = None
+                filters = build_filters(origin, destination, req.date, None, req.cabin, req.stops)
+                results, currency = search_with_currency(filters, top_n=1, interactive=True)
+                if results:
+                    result, _token = results[0]
+                    best_price, airline = _extract_price_and_airline(result)
+                    if not _valid_price(best_price):
+                        best_price = None
+        except KeyError as e:
+            raise HTTPException(400, f"Unknown airport code: {e}")
+
+        if _valid_price(best_price):
+            booking_url = _flight_link(origin, destination, req.date, req.return_date, currency)
 
         tracked = TrackedFlight(
             id=route_id,
@@ -551,6 +603,7 @@ def track_flight(req: TrackRequest):
                 fx_rate=conversion.rate,
                 fx_source=conversion.fx_source,
                 source="live_search",
+                legs_json=_json.dumps(rt_legs, ensure_ascii=False) if rt_legs else None,
             ))
         session.commit()
         session.refresh(tracked)
@@ -964,6 +1017,8 @@ def get_vacations(
     depart_to: Optional[str] = None,
     return_from: Optional[str] = None,
     return_to: Optional[str] = None,
+    sort_by: Optional[str] = None,
+    sort_dir: str = "asc",
     top: int = 50,
 ):
     """Return cheapest round-trip vacation combos from holiday scan data."""
@@ -1014,6 +1069,27 @@ def get_vacations(
         raise HTTPException(400, "depart_from must not exceed depart_to")
     if ret_from and ret_to and ret_from > ret_to:
         raise HTTPException(400, "return_from must not exceed return_to")
+
+    # The table only receives ``top`` rows.  Sorting those rows in the browser
+    # gives a false answer for columns such as nights: the longest trips have
+    # often already been discarded by the cheapest-first cap.  Accept the
+    # table's sort here so the cap is applied *after* the requested ordering.
+    sort_values = {
+        "dest": lambda c: c["dest_label"],
+        "depart": lambda c: c["depart"],
+        "return": lambda c: c["return"],
+        "nights": lambda c: c["nights"],
+        "out": lambda c: c["out_twd"],
+        "ret": lambda c: c["ret_twd"],
+        "total": lambda c: c["total_twd"],
+        "airline": lambda c: " / ".join(
+            value for value in (c.get("out_airline"), c.get("ret_airline")) if value
+        ),
+    }
+    if sort_by is not None and sort_by not in sort_values:
+        raise HTTPException(400, "unsupported sort_by")
+    if sort_dir not in {"asc", "desc"}:
+        raise HTTPException(400, "sort_dir must be asc or desc")
 
     with get_session() as session:
         # Fetch only the latest valid price for routes that can participate in
@@ -1122,29 +1198,40 @@ def get_vacations(
     if max_price is not None:
         combos = [c for c in combos if c["total_twd"] <= max_price]
 
-    # deduplicate (same dest/depart/return) then cap per destination
-    seen = set()
-    per_dest: dict = {d: [] for d in dest_filter}
-    per_dest_limit = max(1, top // len(dest_filter))
-    for c in combos:
-        k = (c["dest"], c["depart"], c["return"])
-        if k in seen:
-            continue
-        seen.add(k)
-        bucket = per_dest.get(c["dest"])
-        if bucket is not None and len(bucket) < per_dest_limit:
-            bucket.append(c)
+    def _ordered(items, key_name="total", direction="asc"):
+        value = sort_values[key_name]
+        # Stable pre-sort keeps equal values cheapest-first in either direction.
+        priced = sorted(items, key=lambda c: c["total_twd"])
+        present = [c for c in priced if value(c) not in (None, "")]
+        missing = [c for c in priced if value(c) in (None, "")]
+        present.sort(key=value, reverse=direction == "desc")
+        return present + missing
 
-    # interleave: round-robin across destinations by price rank
-    buckets = [v for v in per_dest.values() if v]
-    unique = []
-    i = 0
-    while any(i < len(b) for b in buckets):
-        for b in buckets:
-            if i < len(b):
-                unique.append(b[i])
-        i += 1
-    unique.sort(key=lambda x: x["total_twd"])
+    def _select_deals(items, key_name="total", direction="asc"):
+        # Deduplicate and cap per destination after ordering.  That preserves
+        # destination diversity while still including the true longest (or
+        # earliest, latest, etc.) rows for a sorted table.
+        seen = set()
+        per_dest: dict = {d: [] for d in dest_filter}
+        per_dest_limit = max(1, top // len(dest_filter))
+        for c in _ordered(items, key_name, direction):
+            k = (c["dest"], c["depart"], c["return"])
+            if k in seen:
+                continue
+            seen.add(k)
+            bucket = per_dest.get(c["dest"])
+            if bucket is not None and len(bucket) < per_dest_limit:
+                bucket.append(c)
+
+        buckets = [v for v in per_dest.values() if v]
+        unique = []
+        i = 0
+        while any(i < len(b) for b in buckets):
+            for bucket in buckets:
+                if i < len(bucket):
+                    unique.append(bucket[i])
+            i += 1
+        return _ordered(unique, key_name, direction)[:top]
 
     # monthly summary (cheapest per month × destination)
     monthly: dict = {}
@@ -1160,7 +1247,8 @@ def get_vacations(
     # Building three URLs inside the pairing loop meant hundreds of thousands of
     # throwaway strings on a full-year range; combos here are shared dict
     # references, so tagging both lists covers everything the client sees.
-    top_deals = unique[:top]
+    top_deals = _select_deals(combos)
+    table_deals = _select_deals(combos, sort_by or "total", sort_dir)
 
     def _attach_urls(items):
         for c in items:
@@ -1171,6 +1259,7 @@ def get_vacations(
             c["booking_url"] = _search_results_url(home, c["dest"], c["depart"], c["return"], money)
 
     _attach_urls(top_deals)
+    _attach_urls(table_deals)
     _attach_urls(monthly_list)
 
     # per-destination monthly avg (for chart)
@@ -1202,6 +1291,7 @@ def get_vacations(
 
     return {
         "top_deals": top_deals,
+        "table_deals": table_deals,
         "monthly_summary": monthly_list,
         "chart_data": chart_data,
         "dest_labels": DEST_LABELS,
@@ -1216,6 +1306,8 @@ def get_vacations(
             "depart_to": dep_to,
             "return_from": ret_from,
             "return_to": ret_to,
+            "sort_by": sort_by,
+            "sort_dir": sort_dir,
             "price_bounds": price_bounds,
         },
     }
@@ -1686,6 +1778,8 @@ def _serialize_tracked(
                 )
             ) if include_history_urls else None,
             "provenance": _price_provenance(h, cur),
+            # 去程 / 回程 split for round trips (None for one-way and legacy rows).
+            "legs": scan_ops.legs_from_row(h),
         }
         for h in rows
     ]
@@ -1741,10 +1835,13 @@ def _serialize_tracked(
 
 try:
     from . import agent as chat_agent
+    from . import itinerary_chat, itinerary_stays
     from . import airlines, holidays
     from .scripts.env_config import env_int
 except ImportError:
     import agent as chat_agent
+    import itinerary_chat
+    import itinerary_stays
     import airlines
     import holidays
     from env_config import env_int
@@ -1946,12 +2043,14 @@ def _agent_cheapest_dates(origin: str, destination: str, from_date: str,
 
 def _agent_track_flight(origin: str, destination: str, date: str,
                         return_date: str | None = None,
+                        cabin: str = "ECONOMY", stops: str = "ANY",
                         target_price: float | None = None,
                         board: str = "AI助理"):
     try:
         tracked = track_flight(TrackRequest(
             origin=origin, destination=destination, date=date,
-            return_date=return_date, target_price=target_price,
+            return_date=return_date, cabin=cabin or "ECONOMY",
+            stops=stops or "ANY", target_price=target_price,
             board=(board or "AI助理").strip() or "AI助理",
         ))
     except HTTPException as e:
@@ -2027,17 +2126,46 @@ def _agent_price_history(flight_id: str):
 
 def _agent_search_stays(city: str, checkin: str, checkout: str,
                         adults: int | None = None, area_id: str | None = None,
-                        budget_nightly: float | None = None, limit: int = 3):
+                        budget_nightly: float | None = None,
+                        min_rating: float | None = None, limit: int = 3):
     try:
         payload = stay_api.stay_search(stay_api.StaySearchRequest(
             city=city, checkin=checkin, checkout=checkout, adults=adults,
             area_id=area_id, budget_nightly=budget_nightly,
+            min_rating=min_rating,
             limit=max(1, min(limit or 3, 6)),
         ))
     except HTTPException as e:
         return {"error": e.detail if isinstance(e.detail, str) else _json.dumps(
             e.detail, ensure_ascii=False)}
+    return _agent_stay_payload(payload)
 
+
+def _agent_search_stay_by_name(query: str, city: str, checkin: str, checkout: str,
+                               adults: int | None = None, limit: int = 3):
+    """指名搜尋。與 search_stays 分開，因為使用者說的是兩件事。
+
+    「京都有什麼好住的」要的是候選清單；「Kyostay Iroha 這幾天多少」要的是那一間，
+    而且不該因為它 7.9 分或超過預設預算就在模型看不到的地方被排掉。
+    """
+    try:
+        payload = stay_api.stay_search_by_name(stay_api.StayNameSearchRequest(
+            query=query, city=city, checkin=checkin, checkout=checkout,
+            adults=adults, limit=max(1, min(limit or 3, 6)),
+        ))
+    except HTTPException as e:
+        return {"error": e.detail if isinstance(e.detail, str) else _json.dumps(
+            e.detail, ensure_ascii=False)}
+    out = _agent_stay_payload(payload)
+    out["query"] = payload["query"]
+    # 幾間名稱真的對上。0 代表「沒找到你說的那間」，模型該說的是這句，
+    # 不是把來源塞回來的鄰近飯店當成使用者要的那間。
+    out["name_matched"] = payload["matched"]
+    return out
+
+
+def _agent_stay_payload(payload: dict) -> dict:
+    """搜尋結果 → 給模型看的形狀。城市搜尋與指名搜尋共用。"""
     band = payload.get("band") or {}
     results = []
     refs = []
@@ -2082,6 +2210,31 @@ def _agent_search_stays(city: str, checkin: str, checkout: str,
         "unverifiable": payload["unverifiable"],
         "is_demo": bool(band.get("is_demo")),
         "_refs": refs[:3],
+    }
+
+
+def _agent_recommend_stays_for_itinerary(
+        trip_id: str, budget_nightly: float | None = None,
+        min_rating: float | None = None, limit: int = 3):
+    """Pick the area from the saved itinerary, then search real stay results."""
+    analysis = itinerary_stays.analyse(trip_id)
+    if analysis.get("error"):
+        return analysis
+    result = _agent_search_stays(
+        analysis["city_code"], analysis["checkin"], analysis["checkout"],
+        adults=analysis.get("adults"),
+        area_id=analysis["recommended_area"]["id"],
+        budget_nightly=budget_nightly, min_rating=min_rating, limit=limit)
+    if result.get("error"):
+        return {"itinerary_basis": analysis, **result}
+    return {
+        "trip_id": trip_id,
+        "recommended_area": analysis["recommended_area"],
+        "alternative_areas": analysis["areas"][1:3],
+        "evidence": analysis["evidence"],
+        "confidence": analysis["confidence"],
+        "rooms": analysis.get("rooms"),
+        "stay_search": result,
     }
 
 
@@ -2245,10 +2398,17 @@ _AGENT_TOOL_IMPLS = {
     "list_boards": _agent_list_boards,
     "get_price_history": _agent_price_history,
     "search_stays": _agent_search_stays,
+    "search_stay_by_name": _agent_search_stay_by_name,
+    "recommend_stays_for_itinerary": _agent_recommend_stays_for_itinerary,
     "track_stay": _agent_track_stay,
     "record_booking": _agent_record_booking,
     "list_stays": _agent_list_stays,
     "trip_cost": _agent_trip_cost,
+    "list_itineraries": itinerary_chat.list_itineraries,
+    "get_itinerary": itinerary_chat.get_itinerary,
+    "edit_itinerary_item": itinerary_chat.edit_itinerary_item,
+    "update_itinerary_day": itinerary_chat.update_itinerary_day,
+    "add_itinerary_place": itinerary_chat.add_itinerary_place,
 }
 
 # 這個端點經由 gateway 掛上公網；滑動視窗限流擋住 API 額度被盜刷。
@@ -2588,6 +2748,18 @@ app.include_router(routes_usage.router)
 app.mount("/ui", StaticFiles(directory=UI_DIR), name="ui")
 
 
+@app.middleware("http")
+async def _revalidate_static_assets(request, call_next):
+    # StaticFiles 只給 ETag、不給 Cache-Control。瀏覽器直連時重新整理會驗證，
+    # 但走 Cloudflare 的時候 .js / .css 沒有明確的 Cache-Control 就會被邊緣
+    # 依副檔名快取幾小時 —— 使用者看到的還是改版前的抽屜，而且畫面上看不出
+    # 任何異常。要求每次都回來驗證（有 ETag，未變動就是一個 304，便宜）。
+    response = await call_next(request)
+    if request.url.path.startswith("/ui/"):
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return response
+
+
 @app.get("/")
 def serve_index():
     # **不要快取這一份 HTML。** 這一次真的踩到了：`itinerary-map.js` 的 script
@@ -2597,8 +2769,34 @@ def serve_index():
     # JS/CSS 本身走 StaticFiles 的 ETag，重新整理會各自驗證；真正會卡住的是入口
     # 這一份，因為它決定了「要載哪些檔案」。它只有幾十 KB，每次重新驗證的代價
     # 遠小於一次「功能沉默消失」。
-    return FileResponse(os.path.join(UI_DIR, "index.html"),
-                        headers={"Cache-Control": "no-cache, must-revalidate"})
+    #
+    # 而 JS/CSS 這一層也踩到了：瀏覽器對「只有 ETag、沒有 Cache-Control」的檔案會
+    # 用啟發式快取（Last-Modified 越舊，快取越久），重新整理也不一定重抓，於是
+    # 改完的抽屜在使用者那邊就是不出現。這裡把每個 ui/ 資產的 src/href 加上
+    # 依檔案內容變動的 ?v=，檔案一改 URL 就變，舊快取直接失效。
+    return HTMLResponse(_versioned_index(), headers={"Cache-Control": "no-cache, must-revalidate"})
+
+
+_ASSET_RE = re.compile(r'((?:src|href)=")(ui/[^"?]+)(")')
+
+
+def _ui_asset_version() -> str:
+    newest = 0.0
+    for root, _dirs, files in os.walk(UI_DIR):
+        for name in files:
+            if name.endswith((".js", ".css")):
+                try:
+                    newest = max(newest, os.path.getmtime(os.path.join(root, name)))
+                except OSError:
+                    pass
+    return str(int(newest))
+
+
+def _versioned_index() -> str:
+    with open(os.path.join(UI_DIR, "index.html"), encoding="utf-8") as fh:
+        html = fh.read()
+    version = _ui_asset_version()
+    return _ASSET_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}?v={version}{m.group(3)}", html)
 
 
 @app.get("/favicon.ico")

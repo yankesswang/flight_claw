@@ -57,24 +57,80 @@ function renderTripList(list) {
   }).join('') + '</div>';
 }
 
+/* 訊號的嚴重度來自後端的 kind，畫面不自己判斷 —— 有硬截止日、過了就是錢的
+ * 排 urgent，錯過只是少賺的排 good。這張對照表是唯一決定卡片顏色的地方。 */
+const SIGNAL_TONE = {
+  stay_deadline: 'urgent',  // 免費取消到期，過了就付錢
+  unbooked:      'urgent',  // 出發在即，票價只會往上
+  rising:        'warn',    // 「再等等」正在變貴
+  checklist:     'warn',    // 已經逾期，但還補得回來
+  target:        'good',
+  trip_down:     'good',
+  new_low_30d:   'good',
+};
+
+/* 後端的 LABEL 是完整句子（「出發日接近，還沒訂票」），跟標題講的是同一件事，
+ * 併排就變成把同一句話讀兩遍。卡片上要的是分類名，所以另外給短的。 */
+const SIGNAL_KIND_NAME = {
+  stay_deadline: '住宿期限',
+  unbooked:      '尚未訂票',
+  target:        '到價',
+  trip_down:     '成本下降',
+  new_low_30d:   '30 日新低',
+  rising:        '連續上漲',
+  checklist:     '待辦逾期',
+};
+
+/* 「2026-07-26」對讀的人沒有意義，「剩 3 天」才有。原始日期留在 why_now 裡，
+ * 徽章只講距離。 */
+function signalDueBadge(iso) {
+  if (!iso) return '';
+  const due = Date.parse(`${String(iso).slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(due)) return '';
+  const days = Math.round((due - new Date().setHours(0, 0, 0, 0)) / 86400000);
+  if (days < 0) return `逾期 ${-days} 天`;
+  if (days === 0) return '就是今天';
+  return `剩 ${days} 天`;
+}
+
 function renderSignals(list) {
   const host = document.getElementById('trips-signals');
   if (!host) return;
+  const counter = document.getElementById('trips-signal-count');
+  if (counter) {
+    counter.textContent = list.length ? `${list.length} 件` : '';
+    counter.hidden = !list.length;
+  }
   if (!list.length) {
     host.innerHTML = `<div class="plan-empty">現在沒有需要你動作的事。
       這裡只會出現「說得出為什麼是今天」的提醒 —— 沒有消息就是沒有消息，不會用日常報價填版面。</div>`;
     return;
   }
-  host.innerHTML = list.map(s => `
-    <div class="sig-item">
-      <div class="ic">${s.icon}</div>
+  host.innerHTML = '<div class="sig-list">' + list.map(s => {
+    const tone = SIGNAL_TONE[s.kind] || 'info';
+    const kind = SIGNAL_KIND_NAME[s.kind] || s.label || '';
+    const due = signalDueBadge(s.deadline);
+    const act = s.action
+      ? (s.url
+          ? `<a class="act" href="${escapeHtml(s.url)}" target="_blank" rel="noopener">`
+            + `<span class="arrow">→</span>${escapeHtml(s.action)}</a>`
+          : `<div class="act"><span class="arrow">→</span>${escapeHtml(s.action)}</div>`)
+      : '';
+    return `
+    <article class="sig-item tone-${tone}">
+      <div class="ic" aria-hidden="true">${s.icon}</div>
       <div>
+        <div class="sig-meta">
+          ${kind ? `<span class="kind">${escapeHtml(kind)}</span>` : ''}
+          ${due ? `<span class="due">${escapeHtml(due)}</span>` : ''}
+        </div>
         <div class="t">${escapeHtml(s.title)}</div>
         ${s.detail ? `<div class="amt">${escapeHtml(s.detail)}</div>` : ''}
-        <div class="why"><b>為什麼現在通知：</b>${escapeHtml(s.why_now)}</div>
-        ${s.action ? `<div class="act">→ ${escapeHtml(s.action)}</div>` : ''}
+        <div class="why"><span class="why-k">為什麼是今天</span>${escapeHtml(s.why_now)}</div>
+        ${act}
       </div>
-    </div>`).join('');
+    </article>`;
+  }).join('') + '</div>';
 }
 
 /* ---------- 單一旅程 ---------- */
@@ -161,7 +217,11 @@ function renderTripDetail(data) {
     <div class="page-head">
       <div>
         <div class="eyebrow">${escapeHtml(t.countdown)}</div>
-        <div class="page-title">${escapeHtml(t.name)}</div>
+        <div class="trip-title-row">
+          <div class="page-title" id="trip-title">${escapeHtml(t.name)}</div>
+          <button class="btn btn-ghost btn-sm trip-rename" onclick="startRenameTrip()"
+                  title="改名稱">✎ 改名稱</button>
+        </div>
         <p class="page-copy">${escapeHtml(t.origin_label)} → ${escapeHtml(t.destination_label)} ·
           ${escapeHtml(t.depart_date)}${t.return_date ? ' – ' + escapeHtml(t.return_date) : ''} ·
           ${t.adults} 人 ${t.rooms} 房</p>
@@ -338,10 +398,91 @@ async function snapshotTrip() {
   } catch (e) { toast(`記錄失敗：${e.message}`, 'error'); }
 }
 
+/* ---------- 從一張機票直接去排行程 ----------
+   使用者的話：「就不要自己跑到這個頁面設定地點跟日期」。他手上已經有一張選好的
+   機票 —— 目的地、去程日、回程日、幾個人全部在那一列上，要他再打一次是把系統
+   已經知道的事情推回去給他做，而且他打錯了系統也不會知道。
+
+   `POST /api/trips/from-tracked/{id}` 本來就是冪等的：同一張機票按第二次會拿到
+   同一趟旅程，不會長出第二份（重複的旅程正是上一輪那個空行程的來源）。
+
+   **這顆按鈕不會自己開始排。** 它把人送到「幫我排」前面 —— 排一次要幾十次
+   Google 查詢，那個錢要由按下去的人決定花，不是由一次導覽順手花掉。 */
+
+async function planItineraryForFlight(flightId, event) {
+  if (event) event.stopPropagation();
+  try {
+    const trip = await planPost(
+      `/api/trips/from-tracked/${encodeURIComponent(flightId)}`, {});
+    if (typeof closeDrawer === 'function') closeDrawer();
+    await openTrip(trip.id);
+    // 開在旅程頁的最上面，使用者還是要自己找一次「當地行程」在哪 ——
+    // 捲過去，讓那顆「幫我排」就在眼前。
+    const host = document.getElementById('trip-itinerary');
+    if (host) host.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    toast(`已經開好「${trip.name}」的旅程 —— 按下面的「幫我排」就會排當地行程`,
+          'success');
+  } catch (e) {
+    toast(`建立旅程失敗：${e.message}`, 'error');
+  }
+}
+
+/* ---------- 改名稱 ----------
+   建立旅程時的名字是自動生成的（「台北 → 大阪」），而同一個目的地排兩趟的時候
+   兩張卡片長得一模一樣 —— 使用者要分得出「爸媽那趟」跟「我們自己那趟」。
+   後端早就收 `PATCH {name}`，缺的一直只是一個輸入框。 */
+
+function startRenameTrip() {
+  const host = document.getElementById('trip-title');
+  if (!host || host.querySelector('input')) return;      // 已經在改了
+  const current = currentTrip.trip.name || '';
+  host.innerHTML = '<input id="trip-title-input" class="trip-title-input" maxlength="80">';
+  const input = document.getElementById('trip-title-input');
+  // 值用 property 設，不寫進 HTML 屬性裡 —— `escapeHtml` 不會跳脫雙引號
+  // （它走 textContent → innerHTML），而旅程名稱是使用者自己打的字。
+  input.value = current;
+  input.focus();
+  input.select();
+  // Enter 存、Esc 取消、點到別的地方也存 —— 一個要按「儲存」才算數的輸入框，
+  // 使用者改完直接走掉的時候會以為改好了。
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); input.blur(); }
+    if (e.key === 'Escape') { input.dataset.cancelled = '1'; input.blur(); }
+  });
+  input.addEventListener('blur', () => finishRenameTrip(input));
+}
+
+async function finishRenameTrip(input) {
+  const host = document.getElementById('trip-title');
+  const previous = currentTrip.trip.name || '';
+  const name = (input.value || '').trim();
+  // 取消、沒改、或改成空的 —— 都是「不要動」。空字串不是「清空名字」：
+  // 一趟沒有名字的旅程在清單上是一張空白卡片。
+  if (input.dataset.cancelled || !name || name === previous) {
+    if (host) host.textContent = previous;
+    return;
+  }
+  if (host) host.textContent = name;                     // 先畫，不要等往返
+  try {
+    const updated = await planPatch(
+      `/api/trips/${encodeURIComponent(currentTrip.trip.id)}`, { name });
+    currentTrip.trip.name = updated.name || name;
+    if (host) host.textContent = currentTrip.trip.name;
+    toast('名稱改好了', 'success');
+    loadTrips();                                         // 清單上的卡片也要跟著換
+  } catch (e) {
+    // 存不進去就把畫面改回去。留著新名字會讓使用者以為存好了，
+    // 然後在下一次重新整理的時候發現它變回來了。
+    if (host) host.textContent = previous;
+    toast(`改名稱失敗：${e.message}`, 'error');
+  }
+}
+
 async function deleteTrip() {
   const t = currentTrip.trip;
   const ok = await confirmModal('刪除這趟旅程？',
-    `${t.name}，連同 ${currentTrip.checklist.length} 個待辦與成本紀錄一起刪掉，無法復原。`);
+    `${t.name}，連同 ${currentTrip.checklist.length} 個待辦、成本紀錄與整份當地行程`
+    + `一起刪掉，無法復原。`);
   if (!ok) return;
   await fetch(`${API}/api/trips/${encodeURIComponent(t.id)}`, { method: 'DELETE' });
   toast('已刪除', 'success');
@@ -353,7 +494,7 @@ async function deleteTripFromList(event, tripId) {
   event.stopPropagation();
   const t = tripListCache.find(x => x.id === tripId);
   const ok = await confirmModal('刪除這趟旅程？',
-    `${t ? t.name : '這趟旅程'}，連同待辦與成本紀錄一起刪掉，無法復原。`);
+    `${t ? t.name : '這趟旅程'}，連同待辦、成本紀錄與整份當地行程一起刪掉，無法復原。`);
   if (!ok) return;
   try {
     await fetch(`${API}/api/trips/${encodeURIComponent(tripId)}`, { method: 'DELETE' });

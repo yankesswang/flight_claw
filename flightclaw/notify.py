@@ -37,17 +37,34 @@ def configured() -> bool:
     return bool(token and chat_id)
 
 
+def _quiet_defer(url, **kw):
+    """靜音時段（預設 23:00–07:00）把推播排進佇列，07:00 再送；見 Arthur_App/scripts/lib/quiet_hours.py。"""
+    try:
+        import sys as _sys
+        from pathlib import Path as _P
+        _lib = str(_P.home() / "Projects" / "Arthur_App" / "scripts" / "lib")
+        if _lib not in _sys.path:
+            _sys.path.append(_lib)
+        from quiet_hours import maybe_defer
+        return maybe_defer(url, **kw)
+    except Exception:
+        return False
+
+
 def send(text: str, timeout: int = 10) -> tuple[bool, str | None]:
     """Send one message. Returns (delivered, error). Never raises."""
     token, chat_id = credentials()
     if not token or not chat_id:
         return False, "未設定 TELEGRAM_TOKEN / ADMIN_ID"
-    payload = json.dumps({
+    body = {
         "chat_id": chat_id,
         "text": text,
         "parse_mode": "HTML",
         "disable_web_page_preview": True,
-    }).encode()
+    }
+    if _quiet_defer(TELEGRAM_API.format(token=token), json=body, label="flight_claw"):
+        return True, None
+    payload = json.dumps(body).encode()
     req = urllib.request.Request(
         TELEGRAM_API.format(token=token),
         data=payload,

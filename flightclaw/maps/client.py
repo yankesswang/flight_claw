@@ -138,13 +138,28 @@ def _decode(payload: dict) -> dict:
 
     `computeRouteMatrix` 會回一個裸的 JSON 陣列 —— 當成「不是 dict」丟掉的話，
     一次付了錢而且成功的呼叫會解碼成空的，這是最難查的那種失敗。
+
+    **沒有裁決的信封當失敗，不當成功。** 這裡原本寫的是
+    `payload.get("successful", ..., True)` —— 預設成功。2026-08-28 那天，
+    一趟大阪 17 天的行程送了 300 次 searchText，每一次都解碼成 `{}`：
+    帳本上是 300 次 `ok=1`，畫面上是「排好 0 個地方」，而 `error` 欄位空白。
+    一個沒有 successful／status_code／data 的東西根本不是 Composio 的回應格式，
+    把它讀成「上游回了空結果」是猜 —— 猜錯的代價是使用者拿到一份空行程，
+    還以為是自己選的目的地太冷門。
     """
-    successful = payload.get("successful", payload.get("success", True))
+    verdict = payload.get("successful", payload.get("success"))
     raw_status = payload.get("status_code", payload.get("statusCode"))
     try:
         upstream = int(raw_status) if raw_status is not None else None
     except (TypeError, ValueError):
         upstream = None
+    if (verdict is None and upstream is None
+            and "data" not in payload and "items" not in payload):
+        raise MapsError(
+            "Composio 回的東西看不出成功或失敗（沒有 successful／status_code／data）"
+            f"——收到的鍵：{sorted(payload)[:8] or '（空的）'}。"
+            "這通常是 API key 或連線帳號的問題，不是查無此地。")
+    successful = True if verdict is None else verdict
     data = payload.get("data")
     if data is None:
         data = payload
@@ -154,6 +169,13 @@ def _decode(payload: dict) -> dict:
                       or payload.get("error") or "").strip()
         raise MapsError(f"Google Maps 呼叫失敗（HTTP {upstream or '?'}）"
                         + (f"：{message}" if message else "。"))
+    # 說成功、但信封裡塞著一個 error —— 一樣是失敗。Google 的錯誤回應長這樣，
+    # 而 Places 的正常回應永遠不會有這個鍵。
+    if isinstance(data, dict) and data.get("error"):
+        inner = data["error"]
+        message = (inner.get("message") if isinstance(inner, dict) else inner)
+        raise MapsError("Google Maps 回了錯誤："
+                        + (str(message).strip()[:200] or "（沒有訊息）"))
     if isinstance(data, dict):
         return data
     if isinstance(data, list):

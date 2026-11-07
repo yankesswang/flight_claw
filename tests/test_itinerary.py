@@ -286,6 +286,20 @@ class OpeningHours(SchedulerBase):
         self.assertEqual(item["planned_start"], "10:00")
         self.assertEqual(item["wait_min"], 60)
 
+    def test_a_place_that_cannot_finish_before_closing_goes_to_overflow(self):
+        trip_id = self.make_trip()
+        weekday = self.weekday_of(trip_id, 1)
+        itinerary.update_day(trip_id, 1, window_start="15:00", window_end="21:00")
+        itinerary.add_item(
+            trip_id, "四點關門", day_index=1, lat=LAT, lon=WEST, dwell_min=90,
+            hours_json='{"periods": {"%d": [["09:00", "16:00"]]}}' % weekday)
+
+        result = itinerary.schedule_day(trip_id, 1)
+
+        self.assertEqual(result["items"], [])
+        self.assertEqual(result["overflow"][0]["name"], "四點關門")
+        self.assertIn("營業時間", result["overflow"][0]["reason"])
+
     def test_unknown_hours_are_marked_not_assumed(self):
         """沒有營業時間資料時照排，但那一項要標「未知」。
 
@@ -351,6 +365,27 @@ class MissingCoordinates(SchedulerBase):
         self.assertTrue(any("沒有座標" in w for w in result["warnings"]))
 
 
+class RichDescriptions(SchedulerBase):
+    def test_every_item_has_a_practical_visit_tip_even_without_google_copy(self):
+        trip_id = self.make_trip()
+        created = itinerary.add_item(
+            trip_id, "手動加入的景點", day_index=1,
+            kind="sight", lat=LAT, lon=WEST, dwell_min=90)
+
+        self.assertNotIn("summary", created)
+        self.assertIn("1 小時 30 分", created["visit_tip"])
+        self.assertIn("主要參觀動線", created["visit_tip"])
+
+    def test_food_tip_mentions_the_meal_slot_and_queue_buffer(self):
+        trip_id = self.make_trip()
+        created = itinerary.add_item(
+            trip_id, "午餐店", day_index=1, kind="food", meal_slot="lunch",
+            lat=LAT, lon=WEST, dwell_min=60)
+
+        self.assertIn("午餐預留 1 小時", created["visit_tip"])
+        self.assertIn("候位", created["visit_tip"])
+
+
 class Estimates(SchedulerBase):
     def test_long_hops_stop_pretending_you_walk(self):
         """5.5 公里不是用走的。分界的位置比精度重要 —— 要的就是這個分界。"""
@@ -374,6 +409,60 @@ class Estimates(SchedulerBase):
         self.assertTrue(legs)
         self.assertTrue(all(leg["estimated"] for leg in legs))
         self.assertIn("估算", plan["basis_note"])
+
+
+def _itinerary_rows(trip_id: str) -> dict:
+    """這個 trip_id 在四張當地行程表上還剩幾列。"""
+    from database import get_session
+    from itinerary_models import (ItineraryDay, ItineraryItem, ItineraryJob,
+                                  ItineraryLeg)
+    with get_session() as session:
+        return {label: session.query(model).filter(
+                    model.trip_id == trip_id).count()
+                for label, model in (("days", ItineraryDay), ("items", ItineraryItem),
+                                     ("legs", ItineraryLeg), ("jobs", ItineraryJob))}
+
+
+class DeletingATripTakesTheItineraryWithIt(unittest.TestCase):
+    """外鍵上寫著 ON DELETE CASCADE，但 SQLite 沒開 foreign_keys —— 那句話是裝飾。
+
+    這個 DB 裡已經躺著三趟被刪掉的旅程留下的 35 天、131 個項目、111 段路線：
+    查不到、刪不掉、也不會有人發現。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.db = TempDatabase("flightclaw-purge-")
+        cls.db.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.db.stop()
+
+    def test_no_rows_are_left_behind(self):
+        trip = trips.create("TPE", "MNL", "2026-11-05", "2026-11-07")
+        itinerary.ensure_days(trip["id"])
+        itinerary.add_item(trip["id"], "某個地方", day_index=1,
+                           lat=14.5896, lon=120.9750)
+        itinerary.schedule_all(trip["id"])
+        self.assertTrue(itinerary.plan(trip["id"])["days"])
+
+        self.assertTrue(trips.delete(trip["id"]))
+        # 直接數資料列 —— `plan()` 在旅程不存在時回 None，那句話問不出
+        # 「有沒有留下垃圾」，而留下垃圾正是這裡要守的東西。
+        self.assertEqual(_itinerary_rows(trip["id"]),
+                         {"days": 0, "items": 0, "legs": 0, "jobs": 0})
+
+    def test_it_only_takes_its_own(self):
+        keep = trips.create("TPE", "KIX", "2026-12-01", "2026-12-05")
+        gone = trips.create("TPE", "NRT", "2026-12-01", "2026-12-05")
+        for trip_id in (keep["id"], gone["id"]):
+            itinerary.ensure_days(trip_id)
+            itinerary.add_item(trip_id, "地方", day_index=1, lat=35.0, lon=135.0)
+
+        trips.delete(gone["id"])
+        self.assertTrue(itinerary.plan(keep["id"])["days"])
+        self.assertEqual(len(itinerary.plan(keep["id"])["days"][0]["items"]), 1)
 
 
 if __name__ == "__main__":

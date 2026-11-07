@@ -54,7 +54,7 @@ import urllib.error
 import urllib.request
 
 try:
-    from . import agent, cities, itinerary, itinerary_areas, trips
+    from . import agent, cities, itinerary, itinerary_areas, settings, trips, web_enrich
     from .maps import client as maps_client
     from .maps import places as maps_places
     from .maps import routes as maps_routes
@@ -63,7 +63,9 @@ except ImportError:  # loaded via sys.path, which is how every entry point runs
     import cities
     import itinerary
     import itinerary_areas
+    import settings
     import trips
+    import web_enrich
     from maps import client as maps_client
     from maps import places as maps_places
     from maps import routes as maps_routes
@@ -85,6 +87,13 @@ DAYS_PER_CALL = 1
 # 一次規劃最多送幾次計費搜尋。十五天的行程本來就要六十幾次 —— 這個上限存在
 # 不是為了省那幾次，是為了讓「額度用完」變成一句說得出口的話而不是一張帳單。
 SEARCH_BUDGET = 150
+# 連續這麼多次地點搜尋回空，就當「搜尋那一層壞了」而不是「這幾個地方查無」。
+#
+# 八次是刻意訂得寬的：模型偶爾會給一個不存在的店名，連兩三次查無在真跑裡看得到；
+# 但**連續八個都查無**沒有一次是真的 —— 那個形狀只出現在搜尋層自己掛掉的時候。
+# 2026-08-28 那趟大阪就是這樣跑完 300 次的：每一次都查無，每一次都照樣扣預算，
+# 兩輪各燒滿 150 次，最後寫下「排好 0 個地方」然後標成成功。
+EMPTY_STREAK_MAX = 8
 # 落地之後多久才真的開始玩／起飛前多久要離開市區。這兩個數字讓抵達日與回程日
 # 的時間窗變成算得出來的東西，而不是 prompt 裡一句「排少一點」。
 AIRPORT_IN_MIN = 120
@@ -110,7 +119,23 @@ class GenerateError(RuntimeError):
     pass
 
 
-def _llm_json(system: str, user: str) -> dict:
+def _abort_if_searches_broken(calls: "_Budget") -> None:
+    """連續回空到某個數字就把整輪停掉，並且**講出這是搜尋壞了不是查無**。
+
+    停下來會丟掉還沒排的那幾天，而那正是要的：繼續跑的代價是把預算燒完、
+    再交出一份空行程 —— 已經寫進 DB 的那幾天照樣留著（行程是文件，
+    中斷不會讓做完的部分消失）。
+    """
+    if not calls.searches_broken:
+        return
+    raise GenerateError(
+        f"連續 {calls.streak} 次地點搜尋都回空（這一輪 {calls.spent} 次裡有 "
+        f"{calls.empty} 次沒有結果）—— 這不是「這幾個地方查無」，是搜尋那一層壞了。"
+        "先看「地圖狀態」（/api/maps/status）與 Composio 的連線帳號，修好再排；"
+        "已經排進去的那幾天留著。")
+
+
+def _llm_json(system: str, user: str, *, operation: str = "itinerary.json") -> dict:
     """一次 LLM 呼叫，強制回 JSON。
 
     不用 `agent._chat_completion`：那個一定會帶上 14 個機票工具的 schema 與
@@ -145,7 +170,7 @@ def _llm_json(system: str, user: str) -> dict:
     # 標成 itinerary.json 而不是 chat.completions：兩者都是 OpenAI，但在花費頁的
     # 「打了什麼」那張表上，「排行程」跟「聊天」貴得完全不一樣，混在一起就白記了。
     agent._log_cost(tokens.get("prompt_tokens", 0), tokens.get("completion_tokens", 0), 1,
-                    operation="itinerary.json")
+                    operation=operation)
 
     content = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
     try:
@@ -210,7 +235,10 @@ _SYSTEM_PLACES = """你是幫人排當地行程的助理。你的工作**只有�
    區域算的，跨區就會塞不下。
 3. 只提你有把握真實存在的地方。**寧可少排，不要編。** 編出來的店會被查出來是查無，
    那一天就少一個點。
-4. `why` 用一句話講為什麼推薦，那是你的建議不是事實，不要寫成像查證過的資料。
+4. `why` 寫 2 到 3 句、約 60 到 120 個中文字。第一句說這裡最值得體驗什麼，
+   第二句說它為什麼適合這一天的區域、主題或使用者偏好，第三句可補實際逛法。
+   這些是你的推薦與安排建議，不是查證過的歷史、營業或交通事實；不要編年份、典故、
+   必吃品項或「一定不用排隊」之類無法從輸入確認的細節。
 4b. **盡量給具體的地名**（「東大寺」「錦市場」「平等院」）。具體地名查得準；
    模糊的類別（「街頭小吃」「傳統市場」）Google 會回一家不相干的店 ——
    實測「馬尼拉 街頭小吃」回的是一家台式下午茶咖啡廳。真的只想指一個類別時，
@@ -331,7 +359,8 @@ def _base_point(trip: dict, plan: dict) -> dict | None:
     return None
 
 
-def _verify_areas(spots: list[dict], base: dict, trip_id: str) -> tuple[list[dict], list[dict]]:
+def _verify_areas(spots: list[dict], base: dict, trip_id: str,
+                  calls: "_Budget | None" = None) -> tuple[list[dict], list[dict]]:
     """把模型講的地名變成座標與**真實車程**。
 
     兩件事在這裡發生，而它們都是模型做不到的：
@@ -358,8 +387,12 @@ def _verify_areas(spots: list[dict], base: dict, trip_id: str) -> tuple[list[dic
             continue
         hit = (found.get("places") or [None])[0]
         if hit is None or hit.get("lat") is None:
+            if calls is not None:
+                calls.record_empty()
             missing.append({**spot, "reason": "Google 查不到這個地區的樞紐，算不出車程"})
             continue
+        if calls is not None:
+            calls.record_hit()
         resolved.append({**spot, "name": name or hit["name"],
                          "hub": {"name": hit["name"], "lat": hit["lat"],
                                  "lon": hit["lon"], "place_id": hit.get("place_id")}})
@@ -518,7 +551,11 @@ def _generate(trip_id: str, plan: dict, trip: dict, *, pace: str, preferences: s
             trip_id, phase="areas", bump=1,
             current=f"正在查這幾個地方的實際車程：{names}")
         calls.spend(len(proposed[:MAX_AREA_HUBS]))
-        excursions, area_missing = _verify_areas(proposed[:MAX_AREA_HUBS], base, trip_id)
+        excursions, area_missing = _verify_areas(
+            proposed[:MAX_AREA_HUBS], base, trip_id, calls)
+        # 這是整輪第一批真的搜尋。壞了的話在這裡就攔下來，
+        # 而不是等它把每一天都跑過一遍才發現一個點都沒排進去。
+        _abort_if_searches_broken(calls)
 
     allocation = itinerary_areas.allocate(
         day_rows, districts, excursions, pace=pace,
@@ -565,6 +602,20 @@ def _generate(trip_id: str, plan: dict, trip: dict, *, pace: str, preferences: s
     added, missing, themes = [], list(area_missing), []
     placed: dict[int, int] = {}
     used_names = [i["name"] for d in day_rows for i in d["items"]]
+    target_days = {d["day_index"] for d in targets}
+    # Prompt 裡的名字只能勸模型不要重複，真正的守門要用 Google place_id。
+    # 覆蓋模式下，目標日裡尚未清掉的舊資料不能算「已使用」，否則前面的新行程
+    # 會被後面尚待重排的舊行程擋住；釘選項目則永遠要保留在去重集合裡。
+    seen_place_ids: set[str] = set()
+    seen_names: set[str] = set()
+    for existing_day in day_rows:
+        for item in existing_day["items"] + existing_day["overflow"]:
+            if overwrite and existing_day["day_index"] in target_days and not item.get("locked"):
+                continue
+            if item.get("place_id"):
+                seen_place_ids.add(item["place_id"])
+            if item.get("name"):
+                seen_names.add(item["name"].strip().casefold())
     stopped_at = None
     for start in range(0, len(plans), DAYS_PER_CALL):
         batch = plans[start:start + DAYS_PER_CALL]
@@ -626,8 +677,11 @@ def _generate(trip_id: str, plan: dict, trip: dict, *, pace: str, preferences: s
                     trip_id, bump=1, day_index=day_index,
                     current=f"第 {day_index} 天・{entry['area'].get('name') or ''}："
                             f"正在向 Google 查「{asked}」的座標與營業時間")
-                outcome = _add_one(trip_id, day_index, spot, calls,
-                                   reference=_day_reference(entry, base))
+                outcome = _add_one(
+                    trip_id, day_index, spot, calls,
+                    reference=_day_reference(entry, base),
+                    seen_place_ids=seen_place_ids, seen_names=seen_names)
+                _abort_if_searches_broken(calls)
                 if outcome.get("added"):
                     added.append(outcome["added"])
                     used_names.append(outcome["added"]["name"])
@@ -640,7 +694,8 @@ def _generate(trip_id: str, plan: dict, trip: dict, *, pace: str, preferences: s
         for entry in _repair_short_days(
                 trip_id, batch, placed, used_names, trip, preferences, calls,
                 day_index=batch[0]["day_index"],
-                references={e["day_index"]: _day_reference(e, base) for e in batch}):
+                references={e["day_index"]: _day_reference(e, base) for e in batch},
+                seen_place_ids=seen_place_ids, seen_names=seen_names):
             if entry.get("added"):
                 added.append(entry["added"])
                 used_names.append(entry["added"]["name"])
@@ -667,14 +722,70 @@ def _generate(trip_id: str, plan: dict, trip: dict, *, pace: str, preferences: s
     if fill_meals and not calls.exhausted:
         meals_added, meals_failed = _autofill_meals(trip_id, calls, preferences)
 
+    # ---- 景點在地資訊補強：Google 搜尋 + crawl4ai 抓頁 + LLM 摘要 ----
+    #
+    # 只補 sight/activity —— 使用者的原話是「景點」，不是這一輪排進去的每一個
+    # 點。開關、SERPAPI_API_KEY、crawl4ai 有沒有裝，`web_enrich.enabled()`
+    # 一次檢查完，任何一個沒滿足就完全不會發生任何呼叫。
+    enrich_stats = {"attempted": 0, "enriched": 0, "stopped_early": False}
+    to_enrich = [a for a in added
+                if a.get("kind") in ("sight", "activity") and a.get("place_id")]
+    if to_enrich and web_enrich.enabled():
+        city_hint = trip.get("city_name") or trip.get("city_code") or trip.get("destination") or ""
+        streak = _EnrichStreak(settings.web_enrich_fail_streak_max())
+        itinerary.progress_set(trip_id, phase="enrich", total=len(to_enrich),
+                               current=f"正在補充 {len(to_enrich)} 個景點的在地資訊")
+        for i, a in enumerate(to_enrich, start=1):
+            if streak.broken:
+                enrich_stats["stopped_early"] = True
+                break
+            itinerary.progress_set(
+                trip_id, bump=1,
+                current=f"正在補充在地資訊（{i}/{len(to_enrich)}）：{a['name']}")
+            enrich_stats["attempted"] += 1
+            result = web_enrich.enrich_item(
+                a["place_id"], a["name"], a.get("address"), city_hint,
+                llm_json=_llm_json)
+            if result:
+                itinerary.set_web_tips(a["item_id"], result["tips"], result["sources"])
+                enrich_stats["enriched"] += 1
+                streak.record_ok()
+            else:
+                streak.record_fail()
+
     result_plan = itinerary.plan(trip_id)
-    itinerary.progress_finish(
-        trip_id,
-        note=f"排好 {len(added)} 個地方"
-             + (f"、補了 {len(meals_added)} 家餐廳" if meals_added else "")
-             + f"，用了 {calls.spent} 次地點查詢")
+    note = (f"排好 {len(added)} 個地方"
+            + (f"、補了 {len(meals_added)} 家餐廳" if meals_added else "")
+            + f"，用了 {calls.spent} 次地點查詢"
+            + (f"（其中 {calls.empty} 次回空）" if calls.empty else "")
+            + (f"、在地資訊補了 {enrich_stats['enriched']} 個後中斷"
+               "（SerpApi 連續失敗）" if enrich_stats["stopped_early"] else
+               f"、補了 {enrich_stats['enriched']} 個景點的在地資訊"
+               if enrich_stats["enriched"] else ""))
+    # **一個地方都沒排進去 = 失敗。** 舊版在這裡照樣寫 status=done、error 空白，
+    # 於是「排好 0 個地方」跟「排好 98 個地方」在畫面上是同一種綠色 ——
+    # 使用者要自己去讀那個數字，才知道剛才那三分鐘什麼都沒發生。
+    # 連續回空的那條路（`_abort_if_searches_broken`）攔得住搜尋層整個掛掉，
+    # 攔不住「零星地失敗、加起來全滅」；這一句是最後一道。
+    failed_reason = None
+    if not added and not meals_added:
+        why = (f"送了 {calls.spent} 次地點查詢，其中 {calls.empty} 次回空"
+               if calls.empty else
+               f"送了 {calls.spent} 次地點查詢，有結果但每一個都被排除")
+        failed_reason = (
+            f"這一輪 {len(targets)} 天一個地方都沒排進去（{why}）。"
+            + ("搜尋層很可能是壞的 —— 先看「地圖狀態」與 Composio 連線帳號。"
+               if calls.empty > calls.spent // 2
+               else "每一個被排除的理由在下面的 missing 裡。"))
+    # 標成 failed **但照樣回完整的結果**。丟 GenerateError 會變成 400，
+    # 而那會把 `missing` 一起丟掉 —— 使用者最需要的正好是那一串理由。
+    # 要的是「這次沒成」講得夠大聲，不是把證據一起收走。
+    itinerary.progress_finish(trip_id, error=failed_reason, note=note)
     return {
         "generated": True,
+        # 一個地方都沒排進去的時候，這兩個欄位是畫面唯一分得出「這次沒成」的依據。
+        "failed": failed_reason is not None,
+        "failed_reason": failed_reason,
         "added": added,
         "missing": missing,
         # 名字對不上但仍排進去的那些。畫面一定要講 —— 見 _add_one 的註解。
@@ -696,6 +807,9 @@ def _generate(trip_id: str, plan: dict, trip: dict, *, pace: str, preferences: s
             "pace": pace,
         },
         "budget_used": calls.spent,
+        # 送出去而什麼都沒拿回來的次數。跟 budget_used 分開 —— 前者是帳單，
+        # 後者是收穫，而它們一樣高的時候代表的是壞掉，不是冷門。
+        "search_empty": calls.empty,
         "meals_added": meals_added,
         # 補不上的那幾餐要講出來 —— 使用者可以按「🍜 找餐廳」自己挑，
         # 前提是他知道還缺。
@@ -718,7 +832,9 @@ def _day_reference(entry: dict, base: dict | None) -> dict | None:
 def _repair_short_days(trip_id: str, batch: list[dict], placed: dict[int, int],
                        used_names: list[str], trip: dict, preferences: str,
                        calls: "_Budget", day_index: int | None = None,
-                       references: dict | None = None) -> list[dict]:
+                       references: dict | None = None,
+                       seen_place_ids: set[str] | None = None,
+                       seen_names: set[str] | None = None) -> list[dict]:
     """把這一批裡明顯少排的幾天補到該有的數量。回傳跟 `_add_one` 一樣的結果串。"""
     short = []
     for entry in batch:
@@ -766,8 +882,11 @@ def _repair_short_days(trip_id: str, batch: list[dict], placed: dict[int, int],
         for spot in spots[:wanted[day_index]]:
             if calls.exhausted:
                 return out
-            outcome = _add_one(trip_id, day_index, spot, calls,
-                               reference=references.get(day_index))
+            outcome = _add_one(
+                trip_id, day_index, spot, calls,
+                reference=references.get(day_index),
+                seen_place_ids=seen_place_ids, seen_names=seen_names)
+            _abort_if_searches_broken(calls)
             if outcome.get("missing"):
                 outcome["missing"] = {"day": day_index, **outcome["missing"]}
             out.append(outcome)
@@ -781,18 +900,59 @@ class _Budget:
     看不到這個數字。額度用完就停下來並**說清楚停在哪一天**（設計文件第 11 節：
     降級不 500、不偷偷用估算值填），而已經寫進 DB 的那幾天留著 —— 行程是文件，
     中斷不會讓做完的部分消失。
+
+    `spent` 是**帳單**：送出去就算，回空的那些一樣被計費，少算它們等於讓花費頁
+    說謊。`empty` 是**收穫**：送出去而什麼都沒拿回來的次數。兩個分開記，
+    「跑了三分鐘、花了 150 次、排到 0 個」這件事才有辦法在事後被看出來 ——
+    只有一個總數的時候，它跟「一切正常」長得一模一樣。
     """
 
     def __init__(self, limit: int):
         self.limit = max(1, int(limit))
         self.spent = 0
+        self.empty = 0        # 送出去、也被計費，但回來一個結果都沒有
+        self.streak = 0       # 連續回空幾次 —— 這是「搜尋層壞了」的訊號
 
     def spend(self, n: int = 1) -> None:
         self.spent += n
 
+    def record_hit(self) -> None:
+        self.streak = 0
+
+    def record_empty(self) -> None:
+        self.empty += 1
+        self.streak += 1
+
     @property
     def exhausted(self) -> bool:
         return self.spent >= self.limit
+
+    @property
+    def searches_broken(self) -> bool:
+        return self.streak >= EMPTY_STREAK_MAX
+
+
+class _EnrichStreak:
+    """景點在地資訊補強的連續失敗計數器。
+
+    跟 `_Budget` 分開算，不是共用同一個 —— 補強是額外加值，不是排行程的必要
+    步驟。如果混在同一個 streak 裡，SerpApi 額度用完會被誤判成「Google Places
+    搜尋層壞了」，反而擋掉還排得出來的景點。
+    """
+
+    def __init__(self, limit: int):
+        self.limit = max(1, int(limit))
+        self.streak = 0
+
+    def record_ok(self) -> None:
+        self.streak = 0
+
+    def record_fail(self) -> None:
+        self.streak += 1
+
+    @property
+    def broken(self) -> bool:
+        return self.streak >= self.limit
 
 
 def _too_far(hit: dict, reference: dict | None) -> str | None:
@@ -807,7 +967,9 @@ def _too_far(hit: dict, reference: dict | None) -> str | None:
 
 
 def _add_one(trip_id: str, day_index: int, spot: dict, calls: _Budget,
-             reference: dict | None = None) -> dict:
+             reference: dict | None = None, *,
+             seen_place_ids: set[str] | None = None,
+             seen_names: set[str] | None = None) -> dict:
     """一個提案 → 一次搜尋 → 一個行程項目。"""
     name = str(spot.get("name") or "").strip()
     query = str(spot.get("query") or name).strip()
@@ -820,7 +982,9 @@ def _add_one(trip_id: str, day_index: int, spot: dict, calls: _Budget,
         return {"missing": {"name": name or query, "reason": f"搜尋失敗：{exc}"}}
     hit = (found.get("places") or [None])[0]
     if hit is None:
+        calls.record_empty()
         return {"missing": {"name": name or query, "reason": "Google 查無這個地方"}}
+    calls.record_hit()
     # Google 回了一塊行政區而不是一個地方 —— 問「馬尼拉堡」回「馬尼拉」。
     # 排進去會變成「09:00–11:00 馬尼拉」，看起來像景點但不是。
     if not hit.get("place_like", True):
@@ -848,6 +1012,12 @@ def _add_one(trip_id: str, day_index: int, spot: dict, calls: _Budget,
     # 那兩個。而重複的那一筆看起來完全正常：它有座標、有營業時間、排得進去。
     if _already_on_day(trip_id, day_index, hit):
         return {"missing": {"name": hit["name"], "reason": "這一天已經有這個地方了"}}
+    normalized_name = str(hit.get("name") or "").strip().casefold()
+    if ((hit.get("place_id") and seen_place_ids is not None
+         and hit["place_id"] in seen_place_ids)
+            or (normalized_name and seen_names is not None
+                and normalized_name in seen_names)):
+        return {"missing": {"name": hit["name"], "reason": "這趟旅程已經排過這個地方了"}}
 
     resolved_as = hit["name"] if (name and found.get("expected_name_found") is False) else None
     kind = str(spot.get("kind") or "sight")
@@ -855,7 +1025,7 @@ def _add_one(trip_id: str, day_index: int, spot: dict, calls: _Budget,
     meal_slot = meal_slot if meal_slot in itinerary.MEAL_SLOT_KEYS else None
     if meal_slot:
         kind = "food"
-    itinerary.add_item(
+    created = itinerary.add_item(
         trip_id, hit["name"], day_index=day_index, kind=kind,
         dwell_min=spot.get("dwell_min"), meal_slot=meal_slot,
         lat=hit.get("lat"), lon=hit.get("lon"), address=hit.get("address"),
@@ -865,9 +1035,18 @@ def _add_one(trip_id: str, day_index: int, spot: dict, calls: _Budget,
         note=(f"AI 建議：{spot['why'].strip()}" if spot.get("why") else None),
         source="llm", place_payload=hit,
     )
+    if hit.get("place_id") and seen_place_ids is not None:
+        seen_place_ids.add(hit["place_id"])
+    if normalized_name and seen_names is not None:
+        seen_names.add(normalized_name)
+    # item_id/place_id/address 讓後面的景點在地資訊補強知道要補強哪一列、
+    # 用什麼查詢字串 —— 不然那一段又得靠 name 重查一次。
     return {"added": {"day": day_index, "name": hit["name"], "kind": kind,
                       "meal_slot": meal_slot, "asked_for": name or None,
-                      "resolved_as": resolved_as}}
+                      "resolved_as": resolved_as,
+                      "item_id": created.get("id") if created else None,
+                      "place_id": hit.get("place_id"),
+                      "address": hit.get("address")}}
 
 
 def _already_on_day(trip_id: str, day_index: int, hit: dict) -> bool:
@@ -958,6 +1137,18 @@ def _autofill_meals(trip_id: str, calls: "_Budget", preferences: str) -> list[di
                 continue
             added.append({"day": meal["day_index"], "slot": meal["slot"],
                           "name": top["name"], "rating": top.get("rating")})
+
+    # 最後再看一次。補完之後仍然缺的那幾餐要講出來，而且**理由可能跟一開始不一樣**
+    # —— 實測：補進一家午餐之後，那天原本的晚餐被擠進 overflow，於是「缺晚餐」是
+    # 這一步自己造成的。沒有這一輪回頭看，它會靜靜地消失。
+    said = {(f["day"], f.get("slot")) for f in failed}
+    for gap in meal_gaps(trip_id):
+        for want in gap["missing"]:
+            if (gap["day_index"], want["slot"]) in said:
+                continue
+            failed.append({"day": gap["day_index"], "slot": want["slot"],
+                           "reason": "補完之後這一餐還是沒有著落 —— "
+                                     "按「找餐廳」可以看候選自己挑"})
     return added, failed
 
 

@@ -19,6 +19,10 @@ dependencies = [
     # Fallback RPC transport (fetchers.PlaywrightFetcher) — a real browser
     # context carries Google's consent cookies when the HTTP client is blocked.
     "playwright>=1.58.0",
+    # Wraps Playwright for markdown-clean page fetches — used to enrich
+    # itinerary attractions with web content (flightclaw/web_enrich.py).
+    # Run `crawl4ai-setup` once after install to download its browser binary.
+    "crawl4ai>=0.4.0",
 ]
 
 [project.optional-dependencies]
@@ -29,6 +33,15 @@ dev = [
 # when fli's RPC endpoint goes quiet. See flightclaw/scripts/oneway_sources.py.
 fallback = [
     "fast-flights>=3.1.0",
+]
+# On-demand official-site fare checks (scripts/official_fares/) — a manual spot
+# check against an airline's own booking site, not part of the nightly scan.
+# China Airlines specifically sits behind Akamai + Imperva; plain playwright's
+# CDP fingerprint gets silently sabotaged (dates stop registering, no error),
+# patchright's CDP-hiding patches get through. Must run headed (a real, visible
+# Chrome window) — headless still gets caught. See china_airlines.py docstring.
+official-check = [
+    "patchright>=1.50.0",
 ]
 
 [project.scripts]

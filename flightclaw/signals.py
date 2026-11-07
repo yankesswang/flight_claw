@@ -254,7 +254,11 @@ def trip_signals(trip: dict, now: date) -> list[Signal]:
 def collect(now: datetime | None = None) -> list[dict]:
     """全部訊號，最該看的排最前面。"""
     now = now or datetime.now(timezone.utc)
-    today = now.date()
+    # 「還有幾天出發」問的是本機日曆上的今天，不是 UTC 的今天。這裡少了
+    # astimezone() 的時候，台北時間半夜零點到早上八點之間 now.date() 還停在
+    # 前一天，倒數就會比旅程卡（trips.py 用 date.today()）多算一天 —— 同一頁
+    # 上兩個地方講不同的數字。
+    today = now.astimezone().date()
     today_str = today.isoformat()
     out: list[Signal] = []
 

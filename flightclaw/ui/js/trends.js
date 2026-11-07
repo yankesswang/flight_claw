@@ -150,6 +150,7 @@ function destroyTrendCharts() {
   _trendCharts = [];
 }
 let _currentDeals = [];
+let _currentTableDeals = [];
 // 地圖同時吃 top_deals 與 monthly_summary，成本模式切換時兩份都要重算。
 let _currentMonthly = [];
 let _trendsMonths = ['2027-01', '2027-02'];
@@ -221,7 +222,6 @@ function switchTrendScope(scope) {
   // 趨勢篩選只對掃描資料有意義。日期編輯器現在對「每個固定窗口」都開 ——
   // 以前只有那個不能存檔的「自訂區間」有，所以調整範圍等於丟掉上一次的設定。
   document.getElementById('trend-scan-controls').style.display = board ? 'none' : '';
-  document.getElementById('trend-board-controls').style.display = board ? '' : 'none';
   document.getElementById('trend-custom-range').style.display =
     (!board && TREND_SCOPES[scope]?.kind === 'fixed') ? '' : 'none';
   updateViewLabels();
@@ -296,15 +296,19 @@ function updateTrendDestinationOptions(chartData, labels) {
   });
   _trendDestinations = destinations;
   _trendDestinationLabels = labels || {};
-  _trendDestinationGroups = new Map(CONTINENT_ORDER.map(continent => [continent, []]));
+  // 兩層分組：外層是洲別（東北亞全選一次就是整個東北亞，不會散成一堆平行小卡），
+  // 內層才是 getRegion() 的細分類（日本 北海道／東北…／韓國），只在卡片內當子標題
+  // 分段用。destinations 已經照 continent+region 排序好，依序塞進巢狀 Map 就會自動
+  // 維持正確順序。
+  _trendDestinationGroups = new Map();
   destinations.forEach(code => {
     const continent = getContinent(code);
-    if (!_trendDestinationGroups.has(continent)) _trendDestinationGroups.set(continent, []);
-    _trendDestinationGroups.get(continent).push(code);
+    const region = getRegion(code).label;
+    if (!_trendDestinationGroups.has(continent)) _trendDestinationGroups.set(continent, new Map());
+    const sub = _trendDestinationGroups.get(continent);
+    if (!sub.has(region)) sub.set(region, []);
+    sub.get(region).push(code);
   });
-  _trendDestinationGroups = new Map(
-    [..._trendDestinationGroups].filter(([, codes]) => codes.length)
-  );
   _trendSelectedDests = new Set(destinations);
   renderTrendDestinationPicker();
 }
@@ -331,8 +335,12 @@ function renderTrendDestinationPicker() {
       <span>全選所有洲別與目的地</span>
     </label>
     <div class="trend-picker-regions">`;
-  _trendDestinationGroups.forEach((codes, continent) => {
+  _trendDestinationGroups.forEach((subGroups, continent) => {
+    const codes = [...subGroups.values()].flat();
     const selectedInRegion = codes.filter(code => _trendSelectedDests.has(code)).length;
+    // 洲別底下只有一種細分類（例如大洋洲就只有大洋洲自己）時，子標題跟卡片標題
+    // 重複沒有意義，直接省略、退回單一平鋪清單。
+    const showSubheads = subGroups.size > 1;
     html += `
       <div class="trend-picker-region">
         <label class="trend-picker-region-head">
@@ -340,13 +348,25 @@ function renderTrendDestinationPicker() {
           <span>${continent}全選</span>
           <span class="trend-picker-region-count">${selectedInRegion}/${codes.length}</span>
         </label>
-        <div class="trend-picker-dests">
-          ${codes.map(code => `
-            <label class="trend-picker-dest" title="${_trendDestinationLabels[code] || code}（${code}）">
-              <input type="checkbox" data-trend-dest="${code}" ${_trendSelectedDests.has(code) ? 'checked' : ''}>
-              <span>${_trendDestinationLabels[code] || AIRPORT_NAMES[code] || code}（${code}）</span>
-            </label>`).join('')}
-        </div>
+        ${[...subGroups.entries()].map(([subLabel, subCodes]) => {
+          const selectedInSub = subCodes.filter(code => _trendSelectedDests.has(code)).length;
+          return `
+          <div class="trend-picker-subregion${showSubheads ? ' trend-picker-subregion--boxed' : ''}">
+            ${showSubheads ? `
+              <label class="trend-picker-subregion-head">
+                <input type="checkbox" data-trend-subregion="${continent}::${subLabel}">
+                <span>${subLabel}</span>
+                <span class="trend-picker-region-count">${selectedInSub}/${subCodes.length}</span>
+              </label>` : ''}
+            <div class="trend-picker-dests">
+              ${subCodes.map(code => `
+                <label class="trend-picker-dest" title="${_trendDestinationLabels[code] || code}（${code}）">
+                  <input type="checkbox" data-trend-dest="${code}" ${_trendSelectedDests.has(code) ? 'checked' : ''}>
+                  <span>${_trendDestinationLabels[code] || AIRPORT_NAMES[code] || code}（${code}）</span>
+                </label>`).join('')}
+            </div>
+          </div>`;
+        }).join('')}
       </div>`;
   });
   html += `</div>
@@ -370,7 +390,23 @@ function renderTrendDestinationPicker() {
   });
 
   container.querySelectorAll('[data-trend-region]').forEach(checkbox => {
-    const codes = _trendDestinationGroups.get(checkbox.dataset.trendRegion) || [];
+    const subGroups = _trendDestinationGroups.get(checkbox.dataset.trendRegion);
+    const codes = subGroups ? [...subGroups.values()].flat() : [];
+    const count = codes.filter(code => _trendSelectedDests.has(code)).length;
+    checkbox.checked = count === codes.length;
+    checkbox.indeterminate = count > 0 && count < codes.length;
+    checkbox.addEventListener('change', () => {
+      codes.forEach(code => checkbox.checked
+        ? _trendSelectedDests.add(code)
+        : _trendSelectedDests.delete(code));
+      renderTrendDestinationPicker();
+      loadTrends();
+    });
+  });
+
+  container.querySelectorAll('[data-trend-subregion]').forEach(checkbox => {
+    const [continent, subLabel] = checkbox.dataset.trendSubregion.split('::');
+    const codes = _trendDestinationGroups.get(continent)?.get(subLabel) || [];
     const count = codes.filter(code => _trendSelectedDests.has(code)).length;
     checkbox.checked = count === codes.length;
     checkbox.indeterminate = count > 0 && count < codes.length;
@@ -393,7 +429,7 @@ function renderTrendDestinationPicker() {
   });
 }
 
-const DEST_PICKER_IDS = ['tr-dest-picker', 'bd-dest-picker'];
+const DEST_PICKER_IDS = ['tr-dest-picker'];
 
 document.addEventListener('click', event => {
   DEST_PICKER_IDS.forEach(id => {
@@ -507,15 +543,24 @@ function setTrendDateField(field) {
   if (filter && (filter.from || filter.to) && !trendDateMissesScope(filter)) loadTrends();
 }
 
-// 兩個輸入框互相夾住，上下界跟著 scope 走，避免選到根本沒掃描過的日期。
+/* 兩個輸入框的上下界都夾在 scope 的掃描範圍內，避免選到根本沒掃描過的日期。
+ *
+ * 起始日「不」被結束日夾住（舊寫法是 startEl.max = endEl.value）—— 那會讓
+ * 兩格都填完之後整段區間再也搬不動：想把 1/25~2/05 改成 2/08~2/12 的人打開
+ * 起始日的日曆，2/05 之後全是灰的，點不到，看起來就像開始跟結束不能同時選。
+ * 起訖顛倒不是不能發生的狀態，是可以復原的狀態：readTrendDateFilter() 回 null、
+ * updateTrendDateHint() 講一句「起始日期不能晚於結束日期」，補完另一格就好了。
+ *
+ * 結束日的下界仍然跟著起始日，但不會被拉到掃描範圍之外（起始日可以用鍵盤打出
+ * 範圍外的日期，那時 start 才是真正的下界）。 */
 function syncTrendDateBounds() {
   const { start, end } = TREND_SCOPES[_trendScope].range();
   const startEl = document.getElementById('tr-date-start');
   const endEl = document.getElementById('tr-date-end');
   if (!startEl || !endEl) return;
   startEl.min = start;
-  startEl.max = endEl.value || end;
-  endEl.min = startEl.value || start;
+  startEl.max = end;
+  endEl.min = startEl.value > start ? startEl.value : start;
   endEl.max = end;
 }
 
@@ -622,6 +667,13 @@ async function loadTrends() {
   if (month)  params.set('month', month);
   if (price.min != null) params.set('min_price', price.min);
   if (price.max != null) params.set('max_price', price.max);
+  // The API must order before applying its 50-row cap.  Otherwise clicking
+  // 「天數 ▼」only rearranges the 50 cheapest rows and can hide the actual
+  // longest trip in the selected date interval.
+  if (_dealsSort.key && _dealsSort.key !== 'histPct') {
+    params.set('sort_by', _dealsSort.key);
+    params.set('sort_dir', _dealsSort.dir === -1 ? 'desc' : 'asc');
+  }
 
   notice('trends-notice', 'Loading…', 'ok');
   document.getElementById('trends-calendar').innerHTML =
@@ -650,10 +702,14 @@ async function loadTrends() {
       updateTrendDestinationOptions(data.chart_data, data.dest_labels);
     }
     _currentDeals = data.top_deals;
+    const rawTableDeals = data.table_deals || data.top_deals;
+    _currentTableDeals = rawTableDeals;
     // 住宿成本在這裡疊上去，而不是四個檢視各疊一次 —— 只改列表的話，日曆還停在
     // 機票價，兩邊會顯示互相矛盾的「最便宜日期」。
     _currentMonthly = data.monthly_summary || [];
-    if (typeof _costMode !== 'undefined' && _costMode === 'total') await ensureStayBands(_currentDeals);
+    if (typeof _costMode !== 'undefined' && _costMode === 'total') {
+      await ensureStayBands([..._currentDeals, ..._currentTableDeals]);
+    }
     const shownDeals = typeof applyStayCost === 'function' ? applyStayCost(data.top_deals) : data.top_deals;
     const shownMonthly = typeof applyStayCost === 'function' ? applyStayCost(_currentMonthly) : _currentMonthly;
     _trendsMonths = data.meta?.months?.length ? data.meta.months : scopeMonths(_trendScope);
@@ -661,7 +717,9 @@ async function loadTrends() {
     renderCalendar(shownDeals, _trendsMonths);
     renderTrendsChart(shownDeals);
     renderMonthlyCards(shownMonthly, data.dest_labels);
-    renderDealsTable(shownDeals);
+    const shownTableDeals = typeof applyStayCost === 'function'
+      ? applyStayCost(rawTableDeals) : rawTableDeals;
+    renderDealsTable(shownTableDeals);
     if (typeof renderCostSummary === 'function') renderCostSummary(shownDeals);
   } catch(e) {
     notice('trends-notice', e.message);
@@ -894,6 +952,9 @@ function setDealSort(key) {
   else if (_dealsSort.dir === 1) _dealsSort = { key, dir: -1 };
   else _dealsSort = { key: null, dir: 1 };
   renderDealsTable(_dealsSource);
+  // vs 低點 is computed from a second history request and remains a local
+  // sort.  Every API-backed column reloads so ordering happens before top-N.
+  if (key !== 'histPct') loadTrends();
 }
 
 function sortDealsForTable(deals) {
@@ -1470,5 +1531,5 @@ document.addEventListener('keydown', event => {
 });
 
 // 出發／回程這種單純的起訖配對搬到 core.js 的 setupDateRangePair() 統一登記，
-// 全站七組表單用的是同一份邏輯。這頁自己的 tr-start/tr-end 與日期篩選另有
+// 全站八組表單用的是同一份邏輯。這頁自己的 tr-start/tr-end 與日期篩選另有
 // 區間上限與 scope 邊界要夾，留在 onTrendRangeInput()／syncTrendDateBounds()。

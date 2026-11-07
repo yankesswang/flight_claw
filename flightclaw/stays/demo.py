@@ -79,6 +79,7 @@ class DemoProvider:
     capabilities = {
         providers.CITY_BAND,
         providers.PROPERTY_QUOTE,
+        providers.NAME_SEARCH,
         providers.FREE_CANCEL,
         providers.TAX_BREAKDOWN,
         providers.DEEP_LINK,
@@ -159,6 +160,24 @@ class DemoProvider:
                 deep_link=prop.deep_link,
             )))
         return out[:limit]
+
+    def search_by_name(self, query: str, city_code: str, checkin: str, nights: int,
+                       adults: int, limit: int = 12,
+                       currency: str = "TWD") -> list[tuple[providers.Property, providers.Quote]]:
+        """Substring match over the synthetic catalogue.
+
+        Crude on purpose: the real provider asks Booking's own search box, so
+        the only thing worth exercising here is the path around it — that a name
+        query returns priced pairs the scan layer can rank and store.
+        """
+        needle = query.strip().lower()
+        if not needle:
+            return []
+        hits = [(prop, quote)
+                for prop, quote in self.properties(city_code, checkin, nights,
+                                                   adults, limit=500)
+                if needle in prop.name.lower()]
+        return hits[:limit]
 
     def property_quote(self, provider_id: str, checkin: str, nights: int,
                        adults: int, rooms: int = 1,

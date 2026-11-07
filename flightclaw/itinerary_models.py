@@ -143,6 +143,11 @@ class ItineraryItem(Base):
     wait_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
     closes_before_done: Mapped[int] = mapped_column(Integer, default=0)
     place_payload_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 這個點自己的「在地資訊」定格副本，跟 place_payload_json 同一個理由 ——
+    # 換順序、砍點、重排都只讀這裡，不會為了顯示又重新搜尋一次網路。
+    # 真正跨行程共用、避免重複付費的快取在 WebPlaceTip（key 是 place_id）。
+    web_tips_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    web_sources_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
@@ -225,3 +230,85 @@ class ItineraryJob(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class ItineraryVersion(Base):
+    """一段編輯累積下來的結果 —— 這裡的「commit」。
+
+    版本的邊界**不是**一次 API 呼叫，是一段編輯 session：拖一次順序、改一個備註、
+    砍一個點，都只碰 `last_mutation_at`，不各自開一版 —— 逐筆入史會讓「回到之前」
+    變成在幾十筆「往前一格」裡自己找，那正是版本歷史要防的事。真正封版
+    （`sealed_at` 落地、`snapshot_json` 寫定）的三個時機都在 `itinerary_versions.py`：
+    使用者明講「完成編輯」、閒置超過門檻之後的下一次改動、或任何「整份重寫」的
+    動作前後（對準 DESIGN 第 11a 節那個「AI 重排一次把整份行程洗掉、畫面卻全綠」
+    的真實事故 —— 有這一版，使用者永遠有「回到按下『幫我排』之前」的一鍵復原點）。
+
+    `base_snapshot_json` / `snapshot_json` 各存一份**完整**快照（這個 trip 底下
+    所有 day / item / leg 的原始欄位），不是 diff —— 跟 git commit 本身是完整
+    樹狀物件、不是 diff 存法同一個理由：這裡的資料量小到不值得換取內容定址儲存
+    的複雜度，而且用完整快照重建，不會有「重放一串 diff 卻跟中途某一步對不上」
+    的風險。`message` 在封版當下比對前後兩份快照算好、落地存著 —— 理由跟
+    `ItineraryDay.warnings_json` 一樣：它是這份文件的一部分，不是那一次呼叫的
+    副產品，使用者重新整理一次不該讓「這個版本改了什麼」也跟著消失。
+
+    復原（revert）語意刻意跟 `git revert` 一樣，不是 `git reset`：復原會新增
+    一筆 `trigger='revert'` 的版本，`reverted_from_version_id` 指向被復原的目標，
+    歷史只往前長，不倒退改寫 —— 這樣「復原」這個動作本身也留得下痕跡，而不是
+    默默把使用者還沒封版的東西沖掉。
+    """
+
+    __tablename__ = "itinerary_versions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    trip_id: Mapped[str] = mapped_column(String, ForeignKey("trips.id", ondelete="CASCADE"),
+                                         nullable=False, index=True)
+    # trip 內遞增，畫面顯示用（「版本 #7」）。不是 git 那種內容雜湊 —— 沒有分支、
+    # 沒有合併、沒有分散式的一致性問題要對齊，整數序號已經是完整答案。
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    # edit | agent_generate | agent_schedule | revert
+    trigger: Mapped[str] = mapped_column(String, default="edit")
+    opened_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    last_mutation_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    # None = 還開著（正在進行中的編輯 session，尚未封版）。
+    sealed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    base_snapshot_json: Mapped[str] = mapped_column(Text, nullable=False)
+    snapshot_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reverted_from_version_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class TabelogCache(Base):
+    """食べログ 抓回來的東西，存著。
+
+    對別人的網站要有禮貌：排行榜不會每小時變，區域碼更是幾乎不變。
+    快取讓「一次規劃問十幾個區域」變成「第一次問，之後七天都不用再問」。
+
+    key 的形狀是 `areas:kyoto` / `list:kyoto:A2601/A260201`，
+    值是整包 JSON —— 這裡沒有任何查詢會按欄位過濾，它就是一個鍵值快取。
+    """
+
+    __tablename__ = "tabelog_cache"
+
+    key: Mapped[str] = mapped_column(String, primary_key=True)
+    payload_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+
+class WebPlaceTip(Base):
+    """一個地點從網路搜尋整理出來的在地資訊，原樣存著。
+
+    跟 MapsPlaceCache 是同一個理由 —— 地點不會自己移動，網路上寫過的心得也不會
+    每天變，算一次就值得留著跨趟旅程共用（同一個清水寺，京都行程排十次不該查
+    十次）。`ItineraryItem.web_tips_json` 是某一個行程項目自己的定格副本，這裡
+    才是真正省錢的那一層。
+
+    key 用 place_id 而不是 name：同名地點在不同城市是不同的東西，Google 的
+    place_id 已經唯一定位了「哪一個」。
+    """
+
+    __tablename__ = "web_place_tips"
+
+    place_id: Mapped[str] = mapped_column(String, primary_key=True)
+    tips_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sources_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, index=True)

@@ -27,6 +27,7 @@ source — the exact confusion source_health was built to end.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
@@ -432,6 +433,52 @@ def run(today: date | None = None, budget: int | None = None,
 
 # ---------- live search ----------
 
+def _materialise(pairs, checkin: str, nights: int, adults: int,
+                 persist: bool) -> tuple[list[dict], list[float]]:
+    """Provider pairs → the {property, quote} rows the scorer and UI read.
+
+    Shared by the city search and the by-name search so a price stored by one
+    is the same row the other reads back: the property identity and the quote
+    history are what make 追蹤 mean anything (§1.2), and having two writers with
+    slightly different shapes is how that quietly stops being true.
+    """
+    candidates: list[dict] = []
+    prices: list[float] = []
+    for prop, quote in pairs:
+        if persist:
+            store.upsert_property(prop)
+            stored = store.record_property_quote(quote, checkin, nights, adults,
+                                                 source="live_search")
+        else:
+            stored = {
+                "price": quote.price, "currency": quote.currency,
+                "price_twd": quote.price, "tax_included": quote.tax_included,
+                "refundable": quote.refundable, "breakfast": quote.breakfast,
+                "free_cancel_until": quote.free_cancel_until,
+                "provider": quote.provider, "is_demo": quote.provider == "demo",
+                "room_type": quote.room_type,
+            }
+        record = store.get_property(prop.id) if persist else {
+            "id": prop.id, "name": prop.name, "city_code": prop.city_code,
+            "stars": prop.stars, "rating": prop.rating,
+            "review_count": prop.review_count, "lat": prop.lat, "lon": prop.lon,
+            "deep_link": prop.deep_link, "photo_url": prop.photo_url,
+            "location": prop.location, "distance": prop.distance,
+            "is_demo": prop.provider == "demo",
+            "area_id": None, "area_name": None, "hub_station": None, "walk_min": None,
+        }
+        # Booking's search card already knows the neighborhood and distance.
+        # Keep these response-scoped: they can vary with the searched city and
+        # should not be mistaken for durable property identity.
+        if persist:
+            record["location"] = prop.location
+            record["distance"] = prop.distance
+        candidates.append({"property": record, "quote": stored})
+        if stored.get("price_twd") or stored.get("price"):
+            prices.append(stored.get("price_twd") or stored["price"])
+    return candidates, prices
+
+
 def search(city_code: str, checkin: str, nights: int, adults: int = 2,
            area_id: str | None = None, profile_name: str | None = None,
            limit: int = 12, persist: bool = True,
@@ -465,40 +512,7 @@ def search(city_code: str, checkin: str, nights: int, adults: int = 2,
         pairs = provider.properties(city_code, checkin, nights, adults, area_id,
                                     limit=max(limit * 4, 40), currency=settings.currency())
 
-    candidates = []
-    prices = []
-    for prop, quote in pairs:
-        if persist:
-            store.upsert_property(prop)
-            stored = store.record_property_quote(quote, checkin, nights, adults,
-                                                 source="live_search")
-        else:
-            stored = {
-                "price": quote.price, "currency": quote.currency,
-                "price_twd": quote.price, "tax_included": quote.tax_included,
-                "refundable": quote.refundable, "breakfast": quote.breakfast,
-                "free_cancel_until": quote.free_cancel_until,
-                "provider": quote.provider, "is_demo": quote.provider == "demo",
-                "room_type": quote.room_type,
-            }
-        record = store.get_property(prop.id) if persist else {
-            "id": prop.id, "name": prop.name, "city_code": prop.city_code,
-            "stars": prop.stars, "rating": prop.rating,
-            "review_count": prop.review_count, "lat": prop.lat, "lon": prop.lon,
-            "deep_link": prop.deep_link, "photo_url": prop.photo_url,
-            "location": prop.location, "distance": prop.distance,
-            "is_demo": prop.provider == "demo",
-            "area_id": None, "area_name": None, "hub_station": None, "walk_min": None,
-        }
-        # Booking's search card already knows the neighborhood and distance.
-        # Keep these response-scoped: they can vary with the searched city and
-        # should not be mistaken for durable property identity.
-        if persist:
-            record["location"] = prop.location
-            record["distance"] = prop.distance
-        candidates.append({"property": record, "quote": stored})
-        if stored.get("price_twd") or stored.get("price"):
-            prices.append(stored.get("price_twd") or stored["price"])
+    candidates, prices = _materialise(pairs, checkin, nights, adults, persist)
 
     band = None
     if prices:
@@ -531,6 +545,208 @@ def search(city_code: str, checkin: str, nights: int, adults: int = 2,
         "band": band,
         "fetched": len(candidates),
         **ranked,
+    }
+
+
+# 名稱比對用：Booking 的卡片名字與人打的字幾乎不會逐字相同 ——
+# 「Kyostay Iroha 東山」對上「KyoStay 伊呂波・東山本館」，差的是空白、中點與大小寫。
+_NAME_NOISE = re.compile(r"[\s\-‧・·,，.。'’\"“”()（）&]+")
+# 一個 token 命中就算 0.6；門檻放在 0.3，等於「兩個字裡對到一個」也還算數。
+# 寧可多列一間讓人自己看，也不要把他指名的那間默默丟掉。
+NAME_MATCH_FLOOR = 0.3
+
+# 不具識別力的字。實測 2026-09-04：「Hotel Granvia Kyoto」不加這層，會把
+# 「Hotel Route Inn Kyoto Kameoka」「hotel bolam kyoto」都算成 0.4 的「名稱符合」——
+# 對到的只是 hotel 跟 kyoto。搜尋城市的名字也一起排除：這座城市裡每一間都有它。
+_GENERIC_NAME_TOKENS = frozenset({
+    "hotel", "hotels", "inn", "resort", "hostel", "house", "ryokan", "stay",
+    "the", "and", "by", "at", "de", "no",
+    "飯店", "酒店", "旅館", "旅店", "民宿", "公寓", "旅舍", "會館", "本館", "別館",
+})
+
+
+def _normalise_name(text: str) -> str:
+    return _NAME_NOISE.sub("", (text or "").lower())
+
+
+def name_match_score(query: str, name: str,
+                     generic: frozenset[str] = frozenset()) -> float:
+    """0–1，多像。用來排序與決定「有沒有找到你說的那間」，不用來排除。
+
+    `generic` 是這次搜尋額外要當成雜訊的字（城市名），由呼叫端給 ——
+    名字比對這件事本身不該知道有城市這回事。
+    """
+    q, n = _normalise_name(query), _normalise_name(name)
+    if not q or not n:
+        return 0.0
+    if q == n:
+        return 1.0
+    if q in n or n in q:
+        return 0.9
+    noise = _GENERIC_NAME_TOKENS | generic
+    tokens = [t for t in (_normalise_name(t) for t in query.split())
+              if t and t not in noise]
+    if not tokens:
+        return 0.0
+    return 0.6 * sum(1 for t in tokens if t in n) / len(tokens)
+
+
+def _city_tokens(city_code: str) -> frozenset[str]:
+    """城市自己的名字（中文與英文），在這座城市的搜尋裡不具識別力。"""
+    out = set()
+    for value in (cities.name(city_code), (cities.get(city_code) or {}).get("name_en")):
+        token = _normalise_name(value or "")
+        if token:
+            out.add(token)
+    return frozenset(out)
+
+
+# 本地認得的門檻比 NAME_MATCH_FLOOR 高很多：直接跳過搜尋、認定就是這一間，
+# 錯的代價是報一間他沒問的飯店的價格。0.9 = 完全相同或一個包含另一個。
+LOCAL_MATCH_FLOOR = 0.9
+
+
+def known_property(query: str, city_code: str) -> dict | None:
+    """查過或追過的那間，就不用再讓 Booking 的搜尋框猜一次。
+
+    這條路存在是因為一個實測到的限制：Booking 的 `ss` 對中文飯店名幾乎認不出來
+    （「京都皇家花園飯店 梅小路」回傳的是完全無關的旅館），而這個工具存下來的名字
+    正好都是中文。已經在庫裡的物件有 provider_id，可以直接開它的飯店頁 ——
+    那也是比搜尋卡更權威的一頁（房型人數、餐食、可退條款都在上面）。
+    """
+    generic = _city_tokens(city_code)
+    best, best_score = None, 0.0
+    for row in store.list_properties(city_code):
+        score = max(name_match_score(query, row.get("name") or "", generic),
+                    name_match_score(query, row.get("name_en") or "", generic))
+        if score >= LOCAL_MATCH_FLOOR and score > best_score:
+            best, best_score = row, score
+    return best
+
+
+def _property_from_row(row: dict) -> providers.Property:
+    return providers.Property(
+        provider=row["provider"], provider_id=row["provider_id"],
+        name=row["name"], city_code=row["city_code"], name_en=row.get("name_en"),
+        stars=row.get("stars"), rating=row.get("rating"),
+        review_count=row.get("review_count"), lat=row.get("lat"), lon=row.get("lon"),
+        deep_link=row.get("deep_link"), photo_url=row.get("photo_url"))
+
+
+def _quote_known(row: dict, checkin: str, nights: int, adults: int):
+    """已知物件 → 直接問它的房價頁。
+
+    回 None 只有一個意思：這個來源現在用不上（沒開、或答不了單一物件報價），
+    請走搜尋那條路。查得到但沒有可訂房型會回空 list ——「這間這幾天沒房」是個
+    答案，不是失敗，再花一次渲染去搜同一間拿回來的只會是同一件事。
+    """
+    provider = providers.get(row["provider"])
+    if provider is None or providers.PROPERTY_QUOTE not in provider.capabilities:
+        return None
+    if provider not in providers.enabled():
+        return None
+    quote = provider.property_quote(row["provider_id"], checkin, nights, adults)
+    return [(_property_from_row(row), quote)] if quote else []
+
+
+def search_by_name(query: str, city_code: str, checkin: str, nights: int,
+                   adults: int = 2, profile_name: str | None = None,
+                   limit: int = 9, persist: bool = True) -> dict:
+    """指名搜尋：使用者說了旅館名字，就去找那一間。
+
+    跟 `search()` 有兩個刻意的不同，兩個都來自「他已經指定了」這件事：
+
+      * **偏好不當篩選器。** 城市搜尋要從幾十間裡挑，所以預算／評分是必要的
+        減法；指名搜尋只有一個答案，把它以 7.9 分或超預算為由排掉，畫面就變成
+        「查無此飯店」——那是錯的訊息。偏好在這裡只影響排序理由。
+      * **先問自己認不認得。** 查過或追過的那間直接開它的房價頁（known_property），
+        跳過 Booking 搜尋框對中文名的猜測，也拿到房型層級的條款。
+      * **不另外抓價格帶。** 一次 Booking 渲染 30–60 秒，為了「這間貴不貴」再掃
+        一次整個城市不划算。改用同一組 (城市, 入住, 晚數, 人數) 已存的帶子；沒有
+        就沒有，UI 本來就會顯示樣本不足。要帶子的人去跑城市搜尋，那趟會補上。
+
+    回傳形狀與 `search()` 相同（多一個 `query` 與每筆的 `name_match`），
+    所以候選卡、追蹤按鈕、畫廊全部沿用同一個 renderer。
+    """
+    query = (query or "").strip()
+    if not query:
+        raise ValueError("請給旅館名稱")
+    profile = store.get_profile(profile_name)
+    spec = dict(profile["spec"])
+    adults = adults or spec.get("adults") or settings.stay_adults()
+    known = known_property(query, city_code)
+    with usage.default_attribute("stay_search", city_code):
+        pairs = _quote_known(known, checkin, nights, adults) if known else None
+        via_known = pairs is not None
+        provider_name = known["provider"] if via_known else None
+        if pairs is None:
+            # 只有真的要用名字去搜時才要求 NAME_SEARCH：認得的那間走房價頁，
+            # 一個只會 PROPERTY_QUOTE 的來源也答得出來。
+            provider = _provider_for(providers.NAME_SEARCH)
+            provider_name = provider.name
+            pairs = provider.search_by_name(query, city_code, checkin, nights,
+                                            adults, limit=max(limit, 12),
+                                            currency=settings.currency())
+
+    candidates, _prices = _materialise(pairs, checkin, nights, adults, persist)
+    band = store.latest_band(city_code, checkin, nights, adults)
+    usable_band = band if band and band.get("usable") else None
+
+    generic = _city_tokens(city_code)
+    scored = []
+    for order, entry in enumerate(candidates):
+        match = name_match_score(query, entry["property"].get("name") or "", generic)
+        detail = scoring.score(entry["property"], entry["quote"], usable_band, spec)
+        reasons = list(detail["reasons"])
+        if match >= NAME_MATCH_FLOOR:
+            reasons.insert(0, f"名稱符合你搜尋的「{query}」")
+        scored.append({**entry, **detail, "name_match": round(match, 3),
+                       "_order": order, "reasons": reasons})
+
+    # 名稱相符優先，其餘照來源自己的排序 —— 不是照價格。名字查詢下，來源把哪一間
+    # 放第一張卡是它對「你說的是哪間」的回答，用價格重排會把那個資訊丟掉。
+    scored.sort(key=lambda item: (-item["name_match"], item["_order"]))
+    matched = [item for item in scored if item["name_match"] >= NAME_MATCH_FLOOR]
+    results = (matched or scored)[:limit]
+
+    # 一間都沒對上時，來源的第一張卡仍然是它對這個名字的答案。實測 2026-09-04：
+    # 查英文「Hotel Granvia Kyoto」，zh-tw 頁回的是「京都格蘭比亞大酒店」——
+    # 同一間飯店，逐字比對永遠 0 分。所以標出來讓使用者自己認，但不假裝是命中。
+    provider_pick = None
+    if not matched and results and not via_known:
+        provider_pick = results[0]["property"]["name"]
+        results[0]["reasons"].insert(0, f"訂房來源把它排在「{query}」的第一個結果")
+    for item in results:
+        item.pop("_order", None)
+
+    return {
+        "mode": "name",
+        "query": query,
+        "city_code": city_code,
+        "city_name": cities.name(city_code),
+        "area_id": None,
+        "checkin": checkin,
+        "nights": nights,
+        "adults": adults,
+        "profile": profile["name"],
+        "spec": spec,
+        "provider": provider_name,
+        "band": band,
+        "band_used": bool(usable_band),
+        # 這一趟是直接問已知物件的房價頁，還是讓來源用名字重新搜。UI 說得出
+        # 差別，使用者才知道「只回一間」是精準命中，不是搜尋壞掉。
+        "via_known_property": via_known,
+        # 沒有名稱命中時，來源自己排第一的那間叫什麼。UI 用它問使用者
+        # 「是這間嗎」，而不是靜靜地列一排看起來像命中的卡片。
+        "provider_pick": provider_pick,
+        "fetched": len(candidates),
+        "matched": len(matched),
+        "results": results,
+        # 指名搜尋不做減法，所以這兩欄永遠是空的 —— 留著是因為前端的
+        # renderer 兩種搜尋共用，少一個 key 就多一段 undefined 判斷。
+        "rejected_count": 0,
+        "rejected_reasons": [],
+        "unverifiable": [],
     }
 
 

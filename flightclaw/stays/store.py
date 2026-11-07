@@ -110,6 +110,23 @@ def get_property(property_id: str) -> dict | None:
         return serialize_property(row) if row else None
 
 
+def list_properties(city_code: str | None = None,
+                    limit: int | None = None) -> list[dict]:
+    """Known properties, newest first. Small on purpose — this is a personal
+    tool, not a hotel directory: rows only appear here after a search or a
+    track put them there, so 「我認得這個名字」 can be answered in Python
+    without a LIKE that would have to guess at 伊呂波／Iroha／KyoStay 的寫法。
+    """
+    with get_session() as session:
+        query = session.query(StayProperty)
+        if city_code:
+            query = query.filter(StayProperty.city_code == city_code)
+        query = query.order_by(StayProperty.updated_at.desc())
+        if limit:
+            query = query.limit(limit)
+        return [serialize_property(row) for row in query.all()]
+
+
 def update_property_coordinates(property_id: str, lat: float, lon: float) -> None:
     """Persist coordinates discovered on a rich property page."""
     with get_session() as session:

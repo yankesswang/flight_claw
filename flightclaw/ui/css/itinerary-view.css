@@ -21,8 +21,143 @@
   border-left: 2px solid var(--border2); padding-left: 10px; margin-bottom: 22px;
 }
 
+/* ---- 先看整趟，再看每天 ----
+   這一塊回答的是「我現在該看哪裡」，所以它自己不能吵。狀態靠一顆點跟一個數字
+   說完，剩下的都收斂成同一種灰 —— 一個把四個數字框成表格、把重複清單塗成紅色
+   區塊的版面，看起來像是每一項都在喊「先看我」，於是哪一項都沒被看到。 */
+.itv-audit {
+  margin: 8px 0 16px; padding: 20px 22px;
+  border: 1px solid var(--border); border-radius: 14px;
+  background: color-mix(in srgb, var(--faint) 55%, var(--surface));
+}
+.itv-audit-main {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 20px;
+}
+.itv-audit-head { min-width: 0; }
+.itv-eyebrow {
+  display: inline-flex; align-items: center; gap: 7px; margin-bottom: 7px;
+  color: var(--muted); font-family: 'Fira Code', ui-monospace, monospace;
+  font-size: 10px; font-weight: 700; letter-spacing: .16em;
+}
+/* 狀態的顏色只出現在這一顆點上。整張卡片染色（原本的左側粗邊）會讓「需要確認」
+   這件事變成背景，而不是一個可以看一眼就知道的訊號。 */
+.itv-eyebrow i {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--green);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 20%, transparent);
+}
+.itv-audit.needs-review .itv-eyebrow i {
+  background: var(--gold);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--gold) 22%, transparent);
+}
+.itv-audit h3 { margin: 0; font-size: 20px; line-height: 1.3; letter-spacing: -.01em; }
+.itv-audit p { max-width: 58ch; margin: 7px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.65; }
+
+/* 主要動作用描邊而不是填滿。這張卡片上唯一該亮的是狀態點與需確認的天數；
+   一顆實心金色按鈕會把視線從那個數字上搶走。 */
+.itv-audit-edit {
+  display: inline-flex; flex: 0 0 auto; align-items: center; gap: 7px;
+  min-height: 34px; padding: 7px 14px; border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--gold) 50%, var(--border));
+  background: color-mix(in srgb, var(--gold) 8%, transparent);
+  color: var(--gold2); font-family: inherit; font-size: 12px; font-weight: 600;
+  line-height: 1; cursor: pointer;
+  transition: background .16s ease-out, border-color .16s ease-out;
+}
+.itv-audit-edit:hover {
+  background: color-mix(in srgb, var(--gold) 18%, transparent); border-color: var(--gold);
+}
+.itv-audit-edit:focus-visible { outline: 3px solid rgba(232,201,122,.5); outline-offset: 2px; }
+
+/* 四個數字不需要四個框。等寬數字排成一列、標籤壓在底下，就已經對齊了；
+   加上格線只是把它變成一張表格，而這裡不是表格。 */
+.itv-audit-stats {
+  display: flex; flex-wrap: wrap; gap: 12px 36px;
+  margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border);
+}
+.itv-audit-stats > div { display: flex; flex-direction: column; gap: 4px; min-width: 72px; }
+.itv-audit-stats strong {
+  color: var(--text); font-family: 'Fira Code', ui-monospace, monospace;
+  font-size: 24px; font-weight: 600; line-height: 1; letter-spacing: -.02em;
+  font-variant-numeric: tabular-nums;
+}
+.itv-audit-stats span { color: var(--muted); font-size: 11px; }
+.itv-audit-stats .bad strong { color: var(--red); }
+.itv-audit-stats .warn strong { color: var(--gold2); }
+
+.itv-audit-detail {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 7px;
+  margin-top: 15px; color: var(--muted); font-size: 11.5px;
+}
+.itv-audit-detail-h { margin-right: 2px; color: var(--text); font-weight: 600; }
+.itv-dup {
+  display: inline-flex; align-items: baseline; gap: 7px;
+  padding: 3px 10px; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--surface); color: var(--text); font-size: 11.5px;
+}
+.itv-dup b { font-weight: 600; }
+.itv-dup i {
+  color: var(--muted); font-family: 'Fira Code', ui-monospace, monospace;
+  font-size: 10px; font-style: normal; letter-spacing: .04em;
+}
+.itv-dup.more { border-style: dashed; color: var(--muted); background: transparent; }
+
+/* ---- 日導覽 ----
+   十七天裡有十六天要確認的時候，把那十六天全部畫成紅框等於把整條導覽畫成紅色。
+   紅色因此不再是警告，只是背景 —— 而真正該被看到的「哪幾天沒問題」反而不見了。
+   所以框線一律安靜，狀態只留一顆角落的點。 */
+.itv-day-nav {
+  position: sticky; top: 8px; z-index: 8; margin: 0 0 22px; padding: 6px;
+  border: 1px solid var(--border); border-radius: 12px;
+  background: color-mix(in srgb, var(--bg) 90%, transparent); backdrop-filter: blur(12px);
+}
+.itv-day-nav-list { display: flex; flex-wrap: wrap; gap: 3px; }
+.itv-day-jump {
+  position: relative; display: inline-flex; flex: 1 1 auto;
+  flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  min-width: 48px; min-height: 42px; padding: 6px 8px;
+  border: 1px solid transparent; border-radius: 9px;
+  background: transparent; color: var(--muted); cursor: pointer;
+  transition: background .14s ease-out, border-color .14s ease-out;
+}
+.itv-day-jump b {
+  color: var(--text); font: 600 13px/1 'Fira Code', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.itv-day-jump span { font-size: 9px; letter-spacing: .02em; }
+.itv-day-jump:hover { border-color: var(--border2); background: var(--faint); }
+.itv-day-jump.problem::after,
+.itv-day-jump.light::after {
+  content: ''; position: absolute; top: 7px; right: 8px;
+  width: 4.5px; height: 4.5px; border-radius: 50%; background: var(--red); opacity: .9;
+}
+/* 很空的一天不是問題，是機會 —— 空心點，跟紅點分得開。 */
+.itv-day-jump.light::after { background: transparent; border: 1px solid var(--border2); }
+.itv-day-jump:focus-visible { outline: 3px solid rgba(232,201,122,.5); outline-offset: 2px; }
+
+@media (max-width: 600px) {
+  .itv-audit { padding: 16px; }
+  .itv-audit-main { flex-wrap: wrap; }
+  .itv-audit-edit { width: 100%; justify-content: center; }
+  .itv-audit-stats { gap: 14px 26px; margin-top: 15px; padding-top: 14px; }
+  .itv-audit-stats strong { font-size: 21px; }
+}
+
+/* 窄螢幕排不成一列。橫捲比疊成四行好 —— 疊起來的黏頂導覽會把行程本身擠出畫面。 */
+@media (max-width: 760px) {
+  .itv-day-nav-list {
+    flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+    mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+  }
+  .itv-day-nav-list::-webkit-scrollbar { display: none; }
+  .itv-day-jump { flex: 0 0 auto; }
+}
+
 /* ---- 一天：像一章的開頭 ---- */
-.itv-day { margin-bottom: 36px; }
+.itv-day { margin-bottom: 36px; scroll-margin-top: 76px; }
+.itv-day:focus { outline: none; }
+.itv-day:focus-visible { outline: 2px solid var(--gold); outline-offset: 6px; border-radius: 10px; }
+.itv-day.has-problem .itv-day-head { border-left: 3px solid var(--red); }
 .itv-day-head {
   display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap;
   padding-bottom: 10px; margin-bottom: 18px;
@@ -40,6 +175,27 @@
   font-variant-numeric: tabular-nums;
 }
 .itv-day-sum b { color: var(--text); font-weight: 600; }
+.itv-day-status {
+  padding: 3px 8px; border: 1px solid rgba(224,82,82,.45); border-radius: 999px;
+  color: var(--red); font-size: 10px; font-weight: 700;
+}
+
+/* 這天的「隱藏編輯入口」——平時是一排不搶眼的小按鈕，列印時整排消失
+   （規則在下面的 @media print），印出來的那份看起來仍然只是一份行程表。 */
+.itv-day-acts { display: flex; gap: 6px; flex-wrap: wrap; }
+.itv-day-acts button {
+  padding: 4px 9px; border: 1px solid var(--border2); border-radius: 999px;
+  background: transparent; color: var(--muted); font-size: 11px; cursor: pointer;
+  transition: border-color .16s ease-out, color .16s ease-out;
+}
+.itv-day-acts button:hover { border-color: var(--gold); color: var(--gold2); }
+
+/* 拖放的容器：包住一天所有站點（含吃飯時間塊），跟 itinBindDrag() 的
+   .itv-line[data-drop] 對應。 */
+.itv-line { position: relative; border-radius: var(--radius); transition: background .12s ease-out; }
+.itv-timeline { position: relative; }
+.itv-day.drag-over .itv-line { background: rgba(201,168,76,.06); outline: 1px dashed var(--gold); }
+.itv-stop.dragging { opacity: .4; }
 
 .itv-day-note {
   font-size: 12px; line-height: 1.7; color: var(--muted);
@@ -125,14 +281,33 @@
   background: rgba(201, 168, 76, 0.04);
 }
 .itv-over-h { font-size: 12px; font-weight: 600; margin-bottom: 6px; }
-.itv-over-row { font-size: 12px; padding: 2px 0; }
+.itv-over-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: 12px; padding: 4px 0;
+}
 .itv-over-row .why { color: var(--muted); }
+.itv-over-row select {
+  font-size: 11px; padding: 2px 4px; background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 4px;
+}
+.itv-over-row button {
+  background: none; border: none; color: var(--muted); cursor: pointer; font-size: 12px;
+}
+.itv-over-row button:hover { color: var(--red); }
 
 .itv-empty { font-size: 13px; color: var(--muted); padding: 8px 0 22px 20px;
              border-left: 2px solid var(--border); }
 
 /* ---- 手機：照片整寬移到上面 ---- */
 @media (max-width: 680px) {
+  .itv-audit-main { align-items: stretch; flex-direction: column; gap: 14px; }
+  .itv-audit-edit { width: 100%; min-height: 44px; }
+  .itv-audit-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .itv-audit-stats > div:nth-child(2) { border-right: 0; }
+  .itv-audit-stats > div:nth-child(-n+2) { border-bottom: 1px solid var(--border); }
+  .itv-day-nav { top: 4px; margin-inline: -4px; }
+  .itv-day-nav-label { display: none; }
+  .itv-day-jump { min-height: 44px; padding-inline: 11px; }
   .itv-stop, .itv-leg { grid-template-columns: 52px 1fr; gap: 0 10px; }
   /* flex + gap 在窄欄會把每個 span 擠成一行，「從 大阪南海瑞士酒 / 店 10 分 步 / 行」
      這種斷法。改成正常的文字流，讓它照字斷。 */
@@ -154,24 +329,68 @@
      吃飯的時間塊 沒有指定餐廳的一餐，長得要像「還沒決定」而不是像排好的地點
 */
 
-/* ---- 整趟的形狀 ---- */
+/* ---- 整趟的形狀 ----
+   地圖底下原本有兩份清單：D1…D17 的顏色圖例，跟一排區域小藥丸。它們講的是同一
+   件事（哪一天在哪一區），於是兩份都只講了一半，而且加起來是三行密密麻麻的字。
+   現在只有一份：區域是主詞，日次是它底下的徽章，徽章的顏色就是地圖上那一天的
+   顏色 —— 圖例因此長在它解釋的東西上，而不是另外排一行。 */
 .itv-shape {
-  border: 1px solid var(--border2); border-radius: 10px;
-  padding: 14px 16px; margin-bottom: 24px;
+  margin-bottom: 26px; padding: 18px 20px 20px;
+  border: 1px solid var(--border); border-radius: 14px;
+  background: color-mix(in srgb, var(--faint) 45%, var(--surface));
 }
-.itv-shape-h { font-size: 13px; font-weight: 600; margin-bottom: 10px; }
-.itv-shape-note { font-size: 12px; color: var(--muted); line-height: 1.7; margin-top: 8px; }
-.itv-areas { display: flex; flex-wrap: wrap; gap: 6px; }
+.itv-shape-h {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 14px;
+  margin-bottom: 14px; font-size: 14px; font-weight: 700;
+}
+.itv-shape-h span {
+  color: var(--muted); font-size: 11.5px; font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.itv-shape .itmap { margin: 0; }
+.itv-shape-groups { display: grid; gap: 18px; margin-top: 16px; }
+.itv-area-group-h {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 9px;
+  color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .08em;
+}
+.itv-area-group-h b {
+  color: var(--text); font-family: 'Fira Code', ui-monospace, monospace;
+  font-size: 10px; font-weight: 600;
+}
+.itv-area-group-h::after { content: ''; flex: 1 1 auto; height: 1px; background: var(--border); }
+
+.itv-areas {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); gap: 2px 20px;
+}
 .itv-area {
-  display: inline-flex; align-items: baseline; gap: 6px;
-  font-size: 12px; padding: 3px 9px; border-radius: 999px;
-  border: 1px solid var(--border2); color: var(--text);
+  display: flex; align-items: center; gap: 10px; min-width: 0;
+  padding: 6px 8px; border-radius: 8px;
 }
-.itv-area b { font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 600; }
-.itv-area .ride { font-size: 11px; color: var(--muted); }
-/* 出遠門的那幾天要一眼看得出來 —— 那是「這趟有沒有離開過基地」的答案。 */
-.itv-area.away { border-color: var(--gold); }
-.itv-area.away b { color: var(--gold); }
+.itv-area:hover { background: color-mix(in srgb, var(--faint) 70%, transparent); }
+.itv-area-days { display: inline-flex; flex: 0 0 auto; gap: 3px; }
+/* 徽章帶的是那一天在地圖上的顏色（--c 由 JS 給）。地圖還沒載到時 --c 不存在，
+   退回中性灰 —— 一個沒有顏色的徽章仍然讀得出是「第幾天」。 */
+.itv-area-day {
+  display: inline-grid; place-items: center; min-width: 22px; height: 20px; padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--c, var(--border2)) 60%, transparent);
+  border-radius: 6px; background: color-mix(in srgb, var(--c, var(--border2)) 20%, transparent);
+  color: var(--text); font: 600 10px/1 'Fira Code', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+/* 名字跟它的數字要黏在一起。把數字推到儲存格最右邊會排出一張沒有格線的表格，
+   而中間那段空白會讓人以為那裡本來有東西。 */
+.itv-area-name {
+  flex: 0 1 auto; min-width: 0; font-size: 13px; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.itv-area-meta {
+  flex: 0 1 auto; margin-right: auto; color: var(--muted);
+  font-size: 11px; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.itv-shape-note {
+  margin-top: 16px; padding-top: 13px; border-top: 1px solid var(--border);
+  color: var(--muted); font-size: 11.5px; line-height: 1.7;
+}
 
 .itv-day-area {
   font-size: 12px; padding: 2px 9px; border-radius: 999px;
@@ -226,12 +445,16 @@
 /* 直線示意用虛線，而且圖下面會寫出來。一條直線看起來跟一條路一樣像一條路。 */
 .itmap-straight { stroke-width: 2; stroke-dasharray: 5 4; opacity: 0.75; }
 .itmap-trail { fill: none; stroke-width: 1.6; opacity: 0.5; stroke-dasharray: 4 3; }
-.itmap-dot { opacity: 0.9; }
+/* 同一區的點會疊在一起。描一圈底色的邊，疊起來仍然數得出是幾個點，
+   而不是一團看不出內容的色塊。 */
+.itmap-dot { opacity: 0.92; stroke: var(--bg); stroke-width: 1; }
+/* 名字被推離自己那一團時，補一條細線指回去。 */
+.itmap-leader { stroke: var(--border2); stroke-width: 1; opacity: .85; }
 .itmap-num { font-size: 11px; font-weight: 700; fill: #fff;
   font-family: 'Fira Code', ui-monospace, monospace; }
 .itmap-anchor-t { font-size: 12px; fill: var(--muted); }
-.itmap-area { font-size: 12px; fill: var(--text); font-weight: 600;
-  paint-order: stroke; stroke: var(--bg); stroke-width: 3px; }
+.itmap-area { font-size: 12px; fill: var(--text); font-weight: 700;
+  paint-order: stroke; stroke: var(--bg); stroke-width: 3.5px; }
 .itmap-scale line { stroke: var(--muted); stroke-width: 1; }
 .itmap-scale text { font-size: 10px; fill: var(--muted); }
 .itmap-legend {
@@ -279,6 +502,119 @@
 .itmap-embed-hint { font-size: 11px; margin-top: 4px; }
 .itmap-embed-off .itmap-open { margin-left: 0; display: inline-block; margin-top: 6px; }
 
+/* ---- 真地圖（Leaflet ＋ OpenStreetMap 圖磚） ----
+   自繪那張沒有底圖：它畫得出相對位置，畫不出「這兩點之間隔著一條河」。
+   這一塊是真的街圖，可以縮放平移。Leaflet 自己帶一份白底的控制項樣式，
+   所以每一個都要接回這個 app 的 token —— 一張暗色地圖配一顆白色縮放鈕，
+   看起來像是別人的元件掉進來。 */
+.itlmap {
+  position: relative; margin: 0 0 18px;
+  border: 1px solid var(--border2); border-radius: 10px; overflow: hidden;
+  background: var(--faint);
+}
+.itmap-live-wrap { margin: 0 0 18px; }
+.itmap-live-wrap .itlmap { margin: 0; }
+.itv-shape .itlmap { margin: 0; }
+.itlmap-canvas { height: 320px; }
+.itlmap[data-live="overview"] .itlmap-canvas { height: 440px; }
+.itlmap-status {
+  position: absolute; inset: 0; z-index: 500;
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 16px; text-align: center; color: var(--muted); font-size: 12px; line-height: 1.7;
+}
+.itlmap.is-live .itlmap-status { display: none; }
+/* 載不到的時候不留一個空框：把訊息留在版面上，並且（由 JS 加 .fallback）
+   把自繪那張放回來。 */
+.itlmap.itlmap-off { border-style: dashed; background: transparent; }
+.itlmap.itlmap-off .itlmap-canvas { display: none; }
+.itlmap.itlmap-off .itlmap-status { position: static; padding: 12px 14px; }
+.itmap.print-only.fallback { display: block; }
+
+.itlmap .leaflet-container { background: var(--faint); font-family: inherit; }
+/* 彩色圖磚只有一份（OpenStreetMap 標準圖）。暗色主題底下把亮度壓下來一點，
+   讓它跟旁邊的深色版面在同一個亮度區間 —— 只動亮度與飽和，不動色相：
+   把彩色地圖硬轉成暗色會變成一團看不出東西的髒污。 */
+:root[data-theme="dark"] .itlmap .leaflet-tile {
+  filter: brightness(.82) saturate(.9) contrast(1.04);
+}
+.itlmap .leaflet-control-zoom a {
+  background: var(--surface); color: var(--text);
+  border-color: var(--border); font-weight: 600;
+}
+.itlmap .leaflet-control-zoom a:hover { background: var(--faint); color: var(--gold2); }
+.itlmap .leaflet-bar { border-color: var(--border); box-shadow: var(--shadow-soft); }
+.itlmap .leaflet-control-attribution {
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  color: var(--muted); font-size: 10px;
+}
+.itlmap .leaflet-control-attribution a { color: var(--gold2); text-decoration: none; }
+.itlmap .leaflet-control-attribution a:hover { text-decoration: underline; }
+
+/* 圖釘：一天那張帶順序編號，整趟那張只留點 —— 一百個點上寫一百個數字是噪音。 */
+.itlmap-pin { background: none; border: 0; }
+/* 底圖是彩色的，所以圖釘要自己撐起來：白圈把它從街圖上切出來，外面再一圈深色
+   陰影，讓它在綠地、水面、屋頂色塊上都還是同一個東西。（灰底圖時代不需要這些，
+   那時候畫面上只有我們是彩色的。） */
+.itlmap-pin span {
+  display: grid; place-items: center; width: 100%; height: 100%;
+  border: 2px solid #fff; border-radius: 50%; background: var(--c); color: #fff;
+  font: 700 11px/1 'Fira Code', ui-monospace, monospace;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .35), 0 2px 5px rgba(0, 0, 0, .45);
+}
+.itlmap-pin.plain span { border-width: 2px; }
+.itlmap-pin.anchor span {
+  background: #fff; border-color: var(--c); color: #1a1a1a; font-size: 12px;
+}
+
+.itlmap .leaflet-popup-content-wrapper, .itlmap .leaflet-popup-tip {
+  background: var(--surface); color: var(--text);
+  border: 1px solid var(--border); box-shadow: var(--shadow-soft);
+}
+.itlmap .leaflet-popup-content { margin: 11px 13px; font-size: 12px; line-height: 1.6; }
+.itlmap .leaflet-popup-close-button { color: var(--muted); }
+.itlmap-pop b { display: block; margin-bottom: 3px; font-size: 13px; }
+.itlmap-pop-day {
+  display: inline-flex; align-items: center; gap: 6px; margin-bottom: 6px;
+  color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .06em;
+}
+.itlmap-pop-day::before {
+  content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--c);
+}
+.itlmap-pop-when {
+  color: var(--muted); font-family: 'Fira Code', ui-monospace, monospace; font-size: 11px;
+}
+/* Leaflet 自己的 `.leaflet-container a { color: #0078A8 }` 跟這條同樣特異度，
+   而它的樣式表是執行期才插進 <head> 的（排在這份後面）—— 平手的時候後到的贏。
+   所以這裡多一層 .itlmap 把特異度拉高，不然連結會是 Leaflet 的那個藍。 */
+.itlmap .itlmap-pop a {
+  display: inline-block; margin-top: 8px;
+  color: var(--gold2); font-size: 11px; text-decoration: none; font-weight: 600;
+}
+.itlmap .itlmap-pop a:hover { text-decoration: underline; }
+.itlmap .leaflet-tooltip {
+  padding: 3px 8px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--surface); color: var(--text); font-size: 11px; box-shadow: none;
+}
+.itlmap .leaflet-tooltip-top::before { border-top-color: var(--border); }
+
+/* 區域名字。Leaflet 不替標籤避讓，疊到的由 JS 量過之後藏起來（放大就回來）。 */
+.itlmap-area { background: none; border: 0; pointer-events: none; }
+/* 底圖自己有一堆地名，我們的區域名字要分得出來是「行程的」而不是「地圖的」——
+   所以給它一塊底，不是只有描邊。 */
+.itlmap-area span {
+  position: absolute; transform: translate(-50%, -22px); white-space: nowrap;
+  padding: 2px 7px; border: 1px solid var(--border); border-radius: 6px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  color: var(--text); font-size: 11.5px; font-weight: 700;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .25);
+}
+.itlmap-area.is-hidden span { visibility: hidden; }
+
+@media (max-width: 600px) {
+  .itlmap-canvas { height: 260px; }
+  .itlmap[data-live="overview"] .itlmap-canvas { height: 320px; }
+}
+
 /* 有 Google 地圖時，自繪那張只在列印時出現 —— iframe 印出來多半是空白框，
    而使用者會把這一頁印出來帶著走。 */
 .itmap.print-only { display: none; }
@@ -287,129 +623,220 @@
   .itmap-embed iframe { height: 240px; }
 }
 
-/* ---- 景點卡片重設計：行程雜誌 + 清楚的時間層級 ---- */
-.itv { --itv-accent: var(--gold); max-width: 980px; }
-.itv-day { margin-bottom: 48px; }
+/* ---- 景點列：編輯式旅遊手冊，不做巢狀卡片 ---- */
+.itv {
+  --itv-accent: var(--gold);
+  --itv-food: #D81B4E;
+  --itv-food-deep: #A70F38;
+  max-width: 960px;
+}
+.itv-day { margin-bottom: 52px; }
 .itv-day-head {
-  align-items: center; padding: 14px 16px; margin-bottom: 20px;
-  border: 1px solid var(--border); border-radius: 14px;
-  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  align-items: center; gap: 10px 14px; margin-bottom: 18px; padding: 13px 14px;
+  border: 1px solid var(--border); border-radius: 12px;
+  background: color-mix(in srgb, var(--faint) 78%, var(--surface));
 }
-.itv-day-n { display: inline-grid; min-width: 48px; color: var(--gold2); text-align: center; }
-.itv-day-n::before {
-  content: 'DAY'; display: block; color: var(--muted);
-  font-family: 'Fira Sans', sans-serif; font-size: 9px; font-weight: 700;
-  line-height: 1; letter-spacing: .14em;
+.itv-day-n {
+  display: inline-grid; place-items: center; min-width: 42px; height: 42px;
+  border: 1px solid color-mix(in srgb, var(--gold) 55%, var(--border)); border-radius: 10px;
+  color: var(--gold2); font-size: 21px; text-align: center;
 }
-.itv-day-sum { padding: 7px 10px; border-radius: 8px; background: var(--faint); }
+.itv-day-n::before { content: none; }
+.itv-day-sum {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px 0;
+  margin-left: auto; padding: 0; background: transparent;
+}
+.itv-day-sum > span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.itv-day-sum > span + span::before {
+  content: ''; width: 1px; height: 11px; margin: 0 9px; background: var(--border2);
+}
+.itv-day-sum i { color: var(--muted); font-style: normal; }
 
 .itv-stop {
-  display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: 0 18px;
-  margin-bottom: 4px; position: relative;
+  display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 0 20px;
+  margin: 0; position: relative;
 }
 .itv-time {
   padding-top: 18px; color: var(--gold2); font-size: 14px; letter-spacing: -.02em;
 }
-.itv-time .to { margin-top: 2px; color: var(--muted); font-size: 11px; }
-.itv-time .to::before { content: '— '; }
+.itv-time .to { margin-top: 3px; color: var(--muted); font-size: 11px; }
+.itv-time .to::before { content: '↓ '; color: var(--border2); }
 .itv-body {
-  display: flex; gap: 0; min-height: 148px; margin-bottom: 18px; padding: 0;
-  overflow: visible; border: 1px solid var(--border); border-radius: 16px;
-  background: color-mix(in srgb, var(--card) 92%, var(--gold) 8%);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, .15);
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 210px;
+  gap: 24px; min-height: 156px; margin: 0 0 14px; padding: 18px 18px 20px 22px;
+  overflow: visible; border: 1px solid var(--border); border-radius: 12px;
+  background: color-mix(in srgb, var(--faint) 58%, var(--surface)); box-shadow: none;
+  transition: border-color .16s ease-out, background .16s ease-out;
+}
+/* 整張卡雙擊可以直接編輯（itinStopDblClick），但這只在真的有 item id 的卡片上
+   成立 —— 用餐時段沒指定餐廳時（itvMealHtml）畫的是同一個 .itv-body 外觀，
+   沒有 data-item，點兩下沒有東西可編輯，所以滑鼠效果只加在 [data-item] 底下。 */
+.itv-stop[data-item] { cursor: pointer; }
+.itv-stop[data-item]:hover .itv-body {
+  border-color: var(--gold); background: color-mix(in srgb, var(--gold) 6%, var(--surface));
 }
 .itv-body::before {
-  left: -25px; top: 22px; width: 12px; height: 12px;
+  left: -7px; top: 23px; width: 11px; height: 11px;
   border: 3px solid var(--bg); background: var(--itv-accent); z-index: 2;
 }
 .itv-body::after {
-  content: ''; position: absolute; left: -20px; top: 28px; bottom: -38px;
+  content: ''; position: absolute; left: -2px; top: 30px; bottom: -1px;
   width: 1px; background: var(--border2);
 }
 .itv-stop:last-of-type .itv-body::after { display: none; }
-.itv-stop.kind-food { --itv-accent: #d9825b; }
-.itv-stop.kind-shop { --itv-accent: #8b7bc5; }
-.itv-stop.kind-activity { --itv-accent: #4fa589; }
+
+/* 餐廳不是一般景點的另一個灰色標籤。莓紅色帶讓人掃時間軸時直接找到吃飯位置。 */
+.itv-stop.kind-food { --itv-accent: var(--itv-food); }
+.itv-stop.kind-food .itv-body {
+  border-color: color-mix(in srgb, var(--itv-food) 42%, var(--border));
+  background: color-mix(in srgb, var(--itv-food) 9%, var(--surface));
+  box-shadow: inset 4px 0 0 var(--itv-food);
+}
+.itv-stop.kind-food .itv-stop-label,
+.itv-stop.kind-food .itv-stop-label .icon { color: var(--itv-food-deep); }
+.itv-stop.kind-food .itv-order {
+  border-color: color-mix(in srgb, var(--itv-food) 58%, var(--border));
+  background: var(--itv-food); color: #fff;
+}
+.itv-stop.kind-food .itv-photo {
+  border-color: color-mix(in srgb, var(--itv-food) 42%, var(--border));
+}
+.itv-tag.meal {
+  border-color: var(--itv-food); background: var(--itv-food);
+  color: #fff; font-weight: 700;
+}
 
 .itv-photo {
-  flex: 0 0 280px; min-height: 218px; aspect-ratio: auto; border: 0;
-  border-right: 1px solid var(--border); border-radius: 15px 0 0 15px;
+  grid-column: 2; grid-row: 1; align-self: start; width: 100%; min-height: 0;
+  aspect-ratio: 4 / 3; border: 1px solid var(--border); border-radius: 10px;
+  order: 2;
 }
-.itv-photo img { transition: transform .28s ease-out; }
-.itv-stop:hover .itv-photo img { transform: scale(1.025); }
-.itv-photo-order {
-  position: absolute; top: 12px; left: 12px; display: grid; place-items: center;
-  width: 32px; height: 32px; border: 1px solid rgba(255,255,255,.32);
-  border-radius: 999px; background: rgba(7, 8, 7, .78); color: #fff;
-  font-family: 'Fira Code', ui-monospace, monospace; font-size: 12px;
-  font-weight: 700; backdrop-filter: blur(8px);
-}
-.itv-credit { padding: 24px 9px 7px; color: rgba(255,255,255,.8); font-size: 9px; }
+.itv-photo img { transition: none; }
+.itv-stop:hover .itv-photo img { transform: none; }
+.itv-credit { padding: 22px 8px 6px; color: rgba(255,255,255,.82); font-size: 9px; }
 
 .itv-text {
-  display: flex; flex: 1 1 auto; flex-direction: column; justify-content: center;
-  padding: 20px 22px;
+  grid-column: 1; grid-row: 1; display: flex; min-width: 0;
+  flex-direction: column; justify-content: center; padding: 0;
 }
-.itv-stop-kicker {
-  display: flex; align-items: center; gap: 7px; margin-bottom: 7px;
-  color: var(--muted); font-size: 10px; font-weight: 700;
-  letter-spacing: .08em; text-transform: uppercase;
+.itv-stop:not(.has-photo) .itv-text { grid-column: 1 / -1; max-width: 68ch; }
+.itv-stop-label {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 8px;
+  color: var(--muted); font-size: 11px; font-weight: 600;
 }
-.itv-order { color: var(--gold); }
+.itv-stop-label .icon { color: var(--gold); }
+.itv-order {
+  display: inline-grid; place-items: center; width: 22px; height: 22px;
+  border: 1px solid color-mix(in srgb, var(--gold) 55%, var(--border)); border-radius: 6px;
+  color: var(--gold2); font: 700 10px/1 'Fira Code', ui-monospace, monospace;
+}
 .itv-name {
-  margin-bottom: 8px; font-size: clamp(17px, 2vw, 21px);
-  line-height: 1.3; letter-spacing: -.015em;
+  margin-bottom: 8px; font-size: clamp(18px, 2vw, 22px);
+  line-height: 1.25; letter-spacing: -.018em;
 }
-.itv-meta { margin-bottom: 10px; }
-.itv-kind {
-  padding: 2px 7px; border: 1px solid var(--border2);
-  border-radius: 999px; color: var(--text);
-}
+.itv-meta { gap: 6px 12px; margin-bottom: 11px; }
+.itv-rating { display: inline-flex; align-items: baseline; gap: 6px; }
+.itv-rating small { color: var(--muted); font-size: 10px; font-weight: 400; }
+.itv-duration { color: var(--text); }
 .itv-address {
-  display: flex; align-items: flex-start; gap: 6px; margin-bottom: 10px;
+  display: flex; align-items: flex-start; gap: 6px; margin-bottom: 9px;
   color: var(--muted); font-size: 12px; line-height: 1.55;
 }
 .itv-address .icon { flex: 0 0 auto; margin-top: 2px; color: var(--gold); }
-.itv-summary { max-width: 62ch; color: var(--text); opacity: .9; }
+.itv-summary { max-width: 66ch; color: var(--text); opacity: .88; }
+.itv-place-description { font-size: 13.5px; line-height: 1.78; }
+.itv-visit-tip {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 11px;
+  max-width: 66ch; margin-top: 10px; padding: 9px 11px;
+  border-left: 2px solid var(--gold); background: color-mix(in srgb, var(--gold) 6%, transparent);
+  color: var(--muted); font-size: 12px; line-height: 1.7;
+}
+.itv-visit-tip strong { color: var(--gold2); font-size: 11px; white-space: nowrap; }
+.itv-stop.kind-food .itv-visit-tip {
+  border-left-color: var(--itv-food);
+  background: color-mix(in srgb, var(--itv-food) 7%, transparent);
+}
+.itv-stop.kind-food .itv-visit-tip strong { color: var(--itv-food-deep); }
 .itv-personal-note {
-  margin-top: 10px; padding: 9px 11px; border-left: 2px solid var(--gold);
-  background: var(--faint); color: var(--muted);
+  margin-top: 10px; padding: 8px 0 8px 11px; border-left: 2px solid var(--gold);
+  background: transparent; color: var(--muted);
 }
-.itv-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
-.itv-links a {
+.itv-web-tips {
+  max-width: 66ch; margin-top: 10px; padding: 9px 11px;
+  border-left: 2px solid var(--gold); background: color-mix(in srgb, var(--gold) 6%, transparent);
+  color: var(--muted); font-size: 12px; line-height: 1.7;
+}
+.itv-web-tips-title { color: var(--gold2); font-size: 11px; font-weight: 600; margin-bottom: 6px; }
+/* .mini-table 是全站共用的表格元件（usage.js／status.js／jobs.js 都用它）；
+   這裡只加分類欄本身的樣式，其餘（框線、間距）沿用 components.css 的定義。 */
+.itv-web-tips-table { margin-top: 2px; }
+.itv-web-tips-table .itv-web-tips-label {
+  width: 88px; color: var(--gold2); font-weight: 600; white-space: nowrap;
+}
+.itv-web-sources { margin-top: 8px; font-size: 10.5px; opacity: .75; }
+.itv-web-sources a { color: inherit; text-decoration: underline; margin-right: 4px; }
+.itv-stop.kind-food .itv-web-tips {
+  border-left-color: var(--itv-food);
+  background: color-mix(in srgb, var(--itv-food) 7%, transparent);
+}
+/* 地圖／官網連結，跟編輯／釘選／刪除這幾個「隱藏的編輯入口」共用同一排、
+   同一種外觀 —— 平常看起來就是一排連結，不特別搶眼；@media print 那條
+   `.itv-links { display: none }` 順便把編輯按鈕也一起藏了，列印或截圖轉給
+   別人看的那份因此還是乾淨的，不用另外寫一條規則。 */
+.itv-links { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 14px; }
+.itv-links a, .itv-links button {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  min-height: 36px; padding: 7px 11px; border: 1px solid var(--border2);
-  border-radius: 9px; color: var(--text); font-size: 12px; font-weight: 600;
-  text-decoration: none;
-  transition: border-color .18s ease-out, background .18s ease-out, color .18s ease-out;
+  min-height: 36px; padding: 7px 10px; border: 1px solid var(--border2);
+  border-radius: 8px; background: transparent; color: var(--text);
+  font-size: 12px; font-weight: 600; font-family: inherit;
+  text-decoration: none; cursor: pointer;
+  transition: border-color .16s ease-out, background .16s ease-out, color .16s ease-out,
+              transform .1s ease-out;
 }
-.itv-links a:hover { border-color: var(--gold); background: rgba(201,168,76,.08); color: var(--gold2); }
-.itv-links a:focus-visible { outline: 3px solid rgba(232,201,122,.5); outline-offset: 2px; }
+.itv-links a:hover, .itv-links button:hover {
+  border-color: var(--gold); background: rgba(201,168,76,.07); color: var(--gold2);
+}
+.itv-links a:active, .itv-links button:active { transform: translateY(1px); }
+.itv-links a:focus-visible, .itv-links button:focus-visible {
+  outline: 3px solid rgba(232,201,122,.5); outline-offset: 2px;
+}
 
 .itv-stop.meal { opacity: 1; }
 .itv-stop.meal .itv-body {
-  min-height: 116px; border-style: dashed; box-shadow: none;
-  background: color-mix(in srgb, var(--card) 88%, #d9825b 12%);
+  display: block; min-height: 0; padding-block: 17px; border-color: var(--itv-food-deep);
+  background: var(--itv-food); color: #fff;
+  box-shadow: inset 4px 0 0 rgba(255,255,255,.32);
 }
-.itv-stop.meal .itv-text { padding-block: 16px; }
-.itv-stop.meal .itv-body::before { background: #d9825b; }
+.itv-stop.meal .itv-text { max-width: 68ch; }
+.itv-stop.meal .itv-body::before { background: var(--itv-food); }
+.itv-stop.meal > .itv-time { color: var(--itv-food-deep); }
+.itv-stop.meal .itv-stop-label,
+.itv-stop.meal .itv-stop-label .icon,
+.itv-stop.meal .itv-name,
+.itv-stop.meal .itv-meta { color: #fff; }
+.itv-stop.meal .itv-tag {
+  border-color: rgba(255,255,255,.58); background: rgba(255,255,255,.14); color: #fff;
+}
 .itv-undecided {
-  display: inline-block; margin-left: 6px; color: var(--muted);
+  display: inline; margin-left: 7px; color: rgba(255,255,255,.78);
   font-size: 12px; font-weight: 500;
 }
 
-.itv-leg { grid-template-columns: 68px minmax(0, 1fr); gap: 0 18px; }
+.itv-leg { grid-template-columns: 72px minmax(0, 1fr); gap: 0 20px; }
 .itv-leg-line {
-  width: fit-content; max-width: 100%; margin: -4px 0 14px; padding: 8px 12px;
-  border: 1px dashed var(--border2); border-radius: 999px;
-  background: var(--bg); line-height: 1.45;
+  position: relative; width: auto; max-width: 100%; margin: 0; padding: 10px 0 10px 22px;
+  border: 0; border-left: 1px dashed var(--border2); border-radius: 0;
+  background: transparent; line-height: 1.45;
 }
-.itv-leg-line.from-anchor { margin-top: 0; padding-top: 8px; }
-.itv-leg-icon { display: inline-flex; color: var(--muted); }
-.itv-leg.home .itv-leg-line { border-style: solid; }
+.itv-leg-line.from-anchor { margin-top: 0; padding-top: 10px; }
+.itv-leg-icon { display: inline-flex; color: var(--gold); }
+.itv-leg-detail {
+  display: inline-flex; align-items: center; gap: 5px; color: var(--muted);
+}
+.itv-leg-detail::before { content: ''; width: 1px; height: 11px; background: var(--border2); }
+.itv-leg.home .itv-leg-line { border-style: dashed; padding-block: 12px 18px; }
 
 @media (max-width: 760px) {
-  .itv-photo { flex-basis: 42%; min-width: 210px; }
   .itv-day-head { gap: 8px 10px; }
   .itv-day-label { width: 100%; }
   .itv-day-sum { margin-left: 0; width: 100%; }
@@ -418,29 +845,70 @@
 @media (max-width: 600px) {
   .itv-day { margin-bottom: 40px; }
   .itv-day-head { padding: 12px; }
+  /* 手機上仍保留每一天自己的時間軸。軸線放在卡片外側，不占用卡片裡本來就有限的
+     文字寬度；每天的 wrapper 讓軸線在日與日之間自然中斷，不會看起來像跨日行程。 */
+  .itv-timeline {
+    --itv-mobile-rail: 11px;
+    padding-left: 30px;
+  }
+  .itv-timeline::before {
+    content: ''; position: absolute; z-index: 0;
+    left: var(--itv-mobile-rail); top: 20px; bottom: 24px; width: 1px;
+    background: linear-gradient(
+      to bottom,
+      color-mix(in srgb, var(--gold) 58%, var(--border2)),
+      var(--border2) 18%,
+      var(--border2) 82%,
+      color-mix(in srgb, var(--gold) 45%, var(--border2))
+    );
+  }
+  .itv-line, .itv-timeline > .itv-leg { position: relative; z-index: 1; }
   .itv-stop, .itv-leg { grid-template-columns: 1fr; gap: 0; }
+  .itv-stop::before,
+  .itv-timeline > .itv-leg.home::before {
+    content: ''; position: absolute; z-index: 3;
+    left: calc(-30px + var(--itv-mobile-rail)); top: 19px;
+    width: 11px; height: 11px; border-radius: 50%;
+    background: var(--itv-accent, var(--gold));
+    border: 3px solid var(--bg);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--itv-accent, var(--gold)) 65%, var(--border2));
+    transform: translateX(-50%);
+  }
+  .itv-stop.meal::before,
+  .itv-stop.kind-food::before { --itv-accent: var(--itv-food); }
+  .itv-timeline > .itv-leg.home { position: relative; }
+  .itv-timeline > .itv-leg.home::before {
+    top: 14px; background: var(--surface); border-color: var(--gold);
+  }
   .itv-time {
     display: flex; align-items: baseline; gap: 5px; padding: 0 4px 7px; text-align: left;
   }
   .itv-time .to { display: inline; margin: 0; }
   .itv-time .to::before { content: '→ '; }
-  .itv-body { flex-direction: column; margin-bottom: 16px; }
+  .itv-body {
+    display: flex; flex-direction: column; gap: 14px; margin-bottom: 16px;
+    padding: 14px; border-color: var(--border);
+  }
   .itv-body::before, .itv-body::after { display: none; }
   .itv-photo {
-    width: 100%; min-width: 0; min-height: 0; aspect-ratio: 16 / 9;
-    border-right: 0; border-bottom: 1px solid var(--border);
-    border-radius: 15px 15px 0 0;
+    order: 1; width: 100%; min-width: 0; min-height: 0; aspect-ratio: 16 / 9;
+    border: 1px solid var(--border); border-radius: 10px;
   }
-  .itv-text { padding: 16px; }
+  .itv-text { order: 2; padding: 0 3px 2px; }
   .itv-name { font-size: 18px; }
+  .itv-visit-tip { grid-template-columns: 1fr; gap: 3px; }
+  .itv-web-tips-table .itv-web-tips-label { width: 62px; white-space: normal; }
   .itv-leg > :first-child { display: none; }
-  .itv-leg-line { width: 100%; margin: 0 0 14px; border-radius: 10px; }
+  .itv-leg-line {
+    width: 100%; margin: 0 0 14px; padding: 9px 3px;
+    border: 0; border-bottom: 1px dashed var(--border2); border-radius: 0;
+  }
+  .itv-leg-detail::before { display: none; }
   .itv-links a { min-height: 44px; padding-inline: 14px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .itv-photo img, .itv-links a { transition: none; }
-  .itv-stop:hover .itv-photo img { transform: none; }
+  .itv-links a { transition: none; }
 }
 
 
@@ -459,18 +927,26 @@
 @media print {
   body { background: #fff; color: #111; }
   .nav, .page-head, #fcChatFab, #fcChatPanel, .itv-actions,
-  #trips-overview, .panel-title-row button { display: none !important; }
+  #trips-overview, .panel-title-row button,
+  /* 合併展示與編輯之後，搜尋框、AI 生成表單、候選池、每天的編輯小按鈕都是
+     app 介面，不是行程本身 —— 跟 .itv-links 同一個道理，印出來的那份不該
+     看到它們。 */
+  .itin-agent-box, .itin-add, .itin-workbench, .itin-secondary-disclosure,
+  .itin-pool-wrap, .itv-day-acts, .itv-audit-edit, #itin-stay-fit { display: none !important; }
   .panel { border: none; box-shadow: none; padding: 0; }
   .itv-day { break-inside: avoid; margin-bottom: 22px; }
   .itv-stop, .itv-leg { break-inside: avoid; }
-  .itv-body { background: #fff; border-color: #ccc; box-shadow: none; }
+  .itv-body {
+    grid-template-columns: minmax(0, 1fr) 130px; gap: 12px;
+    background: #fff; border-color: #ccc; box-shadow: none;
+  }
   .itv-body::before { border-color: #fff; }
-  .itv-photo { flex-basis: 130px; }
-  .itv-meta, .itv-address, .itv-summary, .itv-stop-kicker { color: #444; }
+  .itv-photo { width: 130px; }
+  .itv-meta, .itv-address, .itv-summary, .itv-stop-label { color: #444; }
   .itv-links { display: none; }
   .itmap svg { background: #fff; border-color: #ccc; }
-  /* iframe 印不出來，換成自繪那張。 */
-  .itmap-embed, .itmap-embed-off { display: none !important; }
+  /* iframe 與圖磚都印不出來，換成自繪那張。 */
+  .itmap-embed, .itmap-embed-off, .itmap-live-wrap, .itlmap { display: none !important; }
   .itmap.print-only { display: block; }
   .itmap.overview { break-inside: avoid; }
   .itv-bar-track { background: #eee; }

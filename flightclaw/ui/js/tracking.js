@@ -42,8 +42,8 @@ function trackedToCombos(flights) {
       return: ret,
       nights: Math.max(0, Math.round((new Date(ret) - new Date(f.date)) / 86400000)),
       total_twd: price,
-      out_airline: f.current_price?.airline || null,
-      ret_airline: null,
+      out_airline: f.current_price?.legs?.outbound?.airline || f.current_price?.airline || null,
+      ret_airline: f.current_price?.legs?.return?.airline || null,
       booking_url: f.current_price?.booking_url || '',
       // 追蹤來的組合帶著自己的 flight id：彈窗改為開追蹤詳情抽屜，
       // 歷史也直接用這筆自己的記錄，不必再打 /api/vacations/history。
@@ -58,264 +58,10 @@ function monthsOfCombos(combos) {
   return [...set].sort();
 }
 
-// ---- 看板的分區／目的地篩選 ----
-// 掃描窗口的選單按「洲」分組（97 個目的地遍佈全球）；看板的目的地通常擠在
-// 一兩個洲裡，按洲分等於沒分，所以這裡用細一級的 getRegion()：
-// 日本 關東（東京）／日本 關西（大阪）／韓國 …
-let _boardDestCodes = [];              // 這個看板出現過的目的地，已依分區排序
-let _boardDestGroups = new Map();      // 分區 → [機場代碼]
-let _boardDestCounts = {};             // 機場代碼 → 航班數
-let _boardSelectedDests = new Set();   // 目前勾選的目的地
-
-function updateBoardDestOptions(flights) {
-  _boardDestCounts = {};
-  flights.forEach(f => {
-    const d = tripAirport(f);
-    _boardDestCounts[d] = (_boardDestCounts[d] || 0) + 1;
-  });
-  const codes = Object.keys(_boardDestCounts).sort((a, b) =>
-    getRegion(a).order - getRegion(b).order ||
-    (AIRPORT_NAMES[a] || a).localeCompare(AIRPORT_NAMES[b] || b, 'zh-TW'));
-
-  _boardDestCodes = codes;
-  _boardDestGroups = new Map();
-  codes.forEach(code => {
-    const label = getRegion(code).label;
-    if (!_boardDestGroups.has(label)) _boardDestGroups.set(label, []);
-    _boardDestGroups.get(label).push(code);
-  });
-  // 換看板＝換一批目的地，一律重新全選，不然會沿用上一個看板的勾選狀態。
-  _boardSelectedDests = new Set(codes);
-  renderBoardDestPicker();
-}
-
-function renderBoardDestPicker() {
-  const container = document.getElementById('bd-dest-options');
-  const summary = document.getElementById('bd-dest-summary');
-  if (!container || !summary) return;
-  const total = _boardDestCodes.length;
-  const picked = _boardSelectedDests.size;
-
-  if (!total) {
-    summary.textContent = '這個看板沒有可選目的地';
-    container.innerHTML = '<div style="padding:8px;color:var(--muted)">這個看板還沒有追蹤標的</div>';
-    return;
-  }
-  summary.textContent = picked === total ? `全部目的地（${total}）`
-    : picked === 0 ? '尚未選擇目的地'
-    : `已選 ${picked} / ${total} 個目的地`;
-
-  let html = `
-    <label class="trend-picker-all">
-      <input type="checkbox" data-board-all>
-      <span>全選所有分區與目的地</span>
-    </label>
-    <div class="trend-picker-regions">`;
-  _boardDestGroups.forEach((codes, region) => {
-    const inRegion = codes.filter(c => _boardSelectedDests.has(c)).length;
-    html += `
-      <div class="trend-picker-region">
-        <label class="trend-picker-region-head">
-          <input type="checkbox" data-board-region="${region}">
-          <span>${region}全選</span>
-          <span class="trend-picker-region-count">${inRegion}/${codes.length}</span>
-        </label>
-        <div class="trend-picker-dests">
-          ${codes.map(code => `
-            <label class="trend-picker-dest" title="${AIRPORT_NAMES[code] || code}（${code}）">
-              <input type="checkbox" data-board-dest="${code}" ${_boardSelectedDests.has(code) ? 'checked' : ''}>
-              <span>${AIRPORT_NAMES[code] || code}（${code}）· ${_boardDestCounts[code]} 筆</span>
-            </label>`).join('')}
-        </div>
-      </div>`;
-  });
-  html += `</div>
-    <div class="trend-picker-footer">
-      <span class="trend-picker-footer-count">已選 ${picked} / ${total} 個目的地</span>
-      <button type="button" class="trend-picker-done" data-board-done>完成</button>
-    </div>`;
-  container.innerHTML = html;
-
-  container.querySelector('[data-board-done]').addEventListener('click', () => {
-    document.getElementById('bd-dest-picker').removeAttribute('open');
-  });
-
-  const all = container.querySelector('[data-board-all]');
-  all.checked = picked === total;
-  all.indeterminate = picked > 0 && picked < total;
-  all.addEventListener('change', () => setBoardDestAll(all.checked));
-
-  container.querySelectorAll('[data-board-region]').forEach(box => {
-    const codes = _boardDestGroups.get(box.dataset.boardRegion) || [];
-    const n = codes.filter(c => _boardSelectedDests.has(c)).length;
-    box.checked = n === codes.length;
-    box.indeterminate = n > 0 && n < codes.length;
-    box.addEventListener('change', () => {
-      codes.forEach(c => box.checked ? _boardSelectedDests.add(c) : _boardSelectedDests.delete(c));
-      renderBoardDestPicker();
-      renderBoardViews();
-    });
-  });
-
-  container.querySelectorAll('[data-board-dest]').forEach(box => {
-    box.addEventListener('change', () => {
-      if (box.checked) _boardSelectedDests.add(box.dataset.boardDest);
-      else _boardSelectedDests.delete(box.dataset.boardDest);
-      renderBoardDestPicker();
-      renderBoardViews();
-    });
-  });
-}
-
-function setBoardDestAll(on) {
-  _boardSelectedDests = on ? new Set(_boardDestCodes) : new Set();
-  renderBoardDestPicker();
-  renderBoardViews();
-}
-
-// ---- 看板的時間分區（出發月份）篩選 ----
-// 和目的地選單同一套互動：年份是分組（對應「分區」），月份是成員，換看板重設全選。
-// 歸屬看出發日——日曆和趨勢圖也是按出發月份掛的，兩邊講同一件事。
-let _boardMonthCodes = [];             // 'YYYY-MM'，已排序
-let _boardMonthGroups = new Map();     // 'YYYY' → ['YYYY-MM', ...]
-let _boardMonthCounts = {};            // 'YYYY-MM' → 航班數
-let _boardSelectedMonths = new Set();
-
-const monthLabel = m => `${parseInt(m.slice(5, 7))}月`;
-
-function flightMonth(f) { return (f.date || '').slice(0, 7); }
-
-function updateBoardMonthOptions(flights) {
-  _boardMonthCounts = {};
-  flights.forEach(f => {
-    const m = flightMonth(f);
-    if (!m) return;
-    _boardMonthCounts[m] = (_boardMonthCounts[m] || 0) + 1;
-  });
-  _boardMonthCodes = Object.keys(_boardMonthCounts).sort();
-  _boardMonthGroups = new Map();
-  _boardMonthCodes.forEach(m => {
-    const year = m.slice(0, 4);
-    if (!_boardMonthGroups.has(year)) _boardMonthGroups.set(year, []);
-    _boardMonthGroups.get(year).push(m);
-  });
-  _boardSelectedMonths = new Set(_boardMonthCodes);
-  renderBoardMonthPicker();
-}
-
-function renderBoardMonthPicker() {
-  const container = document.getElementById('bd-month-options');
-  const summary = document.getElementById('bd-month-summary');
-  if (!container || !summary) return;
-  const total = _boardMonthCodes.length;
-  const picked = _boardSelectedMonths.size;
-
-  if (!total) {
-    summary.textContent = '這個看板沒有可選月份';
-    container.innerHTML = '<div style="padding:8px;color:var(--muted)">這個看板還沒有追蹤標的</div>';
-    return;
-  }
-  summary.textContent = picked === total ? `全部月份（${total}）`
-    : picked === 0 ? '尚未選擇月份'
-    : `已選 ${picked} / ${total} 個月份`;
-
-  let html = `
-    <label class="trend-picker-all">
-      <input type="checkbox" data-month-all>
-      <span>全選所有月份</span>
-    </label>
-    <div class="trend-picker-regions">`;
-  _boardMonthGroups.forEach((months, year) => {
-    const inYear = months.filter(m => _boardSelectedMonths.has(m)).length;
-    html += `
-      <div class="trend-picker-region">
-        <label class="trend-picker-region-head">
-          <input type="checkbox" data-month-year="${year}">
-          <span>${year} 年全選</span>
-          <span class="trend-picker-region-count">${inYear}/${months.length}</span>
-        </label>
-        <div class="trend-picker-dests">
-          ${months.map(m => `
-            <label class="trend-picker-dest" title="${m}">
-              <input type="checkbox" data-month="${m}" ${_boardSelectedMonths.has(m) ? 'checked' : ''}>
-              <span>${monthLabel(m)} · ${_boardMonthCounts[m]} 筆</span>
-            </label>`).join('')}
-        </div>
-      </div>`;
-  });
-  html += `</div>
-    <div class="trend-picker-footer">
-      <span class="trend-picker-footer-count">已選 ${picked} / ${total} 個月份</span>
-      <button type="button" class="trend-picker-done" data-month-done>完成</button>
-    </div>`;
-  container.innerHTML = html;
-
-  container.querySelector('[data-month-done]').addEventListener('click', () => {
-    document.getElementById('bd-month-picker').removeAttribute('open');
-  });
-
-  const all = container.querySelector('[data-month-all]');
-  all.checked = picked === total;
-  all.indeterminate = picked > 0 && picked < total;
-  all.addEventListener('change', () => setBoardMonthAll(all.checked));
-
-  container.querySelectorAll('[data-month-year]').forEach(box => {
-    const months = _boardMonthGroups.get(box.dataset.monthYear) || [];
-    const n = months.filter(m => _boardSelectedMonths.has(m)).length;
-    box.checked = n === months.length;
-    box.indeterminate = n > 0 && n < months.length;
-    box.addEventListener('change', () => {
-      months.forEach(m => box.checked ? _boardSelectedMonths.add(m) : _boardSelectedMonths.delete(m));
-      renderBoardMonthPicker();
-      renderBoardViews();
-    });
-  });
-
-  container.querySelectorAll('[data-month]').forEach(box => {
-    box.addEventListener('change', () => {
-      if (box.checked) _boardSelectedMonths.add(box.dataset.month);
-      else _boardSelectedMonths.delete(box.dataset.month);
-      renderBoardMonthPicker();
-      renderBoardViews();
-    });
-  });
-}
-
-function setBoardMonthAll(on) {
-  _boardSelectedMonths = on ? new Set(_boardMonthCodes) : new Set();
-  renderBoardMonthPicker();
-  renderBoardViews();
-}
-
-// 面板右上角的「全選／全不選」同時操作兩個選單，不然按了全不選、
-// 月份還留著勾，看起來就像按鈕壞了。
-function setBoardFilterAll(on) {
-  _boardSelectedDests = on ? new Set(_boardDestCodes) : new Set();
-  _boardSelectedMonths = on ? new Set(_boardMonthCodes) : new Set();
-  renderBoardDestPicker();
-  renderBoardMonthPicker();
-  renderBoardViews();
-}
-
-function visibleBoardFlights() {
-  if (!_boardSelectedDests.size || !_boardSelectedMonths.size) return [];
-  const allDests = _boardSelectedDests.size === _boardDestCodes.length;
-  const allMonths = _boardSelectedMonths.size === _boardMonthCodes.length;
-  if (allDests && allMonths) return _trackedAllFlights;
-  return _trackedAllFlights.filter(f =>
-    (allDests || _boardSelectedDests.has(tripAirport(f))) &&
-    (allMonths || _boardSelectedMonths.has(flightMonth(f))));
-}
-
-// 篩選一改就把四個視角一起重畫 —— 勾了分區之後日曆／地圖／趨勢圖還停在
-// 全部資料上的話，篩選看起來就像沒生效。
+// 看板只負責「看」已追蹤的機票：固定顯示這個看板的全部追蹤航班，
+// 不再提供分區／月份勾選 —— 在追蹤看板上出現「選擇」會跟「選機票來追蹤」混淆。
 function renderBoardViews() {
-  const flights = visibleBoardFlights();
-
-  notice('trends-notice',
-    _boardDestCodes.length && !_boardSelectedDests.size ? '請至少勾選一個分區或目的地'
-    : _boardMonthCodes.length && !_boardSelectedMonths.size ? '請至少勾選一個月份'
-    : '', 'ok');
+  const flights = _trackedAllFlights;
 
   _currentDeals = trackedToCombos(flights);
   if (typeof applyStayCost === 'function' && _costMode === 'total') {
@@ -328,10 +74,7 @@ function renderBoardViews() {
   document.getElementById('trends-range').textContent =
     dates.length ? `${shortDate(dates[0])}-${shortDate(dates[dates.length - 1])}` : '—';
   document.getElementById('trends-stat3-k').textContent = 'Tracked';
-  document.getElementById('trends-stat3-v').textContent =
-    flights.length === _trackedAllFlights.length
-      ? `${flights.length}`
-      : `${flights.length}/${_trackedAllFlights.length}`;
+  document.getElementById('trends-stat3-v').textContent = `${flights.length}`;
 
   renderTracked(flights);
   renderCalendar(_currentDeals, _trendsMonths);
@@ -345,8 +88,6 @@ function applyBoardData(flights) {
   _trackedLoadedOnce = true;
   flights.forEach(f => _trackedIds.add(f.id));
   syncTrackButtons(document);
-  updateBoardDestOptions(flights);
-  updateBoardMonthOptions(flights);
   renderBoardViews();
 }
 
@@ -853,6 +594,9 @@ async function trackVacationCombo(ev, dest, depart, ret) {
   }
 }
 
+// 停靠條件的顯示名稱。ANY 刻意不給標籤：它是預設，畫面上不需要提。
+const STOPS_LABEL = { NON_STOP: '限直飛', ONE_STOP: '最多一轉', TWO_STOPS: '最多兩轉' };
+
 // ---- 追蹤看板的列表 ----
 // 和掃描窗口的列表同一種呈現：一張可點欄位標題排序的表格（同樣的樣式、同樣的
 // 三段式排序：遞增 → 遞減 → 回到預設）。差別只在欄位換成追蹤才有的資訊 ——
@@ -959,7 +703,7 @@ function renderTrackedTable() {
   if (!el) return;
 
   if (!_trackedMetrics.length) {
-    el.innerHTML = '<div class="empty">目前的分區篩選沒有符合的追蹤標的。</div>';
+    el.innerHTML = '<div class="empty">這個看板目前沒有追蹤標的。</div>';
     return;
   }
 
@@ -984,6 +728,9 @@ function renderTrackedTable() {
       <td>${trackedTargetCell(m)}</td>
       <td style="font-size:11px;color:var(--muted)">${airlineLabel(m.airline)}</td>
       <td onclick="event.stopPropagation()">
+        <button class="btn btn-track btn-sm"
+                onclick="planItineraryForFlight('${m.id}', event)"
+                title="用這張機票的目的地與日期開一趟旅程，直接去排當地行程">排行程</button>
         <button class="btn btn-danger btn-sm" onclick="removeTracked('${m.id}')">移除</button>
       </td>
     </tr>`).join('');
@@ -1007,16 +754,12 @@ function renderTrackedTable() {
     </div>`;
 }
 
-// 收到的已經是套過分區篩選的航班（見 renderBoardViews），不要在這裡再篩一次，
-// 也不要覆寫 _trackedAllFlights —— 那是整個看板的原始資料。
 function renderTracked(flights) {
   const el = document.getElementById('tracked-list');
   renderBoardSwitch();
   if (!flights.length) {
     document.getElementById('tracked-summary').innerHTML = '';
-    el.innerHTML = _trackedAllFlights.length
-      ? '<div class="empty">目前的分區篩選沒有符合的追蹤標的。</div>'
-      : '<div class="empty">這個看板目前沒有追蹤標的。到日曆或列表點「＋ 追蹤」即可加入。</div>';
+    el.innerHTML = '<div class="empty">這個看板目前沒有追蹤標的。到掃描視角的日曆或列表點「＋ 追蹤」即可加入。</div>';
     return;
   }
   renderTrackedSummary(flights);
@@ -1337,6 +1080,8 @@ const drawerCharts = {};
 
 function renderDrawer(f) {
   const cabinMap = { ECONOMY:'經濟艙', PREMIUM_ECONOMY:'豪華經濟', BUSINESS:'商務艙', FIRST:'頭等艙' };
+  // 「不限」不寫出來 —— 那是預設值，寫了只是雜訊；有限制才值得佔一格。
+  const stopsLine = STOPS_LABEL[f.stops] ? `　${STOPS_LABEL[f.stops]}` : '';
   const el = document.getElementById('drawer-content');
 
   const points = (f.history || []).filter(h => h.best_price != null && h.best_price > 0);
@@ -1356,6 +1101,16 @@ function renderDrawer(f) {
       ? `<span class="tag hit" style="font-size:13px">▼ 目前是歷史最低價</span>`
       : `<span class="tag" style="font-size:13px">▲ 比最低多 ${fmt(cur.best_price - minP)}（+${pctFromMin}%）</span>`;
 
+    // 每日排程抓到的價格只是一刻快照——廉航限量艙位常常幾小時內就消失，
+    // 超過「今日掃描」窗口（today.py TODAY_SECONDS，6 小時）就不該再被當成
+    // 現在買得到的價錢，要導去看下面即時查的「最新市場航班」。
+    const staleState = cur?.provenance?.freshness?.state;
+    const staleWarning = (staleState === 'recent' || staleState === 'cached')
+      ? `<div style="margin-bottom:16px;padding:8px 12px;border-radius:6px;background:rgba(224,82,82,0.1);border:1px solid rgba(224,82,82,0.3);color:var(--red);font-size:12.5px;line-height:1.6">
+           ⚠ 這是 ${escapeHtml(cur.provenance.age_text || '一段時間前')}的快照，廉航限量艙位可能已變動或賣完，不代表現在買得到——請以下方「最新市場航班」的即時報價為準。
+         </div>`
+      : '';
+
     statsHtml = `
       <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:12px;margin-bottom:16px">
         ${statBox('目前最低', fmt(cur?.best_price))}
@@ -1364,13 +1119,15 @@ function renderDrawer(f) {
         ${statBox('平均價格', fmt(avg))}
       </div>
       <div style="margin-bottom:16px">${badge}</div>
+      ${renderCurrentLegs(cur)}
+      ${staleWarning}
     `;
   }
 
   el.innerHTML = `
     <button class="drawer-close" onclick="closeDrawer()">✕</button>
     <div class="drawer-title">${airportName(f.origin)} → ${airportName(f.destination)}</div>
-    <div class="drawer-meta">去程 ${fmtDate(f.date)}${retLine}　${cabinMap[f.cabin]||f.cabin}　共 ${points.length} 筆記錄　${adviceTag(analysis)}</div>
+    <div class="drawer-meta">去程 ${fmtDate(f.date)}${retLine}　${cabinMap[f.cabin]||f.cabin}${stopsLine}　共 ${points.length} 筆記錄　${adviceTag(analysis)}</div>
     <div class="drawer-meta">
       ${freshnessBadge(f.freshness)}
       <span style="margin-left:6px">${f.current_price?.provenance ? provenanceLine(f.current_price.provenance) : ''}</span>
@@ -1378,6 +1135,10 @@ function renderDrawer(f) {
     <div class="drawer-meta">
       通知條件：${escapeHtml(f.alert_summary || '—')}
       <button class="btn btn-ghost btn-sm" onclick="openAlertEditor('${f.id}')">調整</button>
+    </div>
+    <div class="drawer-meta">
+      <button class="btn btn-track btn-sm" onclick="planItineraryForFlight('${f.id}')"
+              title="目的地與日期都從這張機票帶過去，不用再填一次">排這趟的當地行程 →</button>
     </div>
 
     ${statsHtml}
@@ -1680,19 +1441,84 @@ function statBox(label, value) {
   </div>`;
 }
 
+/* 來回票的「目前最低」只是一個加總；這裡把最新一筆拆回去程 / 回程兩張小卡：
+ * 各自多少錢、哪家航空、幾點的班、單程訂票連結。舊記錄（沒有 legs）不顯示。 */
+function renderCurrentLegs(cur) {
+  const legs = cur?.legs;
+  if (!legs || (!legs.outbound && !legs.return)) return '';
+  return `
+    <div class="leg-grid">
+      ${renderLegCard('去程', legs.outbound)}
+      ${renderLegCard('回程', legs.return)}
+    </div>
+  `;
+}
+
+function legFlightsText(leg) {
+  return (leg?.flights || []).map(x => {
+    const no = x.flight_number || '';
+    const time = x.departure_time ? `${x.departure_time}${x.arrival_time ? '–' + x.arrival_time : ''}` : '';
+    return [no, time].filter(Boolean).join(' ');
+  }).filter(Boolean).join('、');
+}
+
+function legStopsText(leg) {
+  if (leg?.stops == null) return '';
+  return leg.stops === 0 ? '直飛' : `${leg.stops} 次中轉`;
+}
+
+function renderLegCard(label, leg) {
+  if (!leg) return `<div class="leg-card"><div class="leg-card-label">${label}</div><div class="no-flights">沒有分段資料</div></div>`;
+  const meta = [legFlightsText(leg), leg.duration ? fmtDuration(leg.duration) : '', legStopsText(leg)]
+    .filter(Boolean).join(' · ');
+  return `
+    <div class="leg-card">
+      <div class="leg-card-head">
+        <span class="leg-card-label">${label}</span>
+        <span class="leg-card-route">${escapeHtml(leg.origin || '')} → ${escapeHtml(leg.destination || '')} · ${leg.date ? fmtDate(leg.date) : ''}</span>
+      </div>
+      <div class="leg-card-price">${fmt(leg.price_twd)}</div>
+      <div class="leg-card-airline">${airlineLabel(leg.airline)}</div>
+      ${meta ? `<div class="leg-card-sub">${escapeHtml(meta)}</div>` : ''}
+      ${leg.booking_url ? `<a href="${leg.booking_url}" target="_blank" rel="noopener" class="btn btn-ghost btn-sm">單程訂票 ↗</a>` : ''}
+    </div>
+  `;
+}
+
+/* 每次記錄明細：維持「時間／航空公司／最低票價／操作」四欄，來回票的那一列
+ * 點價格就展開下面一列，顯示去程 / 回程各自的價錢、航空、航班與單程訂票。
+ * 沒有分段資料的舊列不能展開。 */
 function renderHistoryTable(f) {
   const points = (f.history || []).filter(h => h.best_price != null && h.best_price > 0).slice().reverse();
   if (!points.length) return '<div class="no-flights">尚無價格記錄</div>';
   const minP = Math.min(...points.map(p => p.best_price));
-  const rows = points.map(p => {
+  const rows = points.map((p, i) => {
     const isBest = p.best_price === minP;
+    const legs = p.legs;
+    const expandable = !!(legs && (legs.outbound || legs.return));
+    const rowId = `hist-legs-${i}`;
+    const priceCell = expandable
+      ? `<button type="button" class="hist-price-btn" onclick="toggleHistoryLegs('${rowId}', this)" title="展開去程 / 回程">
+           <span class="hist-caret">▸</span>${fmt(p.best_price)}${isBest ? ' ◀ 最低' : ''}
+         </button>`
+      : `${fmt(p.best_price)}${isBest ? ' ◀ 最低' : ''}`;
+    const detail = expandable ? `
+      <tr id="${rowId}" class="history-legs-row" hidden>
+        <td colspan="4">
+          <div class="leg-grid leg-grid-inline">
+            ${renderLegCard('去程', legs.outbound)}
+            ${renderLegCard('回程', legs.return)}
+          </div>
+        </td>
+      </tr>` : '';
     return `
-      <tr class="${isBest ? 'best' : ''}">
+      <tr class="${isBest ? 'best' : ''}${expandable ? ' expandable' : ''}">
         <td>${new Date(p.timestamp).toLocaleDateString('zh-TW', {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'})}</td>
         <td>${airlineLabel(p.airline)}</td>
-        <td class="p-cell">${fmt(p.best_price)}${isBest ? ' ◀ 最低' : ''}</td>
+        <td class="p-cell">${priceCell}</td>
         <td>${p.booking_url ? `<a href="${p.booking_url}" target="_blank" class="btn btn-ghost btn-sm">訂票</a>` : '—'}</td>
       </tr>
+      ${detail}
     `;
   }).join('');
   return `
@@ -1701,6 +1527,15 @@ function renderHistoryTable(f) {
       <tbody>${rows}</tbody>
     </table>
   `;
+}
+
+function toggleHistoryLegs(rowId, btn) {
+  const row = document.getElementById(rowId);
+  if (!row) return;
+  row.hidden = !row.hidden;
+  btn.classList.toggle('open', !row.hidden);
+  const caret = btn.querySelector('.hist-caret');
+  if (caret) caret.textContent = row.hidden ? '▸' : '▾';
 }
 
 function renderDrawerChart(f) {
@@ -1720,11 +1555,12 @@ function renderDrawerChart(f) {
       labels: points.map(p => new Date(p.timestamp).toLocaleDateString('zh-TW', {month:'short', day:'numeric'})),
       datasets: [{
         data: prices,
-        borderColor: '#C9A84C',
+        borderColor: themeColor('--gold', '#F97316'),
         backgroundColor: 'rgba(201,168,76,0.07)',
         borderWidth: 2,
         pointRadius: prices.map(p => p === minP ? 6 : 3),
-        pointBackgroundColor: prices.map(p => p === minP ? '#52C47A' : '#E8C97A'),
+        pointBackgroundColor: prices.map(p => p === minP
+          ? themeColor('--green', '#15803D') : themeColor('--gold2', '#1E3A8A')),
         fill: true, tension: 0.3,
       }],
     },
@@ -1803,12 +1639,15 @@ async function checkPrices() {
   await startRefresh(board);
 }
 
-function prefillTrack(origin, dest, date, ret, cabin) {
+// stops 跟著 cabin 一起帶：從「直飛」的搜尋結果按追蹤，追的就該是直飛，
+// 而不是預設值 ANY —— 不然日後掃到的低價可能是一條你根本不會訂的轉機。
+function prefillTrack(origin, dest, date, ret, cabin, stops) {
   document.getElementById('m-origin').value = origin;
   document.getElementById('m-dest').value = dest;
   document.getElementById('m-date').value = date;
   document.getElementById('m-return').value = ret;
   document.getElementById('m-cabin').value = cabin;
+  document.getElementById('m-stops').value = stops || 'ANY';
   syncDateRangePairs();   // 帶入的去程日要立刻變成回程日的下界
   activateNav('tracking');
   // 新增表單住在追蹤清單視角裡，先切到一個看板才看得到。
@@ -1825,6 +1664,7 @@ async function doTrack() {
   const date   = document.getElementById('m-date').value;
   const ret    = document.getElementById('m-return').value;
   const cabin  = document.getElementById('m-cabin').value;
+  const stops  = document.getElementById('m-stops').value;
   const target = document.getElementById('m-target').value;
 
   const boardSel = document.getElementById('m-board');
@@ -1846,7 +1686,7 @@ async function doTrack() {
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
         origin, destination: dest, date,
-        return_date: ret || null, cabin,
+        return_date: ret || null, cabin, stops,
         target_price: target ? parseFloat(target) : null,
         board,
       }),

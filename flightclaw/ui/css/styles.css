@@ -1,4 +1,33 @@
+/* 亮／暗兩色的 token 定義在這裡，其他每一份 CSS 都只讀 var(--x)，不重複定義
+   顏色 —— 這是切換主題只需要改這一處就能全站生效的前提。`data-theme` 屬性
+   由 ui/js/theme.js 在 <head> 就同步套到 <html> 上（見那支檔案開頭的說明：
+   要在畫面畫出來之前套好，不然會先閃一下錯的顏色）。
+
+   亮色留在裸的 `:root`（沒有屬性選擇器時的預設），暗色蓋在
+   `:root[data-theme="dark"]` —— 兩個屬性選擇器的優先度天生比裸 `:root` 高，
+   所以暗色一定會贏，不必靠檔案內的先後順序去賭。*/
 :root {
+  --bg:      #F5F8FC;
+  --surface: #FFFFFF;
+  --card:    #FFFFFF;
+  --border:  #D8E1EC;
+  --border2: #AFC0D4;
+  --text:    #172033;
+  --muted:   #64748B;
+  --faint:   #EEF4FB;
+  --gold:    #F97316;
+  --gold2:   #1E3A8A;
+  --red:     #DC2626;
+  --green:   #15803D;
+  --blue:    #2563EB;
+  /* 疊在 --gold2 底色上的文字要用這個，不要寫死白色 —— --gold2 亮暗兩色
+     一個是深藍、一個是淺金，固定白字在暗色那邊會變成白字疊淺色，讀不出來。 */
+  --on-accent: #FFFFFF;
+  --radius:  8px;
+  --shadow: 0 18px 40px rgba(23, 32, 51, 0.08);
+  --shadow-soft: 0 8px 22px rgba(23, 32, 51, 0.06);
+}
+:root[data-theme="dark"] {
   --bg:      #070807;
   --surface: #101210;
   --card:    #151713;
@@ -12,20 +41,30 @@
   --red:     #E05252;
   --green:   #52C47A;
   --blue:    #5290E0;
+  --on-accent: #241C06;
   --radius:  10px;
+  /* 暗色底下白色陰影只會糊成一片髒污，深色、更收斂的陰影才看得出層次。 */
+  --shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+  --shadow-soft: 0 8px 22px rgba(0, 0, 0, 0.35);
 }
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
 body {
   background:
-    radial-gradient(circle at 20% 0%, rgba(82,196,122,0.11), transparent 32rem),
-    linear-gradient(180deg, #0d120e 0%, var(--bg) 34rem);
+    linear-gradient(180deg, rgba(30, 58, 138, 0.08) 0, rgba(245, 248, 252, 0) 360px),
+    var(--bg);
   color: var(--text);
-  font-family: 'Fira Sans', sans-serif;
+  font-family: 'Fira Sans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   font-size: 14px;
   line-height: 1.5;
   min-height: 100vh;
+  transition: background-color .18s ease-out, color .18s ease-out;
+}
+:root[data-theme="dark"] body {
+  background:
+    radial-gradient(circle at 20% 0%, rgba(82,196,122,0.11), transparent 32rem),
+    linear-gradient(180deg, #0d120e 0%, var(--bg) 34rem);
 }
 
 /* ---- Header ---- */
@@ -34,7 +73,6 @@ body {
    positioning, a 64px bar and 32px side padding from this. */
 body > header {
   border-bottom: 1px solid var(--border);
-  background: rgba(7, 8, 7, 0.84);
   backdrop-filter: blur(18px);
   position: sticky;
   top: 0;
@@ -43,7 +81,14 @@ body > header {
   display: flex;
   align-items: center;
   gap: 32px;
-  height: 64px;
+  height: 68px;
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 1px 0 rgba(23, 32, 51, 0.02);
+  transition: background-color .18s ease-out, border-color .18s ease-out;
+}
+:root[data-theme="dark"] body > header {
+  background: rgba(7, 8, 7, 0.84);
+  box-shadow: none;
 }
 
 .brand {
@@ -177,10 +222,12 @@ h2 {
   font-weight: 600;
 }
 
+/* 說明文字不跟著版面拉到 1400px 寬 —— 一行超過 70 幾個字就沒有人會讀完。 */
 .panel-sub {
   color: var(--muted);
   font-size: 12px;
   margin-top: 2px;
+  max-width: 72ch;
 }
 
 .quick-routes {
@@ -405,6 +452,7 @@ select option { background: var(--surface); }
 }
 .trend-picker-all,
 .trend-picker-region-head,
+.trend-picker-subregion-head,
 .trend-picker-dest {
   display: flex;
   align-items: center;
@@ -433,13 +481,31 @@ select option { background: var(--surface); }
   border: 1px solid var(--border);
   border-radius: 8px;
 }
-.trend-picker-region-head { font-weight: 700; }
+.trend-picker-region-head { font-weight: 700; font-size: 13.5px; }
 .trend-picker-region-count { color: var(--muted); font-size: 11px; }
+.trend-picker-subregion:first-child { margin-top: 9px; }
+.trend-picker-subregion + .trend-picker-subregion { margin-top: 6px; }
+/* 子分類自己有一個以上的成員時，才用底色框起來當「盒子裡的盒子」——單一成員
+   （例如大洋洲只有大洋洲自己）再框一層只是重複資訊，直接退回平鋪清單。 */
+.trend-picker-subregion--boxed {
+  background: var(--faint);
+  border-radius: 6px;
+  padding: 7px 8px 8px;
+}
+.trend-picker-subregion-head {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--gold);
+  letter-spacing: 0.03em;
+  border-left: 2px solid var(--gold);
+  padding-left: 6px;
+  margin-bottom: 5px;
+}
+.trend-picker-subregion-head .trend-picker-region-count { color: var(--gold); opacity: .7; }
 .trend-picker-dests {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px 10px;
-  margin-top: 9px;
 }
 .trend-picker-dest { color: var(--muted); font-size: 12px; }
 .trend-picker-dest span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -928,9 +994,9 @@ select option { background: var(--surface); }
   margin-right: 4px;
 }
 
-.tag.target { background: rgba(201,168,76,0.12); color: var(--gold); }
-.tag.hit { background: rgba(82,196,122,0.12); color: var(--green); }
-.tag.buy { background: rgba(82,196,122,0.16); color: var(--green); border: 1px solid rgba(82,196,122,0.35); }
+/* .tag.target／.tag.hit／.tag.buy 的顏色定義在後面「redesign」那段
+   （加了 :root[data-theme="dark"] 版本），這裡不重複寫一份 —— 兩份選擇器
+   優先度相同，後面那份永遠贏，留著這份只是死碼。 */
 .tag.watch { background: rgba(82,144,224,0.16); color: var(--blue); border: 1px solid rgba(82,144,224,0.35); }
 .tag.wait { background: rgba(224,82,82,0.14); color: var(--red); border: 1px solid rgba(224,82,82,0.35); }
 
@@ -1362,7 +1428,7 @@ select option { background: var(--surface); }
 
 /* ---- Top deals ---- */
 .deal-board {
-  background: rgba(255, 255, 255, 0.96);
+  background: var(--card);
   border: 1px solid var(--border);
   border-radius: 8px;
   box-shadow: var(--shadow);
@@ -1421,7 +1487,7 @@ select option { background: var(--surface); }
   gap: 12px;
   min-height: 68px;
   padding: 12px 14px;
-  background: #FBFDFF;
+  background: var(--card);
   border: 1px solid var(--border);
   border-radius: 8px;
   color: inherit;
@@ -1432,7 +1498,7 @@ select option { background: var(--surface); }
 }
 
 .deal-row:hover {
-  background: #FFFFFF;
+  background: var(--card);
   border-color: var(--blue);
   box-shadow: 0 12px 24px rgba(37, 99, 235, 0.09);
 }
@@ -1444,7 +1510,7 @@ select option { background: var(--surface); }
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: #FFFFFF;
+  color: var(--on-accent);
   background: var(--gold2);
   font-family: 'Fira Code', ui-monospace, monospace;
   font-size: 12px;
@@ -1577,41 +1643,10 @@ select option { background: var(--surface); }
   margin: 0 auto 10px;
 }
 
-/* ---- Flight Claw redesign: clear travel workflow ---- */
-:root {
-  --bg: #F5F8FC;
-  --surface: #FFFFFF;
-  --card: #FFFFFF;
-  --border: #D8E1EC;
-  --border2: #AFC0D4;
-  --text: #172033;
-  --muted: #64748B;
-  --faint: #EEF4FB;
-  --gold: #F97316;
-  --gold2: #1E3A8A;
-  --red: #DC2626;
-  --green: #15803D;
-  --blue: #2563EB;
-  --radius: 8px;
-  --shadow: 0 18px 40px rgba(23, 32, 51, 0.08);
-  --shadow-soft: 0 8px 22px rgba(23, 32, 51, 0.06);
-}
-
-body {
-  background:
-    linear-gradient(180deg, rgba(30, 58, 138, 0.08) 0, rgba(245, 248, 252, 0) 360px),
-    var(--bg);
-  color: var(--text);
-  font-family: 'Fira Sans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-  font-size: 14px;
-}
-
-body > header {
-  height: 68px;
-  background: rgba(255, 255, 255, 0.9);
-  border-bottom-color: rgba(175, 192, 212, 0.72);
-  box-shadow: 0 1px 0 rgba(23, 32, 51, 0.02);
-}
+/* ---- Flight Claw redesign: clear travel workflow ----
+   :root／body／body>header 的亮色定義已經併回檔案最前面那組（跟暗色
+   一起管理，理由見那邊的註解），這裡接著放的是這一輪重新設計加的其他
+   元件樣式。 */
 
 .brand {
   color: var(--gold2);
@@ -1643,7 +1678,7 @@ nav {
 
 nav button {
   background: transparent;
-  color: #475569;
+  color: var(--muted);
   border: 0;
   min-height: 34px;
   padding: 7px 14px;
@@ -1653,12 +1688,12 @@ nav button {
 }
 
 nav button:hover {
-  background: rgba(255, 255, 255, 0.72);
+  background: var(--faint);
   color: var(--gold2);
 }
 
 nav button.active {
-  color: #FFFFFF;
+  color: var(--on-accent);
   background: var(--gold2);
   border-color: transparent;
   box-shadow: 0 8px 18px rgba(30, 58, 138, 0.18);
@@ -1698,7 +1733,7 @@ nav button.active {
 .group-subnav button:hover { color: var(--gold2); background: var(--faint); }
 
 .group-subnav button.active {
-  color: #FFFFFF;
+  color: var(--on-accent);
   background: var(--gold2);
 }
 
@@ -1725,6 +1760,13 @@ nav button.active {
   border-color: rgba(30, 58, 138, 0.4);
   background: var(--faint);
 }
+
+button.theme-toggle {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 32px; height: 32px; padding: 0;
+  border-radius: 50%;
+}
+.theme-toggle .icon { display: block; }
 
 main {
   max-width: 1240px;
@@ -1775,7 +1817,7 @@ h2,
 }
 
 .page-copy {
-  color: #475569;
+  color: var(--muted);
   font-size: 15px;
   line-height: 1.7;
 }
@@ -1795,9 +1837,10 @@ h2,
 .drawer-flight-card,
 .modal,
 .ov-cal-panel {
-  background: rgba(255, 255, 255, 0.96);
+  background: var(--card);
   border-color: var(--border);
   box-shadow: var(--shadow-soft);
+  transition: background-color .18s ease-out, border-color .18s ease-out;
 }
 
 .panel,
@@ -1824,14 +1867,14 @@ h2,
 
 label {
   margin-bottom: 7px;
-  color: #475569;
+  color: var(--muted);
   font-size: 11px;
 }
 
 input,
 select {
   min-height: 46px;
-  background: #FBFDFF;
+  background: var(--card);
   border-color: var(--border);
   color: var(--text);
   font-family: inherit;
@@ -1847,7 +1890,7 @@ select:focus {
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
 }
 
-select option { background: #FFFFFF; color: var(--text); }
+select option { background: var(--card); color: var(--text); }
 
 .btn,
 .quick-route,
@@ -1881,12 +1924,12 @@ select option { background: #FFFFFF; color: var(--text); }
 
 .btn-ghost {
   color: var(--gold2);
-  background: #FFFFFF;
+  background: var(--surface);
   border-color: var(--border2);
 }
 
 .btn-ghost:hover {
-  color: #FFFFFF;
+  color: var(--on-accent);
   border-color: var(--gold2);
   background: var(--gold2);
 }
@@ -1908,9 +1951,9 @@ select option { background: #FFFFFF; color: var(--text); }
 .quick-route,
 .board-btn,
 .ov-ctrl-btn {
-  background: #FFFFFF;
+  background: var(--surface);
   border-color: var(--border);
-  color: #475569;
+  color: var(--muted);
   font-weight: 600;
   transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
 }
@@ -1935,7 +1978,7 @@ select option { background: #FFFFFF; color: var(--text); }
 .board-count,
 .region-count,
 .cmp-record-badge {
-  color: #475569;
+  color: var(--muted);
   background: var(--faint);
 }
 
@@ -1945,7 +1988,7 @@ select option { background: #FFFFFF; color: var(--text); }
   padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.82);
+  background: var(--surface);
 }
 
 .results-count,
@@ -1989,7 +2032,7 @@ select option { background: #FFFFFF; color: var(--text); }
 .tracked-row:hover,
 .cmp-card:hover,
 .drawer-flight-card:hover {
-  background: #FFFFFF;
+  background: var(--card);
   border-color: var(--blue);
   box-shadow: 0 14px 30px rgba(37, 99, 235, 0.1);
   transform: none;
@@ -2029,6 +2072,15 @@ select option { background: #FFFFFF; color: var(--text); }
 .tag.target { color: #B45309; background: #FFF7ED; border-color: #FED7AA; }
 .tag.hit,
 .tag.buy { color: var(--green); background: #ECFDF3; border-color: #BBF7D0; }
+/* 淺色系那三個色塊在暗色底下會變成一片慘白貼紙，蓋一份用暗色自己的
+   --gold／--green 調出的半透明版本。 */
+:root[data-theme="dark"] .tag.target {
+  color: var(--gold); background: rgba(201, 168, 76, 0.16); border-color: rgba(201, 168, 76, 0.4);
+}
+:root[data-theme="dark"] .tag.hit,
+:root[data-theme="dark"] .tag.buy {
+  color: var(--green); background: rgba(82, 196, 122, 0.16); border-color: rgba(82, 196, 122, 0.4);
+}
 .tag.watch { color: var(--blue); background: #EFF6FF; border-color: #BFDBFE; }
 .tag.wait { color: var(--red); background: #FEF2F2; border-color: #FECACA; }
 
@@ -2043,7 +2095,7 @@ select option { background: #FFFFFF; color: var(--text); }
 }
 
 .ov-card {
-  background: #FBFDFF;
+  background: var(--card);
   border-color: var(--border);
 }
 
@@ -2112,7 +2164,7 @@ select option { background: #FFFFFF; color: var(--text); }
 
 .drawer-close:hover,
 .ov-cal-close:hover {
-  color: #FFFFFF;
+  color: var(--on-accent);
   background: var(--gold2);
 }
 
@@ -2129,7 +2181,7 @@ select option { background: #FFFFFF; color: var(--text); }
 }
 
 .timeline-node::before {
-  background: #FFFFFF;
+  background: var(--card);
   border-color: var(--blue);
   box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.12);
 }
@@ -2148,7 +2200,7 @@ select option { background: #FFFFFF; color: var(--text); }
 
 .empty {
   color: var(--muted);
-  background: rgba(255, 255, 255, 0.7);
+  background: var(--faint);
   border: 1px dashed var(--border2);
   border-radius: 8px;
 }
@@ -2516,6 +2568,53 @@ select option { background: #FFFFFF; color: var(--text); }
 .history-table .best td { color: var(--gold2); }
 .history-table .p-cell { font-weight: 600; }
 
+/* 來回票的去程 / 回程分段（drawer 上方兩張小卡 + 明細表兩欄） */
+.leg-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+@media (max-width: 520px) { .leg-grid { grid-template-columns: 1fr; } }
+.leg-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--card, transparent);
+}
+.leg-card-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: baseline;
+  margin-bottom: 4px;
+}
+.leg-card-label { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; color: var(--muted); }
+.leg-card-route { font-size: 11px; color: var(--muted); }
+.leg-card-price { font-size: 18px; font-weight: 700; margin: 2px 0; }
+.leg-card-airline { font-size: 12.5px; }
+.leg-card-sub { font-size: 11.5px; color: var(--muted); margin: 4px 0 8px; }
+/* 明細表：點價格展開去程 / 回程 */
+.hist-price-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.hist-price-btn:hover { text-decoration: underline; }
+.hist-caret { display: inline-block; font-size: 11px; color: var(--muted); }
+.history-table .history-legs-row td {
+  padding: 8px 0 12px;
+  background: color-mix(in srgb, var(--border) 25%, transparent);
+}
+.leg-grid-inline { margin-bottom: 0; }
+
 .drawer-chart-wrap { margin: 12px 0 4px; }
 .no-flights { color: var(--muted); font-size: 13px; padding: 16px 0; }
 
@@ -2529,7 +2628,7 @@ select option { background: #FFFFFF; color: var(--text); }
 .modal,
 .drawer-flight-card,
 .ov-cal-panel {
-  background: #FFFFFF;
+  background: var(--card);
   border-color: var(--border);
   box-shadow: var(--shadow-soft);
 }
@@ -2577,7 +2676,7 @@ select option { background: #FFFFFF; color: var(--text); }
 }
 
 .timeline-node::before {
-  background: #FFFFFF;
+  background: var(--card);
   border-color: var(--blue);
   box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.12);
 }
@@ -2661,7 +2760,9 @@ select option { background: #FFFFFF; color: var(--text); }
    macrostructure: regional-fare-board · theme: existing Flight Claw blue
    contrast: pass (40–41) · mobile: pass (34, 49, 50–57) · slop: pass */
 input[type="date"] {
-  color-scheme: light;
+  /* color-scheme 刻意不寫死。寫死 light 的話，深色主題下這兩格會是整排欄位裡
+     唯一的白盒子（原生日曆彈窗也跟著亮起來）—— theme.js 已經在 <html> 上設好
+     colorScheme，繼承過來才會跟著主題走。 */
   cursor: pointer;
   font-variant-numeric: tabular-nums;
   padding-right: 10px;
@@ -3619,14 +3720,14 @@ body { overflow-x: clip; }
   align-items: center;
   gap: 4px;
   white-space: nowrap;
-  background: #FFFFFF;
+  background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 999px;
   padding: 4px 11px;
   font-family: inherit;
   font-size: 11px;
   font-weight: 600;
-  color: #475569;
+  color: var(--muted);
   cursor: pointer;
   transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
 }
@@ -3761,7 +3862,7 @@ body { overflow-x: clip; }
   padding: 9px 11px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.97);
+  background: var(--card);
   backdrop-filter: blur(8px);
   box-shadow: 0 14px 32px rgba(23, 32, 51, 0.16);
   pointer-events: none;
@@ -3783,7 +3884,7 @@ body { overflow-x: clip; }
   color: var(--muted);
   font-size: 10px;
   letter-spacing: .08em;
-  background: rgba(255, 255, 255, 0.78);
+  background: var(--faint);
   border-radius: 5px;
   padding: 2px 7px;
   pointer-events: none;

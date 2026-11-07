@@ -33,6 +33,12 @@ async function itmapLoad(tripId) {
   return _itmap;
 }
 
+// 其他模組（itinerary-livemap.js）要讀同一份資料。給一個取用點，
+// 不要讓別人依賴一個檔案內部的變數名字。
+function itmapData() {
+  return _itmap;
+}
+
 function itmapDay(dayIndex) {
   if (!_itmap) return null;
   return _itmap.days.find(d => d.day_index === dayIndex) || null;
@@ -101,6 +107,9 @@ function itmapDecode(encoded) {
    （遠路段給的是開車時間）。兩個都在畫面上、數字不同、沒有人解釋，使用者會得出
    「這個 App 的時間不能信」——而那個結論會把對的數字一起丟掉。 */
 
+// 只在有 GOOGLE_MAPS_EMBED_KEY 的時候走這裡。沒有 key 的那條 keyless 網址
+// （google.com/maps?saddr=…）回 X-Frame-Options: SAMEORIGIN，框起來永遠是空白，
+// 所以沒有 key 的日子改走 itmapLiveDayHtml（真的街圖，不需要任何金鑰）。
 function itmapEmbedHtml(day) {
   const single = !!day.embed_single;
   // 四條網址都在才給切換鈕。少了它們，按鈕會變成按了沒反應的東西 ——
@@ -116,6 +125,12 @@ function itmapEmbedHtml(day) {
       這天還沒有帶座標的地點，所以畫不出地圖。</div>`;
   }
 
+  // **keyless 的那條網址不能放進 iframe。** `google.com/maps?saddr=…` 回的是
+  // `X-Frame-Options: SAMEORIGIN`，瀏覽器直接拒絕載入 —— 畫出來是一個永遠空白
+  // 的框，而它把下面那張自繪的路線圖擠成「列印用」藏起來了。
+  // 於是畫面上的結果是：地圖整個不見了，而且沒有任何一句話說為什麼。
+  // 只有官方 Maps Embed API（要 key）框得起來；沒有 key 的時候就老實給
+  // 自繪的那張圖加一個「在 Google 地圖打開」的連結。
   const modes = day.embed_modes && day.embed_modes.length
     ? day.embed_modes : Object.keys(ITMAP_MODE_LABEL);
   let mode = _itmapMode[day.day_index] || day.embed_mode || modes[0];
@@ -149,9 +164,6 @@ function itmapEmbedHtml(day) {
           ${day.transit_legs.map(l => `<a href="${l.url}" target="_blank" rel="noopener"
             >${itmapEsc(l.from || '出發')} → ${itmapEsc(l.to || '下一站')}</a>`).join('')}
         </div>` : ''}
-        ${day.embed_source === 'keyless' ? `<span class="itmap-embed-hint">
-          （圖釘只顯示座標。要顯示地點名稱就在 .env 填 GOOGLE_MAPS_EMBED_KEY，
-          會換成官方 Maps Embed API —— 一樣不計費。）</span>` : ''}
       </div>
     </div>`;
 }
@@ -161,7 +173,43 @@ function itmapEmbedHtml(day) {
 function itmapForDay(dayIndex) {
   const day = itmapDay(dayIndex);
   if (!day || !day.points.length) return '';
-  return itmapEmbedHtml(day) + itmapDayHtml(dayIndex);
+  // 有 key 就用 Google 的官方 Embed —— 它會即時算路線與大眾運輸班次，那是我們
+  // 自己畫不出來的。沒有 key 的時候不再退回一張沒有底圖的示意圖：改畫在真的
+  // 街圖上（itinerary-livemap.js），點、順序、路線仍然是這份行程的資料。
+  const official = !!day.embed_url && day.embed_source !== 'keyless';
+  const screen = official ? itmapEmbedHtml(day) : itmapLiveDayHtml(day);
+  return screen + itmapDayHtml(dayIndex);
+}
+
+/* 沒有 Embed key 時的一天：真街圖 ＋ 那一天在 Google 地圖的連結。
+   大眾運輸的分段連結留著 —— 底圖畫得出街廓，畫不出幾點幾分有車。 */
+function itmapLiveDayHtml(day) {
+  const link = day.maps_link ? `
+    <a class="itmap-open" href="${day.maps_link}" target="_blank" rel="noopener">
+      ${day.points.length > 1 ? '在 Google 地圖打開這一天' : '在 Google 地圖看這個地方'} ↗</a>` : '';
+  const straight = (day.legs || []).some(leg => !leg.polyline);
+  const transit = (day.transit_legs || []).length ? `
+    <div class="itmap-transit"><b>大眾運輸要一段一段看</b> —— 底圖畫得出街廓，
+      畫不出幾點幾分有車。這幾段可以直接查：
+      ${day.transit_legs.map(l => `<a href="${l.url}" target="_blank" rel="noopener"
+        >${itmapEsc(l.from || '出發')} → ${itmapEsc(l.to || '下一站')}</a>`).join('')}
+    </div>` : '';
+  return `
+    <div class="itmap-live-wrap">
+      <div class="itmap-embed-bar">
+        <span class="itmap-embed-hint">${day.points.length > 1
+          ? '街圖來自 OpenStreetMap；點、順序與路線是這份行程的。'
+          : '這天只排了一個地方，所以是位置圖不是路線圖。'}</span>
+        ${link}
+      </div>
+      ${typeof itlmapContainerHtml === 'function'
+        ? itlmapContainerHtml('day', day.day_index, `Day ${day.day_index} 路線圖`)
+        : ''}
+      ${straight || transit ? `<div class="itmap-note">
+        ${straight ? `虛線是兩點之間的直線示意，不是實際路線 ——
+          要真的路線按上面那一天的「描出實際路線」。` : ''}${transit}
+      </div>` : ''}
+    </div>`;
 }
 
 function itmapSetMode(dayIndex, mode) {
@@ -217,7 +265,13 @@ function itmapDayHtml(dayIndex, opts) {
   const scale = itmapScaleBar(project, W, H);
   // 有 Google 地圖的時候，自繪這張退到列印用：iframe 印不出來（瀏覽器多半印成
   // 空白框），而使用者會把行程印出來帶著走 —— 那份紙上不能沒有圖。
-  const printOnly = !!day.embed_url;
+  //
+  // 但**只有真的框得起來的那種才算數**。keyless 那條網址被 X-Frame-Options 擋掉，
+  // 螢幕上什麼都沒有；這時候還把自繪這張藏起來，等於兩張圖都不見。
+  // 螢幕上現在一定有一張真地圖（官方 Embed 或街圖），所以自繪這張退成列印用：
+  // iframe 與圖磚印出來多半是空白或錯位，而使用者會把行程印出來帶著走。
+  // 真地圖載不到的時候 itlmapFail() 會加上 .fallback 把它放回畫面上。
+  const printOnly = true;
   return `
     <div class="itmap ${big ? 'big' : ''} ${printOnly ? 'print-only' : ''}">
       <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet"
@@ -252,13 +306,76 @@ function itmapScaleBar(project, W, H) {
 
 /* ---------- 整趟一張圖 ----------
    這張圖回答的是「我這十五天到底走了多大的範圍」。十五天疊在同一個點上，
-   在這張圖上看得出來 —— 那正是原本那個 bug 的樣子。 */
+   在這張圖上看得出來 —— 那正是原本那個 bug 的樣子。
 
-function itmapOverviewHtml() {
+   底下的 D1…D17 圖例拿掉了：它跟區域清單講的是同一件事，而十七個色塊排成三行
+   之後，沒有人會去對顏色。顏色的解釋交給區域清單裡的日次徽章（itvAreaHtml），
+   一份就好。 */
+
+/* 區域名字要黏在自己那一團點上，但大阪市中心六個區的重心相差不到十個像素 ——
+   照重心直接畫，六個名字疊成一塊黑漬，這張圖就從「這趟走多遠」變成一個排版錯誤。
+   所以名字先照重心放，疊到的往外推，推遠了就補一條細線指回自己那一團。 */
+
+function itmapDayColor(dayIndex) {
+  const day = itmapDay(dayIndex);
+  const color = (day && day.color) || '';
+  // 這個值會被塞進 style 屬性，所以只放行 hex —— 其他一律當作沒有顏色。
+  return /^#[0-9a-fA-F]{3,8}$/.test(color) ? color : '';
+}
+
+function itmapLabelWidth(text) {
+  // 12px 的字：全形一個字約一個字寬，半形約 0.55 個。量不到真的寬度（還沒進
+  // DOM），但估得夠準，足以判斷兩個名字會不會撞在一起。
+  let w = 0;
+  for (const ch of String(text)) {
+    w += /[\u2e80-\u9fff\uff00-\uffef\u3000-\u303f]/.test(ch) ? 12 : 6.8;
+  }
+  return w;
+}
+
+function itmapPlaceLabels(items, W, H) {
+  const placed = [];
+  const hits = box => placed.some(b =>
+    !(box.x2 < b.x1 - 3 || box.x1 > b.x2 + 3 || box.y2 < b.y1 - 3 || box.y1 > b.y2 + 3));
+  return items.map(item => {
+    const w = itmapLabelWidth(item.name);
+    let spot = null;
+    for (let ring = 0; ring < 12 && !spot; ring++) {
+      const d = ring * 13;
+      const offsets = ring === 0 ? [[0, -13]] : [
+        [0, -13 - d], [0, 17 + d],
+        [w / 2 + 14 + d, -4], [-(w / 2 + 14 + d), -4],
+        [w / 2 + 12 + d * 0.7, -12 - d * 0.7], [-(w / 2 + 12 + d * 0.7), -12 - d * 0.7],
+        [w / 2 + 12 + d * 0.7, 16 + d * 0.7], [-(w / 2 + 12 + d * 0.7), 16 + d * 0.7],
+      ];
+      for (const [dx, dy] of offsets) {
+        const cx = item.x + dx, cy = item.y + dy;
+        const box = { x1: cx - w / 2, x2: cx + w / 2, y1: cy - 11, y2: cy + 4 };
+        // 比例尺在左下角，名字不要壓在它上面。
+        if (box.x1 < 6 || box.x2 > W - 6 || box.y1 < 6 || box.y2 > H - 26) continue;
+        if (hits(box)) continue;
+        spot = { cx, cy, box };
+        break;
+      }
+    }
+    // 真的擠不下就照重心放。疊在一起仍然難看，但比一個名字整個消失好 ——
+    // 消失的那個區域，使用者不會知道它曾經在圖上。
+    if (!spot) {
+      const cx = item.x, cy = item.y - 13;
+      spot = { cx, cy, box: { x1: cx - w / 2, x2: cx + w / 2, y1: cy - 11, y2: cy + 4 } };
+    }
+    placed.push(spot.box);
+    return { name: item.name, x: item.x, y: item.y, cx: spot.cx, cy: spot.cy, box: spot.box };
+  });
+}
+
+function itmapOverviewHtml(opts) {
   if (!_itmap || !_itmap.days.length) return '';
   const all = _itmap.days.flatMap(d => d.points.map(p => ({ ...p, day: d })));
   if (all.length < 2) return '';
-  const W = 720, H = 330, PAD = 40;
+  const legend = !(opts && opts.legend === false);
+  const printOnly = !!(opts && opts.printOnly);
+  const W = 720, H = 340, PAD = 46;
   const project = itmapProjector(all, W, H, PAD);
 
   const trails = _itmap.days.map(day => {
@@ -269,15 +386,18 @@ function itmapOverviewHtml() {
       stroke="${day.color}"></polyline>`;
   }).join('');
 
+  // 同一區的點會疊在一起。描一圈底色的邊，疊起來仍然數得出是幾個點，
+  // 而不是一團看不出內容的色塊。
   const dots = all.map(point => {
     const [x, y] = project(point.lat, point.lon);
     return `<circle class="itmap-dot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}"
-      r="${point.kind === 'anchor' ? 4 : 6}" fill="${point.day.color}">
+      r="${point.kind === 'anchor' ? 3.5 : 5.5}" fill="${point.day.color}">
       <title>Day ${point.day.day_index} ${itmapEsc(point.name)}</title></circle>`;
   }).join('');
 
   // 區域標籤畫在那一區的重心上。名字比點重要 —— 使用者認的是「奈良」，
-  // 不是一團在右下角的圓點。
+  // 不是一團在右下角的圓點。點多的區先挑位置：它是那張圖上比較大的一團，
+  // 名字被推得離自己太遠的代價也比較大。
   const groups = {};
   _itmap.days.forEach(day => {
     const name = (day.area && day.area.name) || null;
@@ -286,25 +406,33 @@ function itmapOverviewHtml() {
       (groups[name] = groups[name] || []).push(p);
     });
   });
-  const labels = Object.entries(groups).map(([name, points]) => {
+  const anchors = Object.entries(groups).map(([name, points]) => {
     const lat = points.reduce((s, p) => s + p.lat, 0) / points.length;
     const lon = points.reduce((s, p) => s + p.lon, 0) / points.length;
     const [x, y] = project(lat, lon);
-    return `<text class="itmap-area" x="${x.toFixed(1)}" y="${(y - 12).toFixed(1)}"
-      text-anchor="middle">${itmapEsc(name)}</text>`;
+    return { name, x, y, weight: points.length };
+  }).sort((a, b) => b.weight - a.weight);
+
+  const labels = itmapPlaceLabels(anchors, W, H).map(l => {
+    const pushed = Math.hypot(l.cx - l.x, l.cy - l.y) > 26;
+    const endY = l.cy > l.y ? l.box.y1 - 2 : l.cy + 5;
+    const leader = pushed ? `<line class="itmap-leader" x1="${l.x.toFixed(1)}"
+      y1="${l.y.toFixed(1)}" x2="${l.cx.toFixed(1)}" y2="${endY.toFixed(1)}"></line>` : '';
+    return `${leader}<text class="itmap-area" x="${l.cx.toFixed(1)}" y="${l.cy.toFixed(1)}"
+      text-anchor="middle">${itmapEsc(l.name)}</text>`;
   }).join('');
 
   return `
-    <div class="itmap overview">
+    <div class="itmap overview ${printOnly ? 'print-only' : ''}">
       <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet"
            role="img" aria-label="整趟行程範圍">
         ${trails}${dots}${labels}${itmapScaleBar(project, W, H)}
       </svg>
-      <div class="itmap-legend">
+      ${legend ? `<div class="itmap-legend">
         ${_itmap.days.filter(d => d.points.length).map(d =>
           `<span class="itmap-daykey"><span class="itmap-key" style="--c:${d.color}"></span>
             D${d.day_index}${d.area && d.area.name ? ` ${itmapEsc(d.area.name)}` : ''}</span>`).join('')}
-      </div>
+      </div>` : ''}
     </div>`;
 }
 

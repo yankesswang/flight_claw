@@ -113,7 +113,7 @@ function flightCard(f, params, label, { canPairStay = false } = {}) {
       <div class="legs">${legs}</div>
       <div class="flight-actions">
         ${f.booking_url ? `<a href="${f.booking_url}" target="_blank" class="btn btn-ghost btn-sm">訂票</a>` : ''}
-        <button class="btn btn-track btn-sm" onclick="prefillTrack('${params.origin}','${params.dest}','${params.date}','${params.ret||''}','${params.cabin}')">＋ 追蹤</button>
+        <button class="btn btn-track btn-sm" onclick="prefillTrack('${params.origin}','${params.dest}','${params.date}','${params.ret||''}','${params.cabin}','${params.stops||'ANY'}')">＋ 追蹤</button>
         ${canPairStay && params.ret ? `<button class="btn btn-primary btn-sm"
           onclick="openSearchFlightStay('${selectionKey}')">選這班・搭配住宿</button>` : ''}
       </div>

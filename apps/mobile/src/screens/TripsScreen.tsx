@@ -1,9 +1,10 @@
+import { Ionicons } from '@expo/vector-icons';
 import React, { useState } from 'react';
 import {
-  Modal, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View,
+  Modal, RefreshControl, ScrollView, StyleSheet, Text, View,
 } from 'react-native';
 import { api, useFetch } from '../api';
-import { Card, Empty, ErrorBox, KV, Loading, PageHead, SectionTitle } from '../components/ui';
+import { Card, Empty, ErrorBox, KV, Loading, PageHead, PressScale, SectionTitle } from '../components/ui';
 import { dateRange, shortDate, twd } from '../format';
 import { color, space } from '../theme';
 
@@ -91,9 +92,9 @@ function TripDetailSheet({ tripId, onClose }: { tripId: string; onClose: () => v
       <View style={{ flex: 1, backgroundColor: color.bg }}>
         <View style={s.sheetHead}>
           <Text style={s.sheetTitle} numberOfLines={1}>{t?.name || '旅程'}</Text>
-          <Pressable onPress={onClose} hitSlop={12}>
+          <PressScale onPress={onClose}>
             <Text style={s.close}>完成</Text>
-          </Pressable>
+          </PressScale>
         </View>
         {loading && !data ? <Loading /> : error && !data ? <ErrorBox message={error} onRetry={refresh} /> : (
           <ScrollView contentContainerStyle={{ paddingTop: space(2), paddingBottom: space(10) }}>
@@ -126,15 +127,17 @@ function TripDetailSheet({ tripId, onClose }: { tripId: string; onClose: () => v
                 </SectionTitle>
                 <Card style={{ paddingVertical: 6 }}>
                   {data!.checklist.map((item) => (
-                    <Pressable
+                    <PressScale
                       key={item.id}
                       onPress={() => toggle(item)}
                       disabled={busy === item.id}
-                      style={({ pressed }) => [s.checkRow, pressed && { opacity: 0.6 }]}
+                      style={s.checkRow}
                     >
-                      <Text style={[s.checkbox, item.done && { color: color.good }]}>
-                        {item.done ? '☑' : '☐'}
-                      </Text>
+                      <Ionicons
+                        name={item.done ? 'checkmark-circle' : 'ellipse-outline'}
+                        size={22}
+                        color={item.done ? color.good : color.faint}
+                      />
                       <View style={{ flex: 1 }}>
                         <Text style={[s.checkLabel, item.done && s.checkDone]}>{item.label}</Text>
                         {item.due_date ? (
@@ -143,7 +146,7 @@ function TripDetailSheet({ tripId, onClose }: { tripId: string; onClose: () => v
                           </Text>
                         ) : null}
                       </View>
-                    </Pressable>
+                    </PressScale>
                   ))}
                 </Card>
               </>
@@ -171,7 +174,7 @@ export default function TripsScreen() {
       >
         <PageHead eyebrow="TRIPS" title="我的旅程" copy="每一趟的倒數、行前清單與費用全貌。" />
         {trips.length === 0 ? (
-          <Empty emoji="🧳" title="還沒有旅程" sub="從追蹤的機票建一趟旅程，行前清單和費用預估會自動長出來。" />
+          <Empty icon="briefcase-outline" title="還沒有旅程" sub="從追蹤的機票建一趟旅程，行前清單和費用預估會自動長出來。" />
         ) : trips.map((t) => <TripCard key={t.id} t={t} onPress={() => setOpenId(t.id)} />)}
       </ScrollView>
       {openId ? <TripDetailSheet tripId={openId} onClose={() => setOpenId(null)} /> : null}
@@ -195,7 +198,6 @@ const s = StyleSheet.create({
   sheetTitle: { color: color.ink, fontSize: 17, fontWeight: '800', flexShrink: 1 },
   close: { color: color.accent, fontSize: 16, fontWeight: '700' },
   checkRow: { flexDirection: 'row', gap: 10, paddingVertical: 10, alignItems: 'flex-start' },
-  checkbox: { fontSize: 20, color: color.faint, lineHeight: 24 },
   checkLabel: { color: color.ink, fontSize: 14.5, fontWeight: '600', lineHeight: 20 },
   checkDone: { color: color.faint, textDecorationLine: 'line-through' },
 });

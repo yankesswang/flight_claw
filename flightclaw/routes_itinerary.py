@@ -19,7 +19,9 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
 try:
-    from . import itinerary, itinerary_agent, itinerary_meals, usage
+    from . import (
+        itinerary, itinerary_agent, itinerary_meals, itinerary_stays, itinerary_versions, usage,
+    )
     from .maps import client as maps_client
     from .maps import places as maps_places
     from .maps import routes as maps_routes
@@ -27,6 +29,8 @@ except ImportError:  # loaded via sys.path, which is how every entry point runs
     import itinerary
     import itinerary_agent
     import itinerary_meals
+    import itinerary_stays
+    import itinerary_versions
     import usage
     from maps import client as maps_client
     from maps import places as maps_places
@@ -46,11 +50,40 @@ def read_itinerary(trip_id: str):
     return data
 
 
+# ---------- 依行程推薦住宿 ----------
+
+@router.get("/api/trips/{trip_id}/itinerary/stay-areas")
+def stay_areas_for_itinerary(trip_id: str):
+    """只分析住哪一區；不查房價、不產生供應商呼叫。"""
+    result = itinerary_stays.analyse(trip_id)
+    if result.get("error"):
+        raise HTTPException(400, result["error"])
+    return result
+
+
+class ItineraryStayRequest(BaseModel):
+    budget_nightly: Optional[float] = None
+    min_rating: Optional[float] = None
+    limit: int = 5
+
+
+@router.post("/api/trips/{trip_id}/itinerary/stay-recommendations")
+def stays_for_itinerary(trip_id: str, req: ItineraryStayRequest):
+    """用已排行程選住宿區，再走既有住宿搜尋與評分流程。"""
+    result = itinerary_stays.recommend(
+        trip_id, budget_nightly=req.budget_nightly,
+        min_rating=req.min_rating, limit=req.limit)
+    if result.get("error"):
+        raise HTTPException(400, result["error"])
+    return result
+
+
 # ---------- 天 ----------
 
 @router.post("/api/trips/{trip_id}/itinerary/rebuild-days")
 def rebuild_days(trip_id: str):
     """依旅程日期重建天數。縮短時多出來的那幾天，項目退回候選池而不是刪掉。"""
+    itinerary_versions.touch(trip_id, "edit")
     return itinerary.rebuild_days(trip_id)
 
 
@@ -69,6 +102,7 @@ class DayPatch(BaseModel):
 
 @router.patch("/api/trips/{trip_id}/itinerary/days/{day_index}")
 def patch_day(trip_id: str, day_index: int, req: DayPatch):
+    itinerary_versions.touch(trip_id, "edit")
     updated = itinerary.update_day(
         trip_id, day_index, **{k: v for k, v in req.model_dump().items() if v is not None})
     if updated is None:
@@ -95,6 +129,7 @@ class ItemRequest(BaseModel):
 
 @router.post("/api/trips/{trip_id}/itinerary/items", status_code=201)
 def add_item(trip_id: str, req: ItemRequest):
+    itinerary_versions.touch(trip_id, "edit")
     # 沒帶座標的新增會去 Google 查一次地點，所以這裡也要歸戶。
     with usage.attribute("itinerary", trip_id):
         created = itinerary.add_item(
@@ -126,6 +161,9 @@ class ItemPatch(BaseModel):
 
 @router.patch("/api/trips/itinerary/items/{item_id}")
 def patch_item(item_id: int, req: ItemPatch):
+    trip_id = itinerary_versions.item_trip_id(item_id)
+    if trip_id:
+        itinerary_versions.touch(trip_id, "edit")
     updated = itinerary.update_item(
         item_id, **{k: v for k, v in req.model_dump().items() if v is not None})
     if updated is None:
@@ -141,6 +179,9 @@ class MoveRequest(BaseModel):
 @router.post("/api/trips/itinerary/items/{item_id}/move")
 def move_item(item_id: int, req: MoveRequest):
     """換一天，或換位置。day_index 給 null 代表退回候選池。"""
+    trip_id = itinerary_versions.item_trip_id(item_id)
+    if trip_id:
+        itinerary_versions.touch(trip_id, "edit")
     moved = itinerary.move_item(item_id, req.day_index, req.sort_order)
     if moved is None:
         raise HTTPException(404, "找不到這個項目")
@@ -149,6 +190,9 @@ def move_item(item_id: int, req: MoveRequest):
 
 @router.delete("/api/trips/itinerary/items/{item_id}")
 def remove_item(item_id: int):
+    trip_id = itinerary_versions.item_trip_id(item_id)
+    if trip_id:
+        itinerary_versions.touch(trip_id, "edit")
     if not itinerary.delete_item(item_id):
         raise HTTPException(404, "找不到這個項目")
     return {"deleted": item_id}
@@ -164,6 +208,7 @@ class ReorderRequest(BaseModel):
 def reorder(trip_id: str, day_index: int, req: ReorderRequest):
     """使用者拖出來的順序。時間重算，但**順序照他排的** —— 見 schedule_day 的
     optimise 參數：這裡用 True 會讓拖拉變成一個彈回去的假功能。"""
+    itinerary_versions.touch(trip_id, "edit")
     with usage.attribute("itinerary", trip_id):
         itinerary.reorder_day(trip_id, day_index, req.item_ids)
         return itinerary.schedule_day(trip_id, day_index, optimise=False) or {}
@@ -172,6 +217,7 @@ def reorder(trip_id: str, day_index: int, req: ReorderRequest):
 @router.post("/api/trips/{trip_id}/itinerary/days/{day_index}/schedule")
 def schedule_one(trip_id: str, day_index: int, optimise: bool = True):
     """optimise=false：只重算時間，不動順序（改了停留時間、加減一個點之後用這個）。"""
+    itinerary_versions.touch(trip_id, "edit")
     with usage.attribute("itinerary", trip_id):
         result = itinerary.schedule_day(trip_id, day_index, optimise=optimise)
     if result is None:
@@ -181,7 +227,11 @@ def schedule_one(trip_id: str, day_index: int, optimise: bool = True):
 
 @router.post("/api/trips/{trip_id}/itinerary/schedule")
 def schedule_all(trip_id: str, optimise: bool = True):
-    with usage.attribute("itinerary", trip_id):
+    """一次改掉每一天的順序與時間，跟 generate 一樣是「一鍵動全部」等級的
+    動作，所以走 `checkpoint()`：動作前先幫使用者手動編輯留一版，動作本身
+    自己是獨立一版，而不是被吸進使用者剛好開著的那段編輯裡。"""
+    with itinerary_versions.checkpoint(trip_id, "agent_schedule"), \
+            usage.attribute("itinerary", trip_id):
         return itinerary.schedule_all(trip_id, optimise=optimise)
 
 
@@ -223,6 +273,8 @@ class MealOptionsRequest(BaseModel):
     slot: Optional[str] = None
     limit: int = 4
     preferences: str = ""
+    # 連已經排好的那幾餐也給選項 —— 「提供選項，而不是只推薦一家」對它們一樣成立。
+    include_filled: bool = False
 
 
 @router.post("/api/trips/{trip_id}/itinerary/meal-options")
@@ -236,21 +288,51 @@ def meal_options(trip_id: str, req: MealOptionsRequest):
     """
     return itinerary_meals.options(
         trip_id, day_index=req.day_index, slot=req.slot,
-        limit=req.limit, preferences=req.preferences)
+        limit=req.limit, preferences=req.preferences,
+        include_filled=req.include_filled)
+
+
+class TabelogDetailRequest(BaseModel):
+    url: str
+
+
+@router.post("/api/itinerary/tabelog-detail")
+def tabelog_detail(req: TabelogDetailRequest):
+    """一家店在食べログ 上的詳情：口コミ（什麼好吃）與注意事項（予約／付款／定休日），
+    附中文層（`zh`）。
+
+    不掛在 trip 底下 —— 詳情是店的屬性，不是行程的。**使用者點開那一家才呼叫**
+    （幾十家全抓一輪是幾十次對別人伺服器的請求），抓過存 30 天，重看免費。
+    抓取本身不計費；中文層是一次 LLM 翻譯（`itinerary.tabelog_zh`，花費頁拆得出來），
+    一家店只付一次，翻不了就回日文原文 —— 翻譯是加分項，不是相依。
+    """
+    result = itinerary_meals.detail_with_zh(
+        req.url, llm_json=itinerary_agent._llm_json)
+    if not result:
+        raise HTTPException(
+            502, "食べログ詳情抓不到 —— 稍後再試，或直接開店家頁看。")
+    return result
 
 
 class MealPickRequest(BaseModel):
     day_index: int
     slot: str
-    place_id: str
+    # 二選一：Google 候選給 place_id（0 次呼叫），食べログ 榜單上的店給 query
+    # （要一次搜尋去換座標，因為食べログ 不給座標而排程需要）。
+    place_id: Optional[str] = None
+    query: Optional[str] = None
     dwell_min: Optional[int] = None
 
 
 @router.post("/api/trips/{trip_id}/itinerary/meal-options/pick", status_code=201)
 def pick_meal(trip_id: str, req: MealPickRequest):
     """使用者選了一家。0 次計費呼叫 —— 整包資料在搜尋那一步已經進了快取。"""
+    itinerary_versions.touch(trip_id, "edit")
+    if not req.place_id and not req.query:
+        raise HTTPException(400, "要給 place_id 或 query 其中一個")
     result = itinerary_meals.pick(trip_id, req.day_index, req.slot,
-                                  req.place_id, dwell_min=req.dwell_min)
+                                  req.place_id, dwell_min=req.dwell_min,
+                                  query=req.query)
     if result.get("error"):
         raise HTTPException(400, result["error"])
     return result
@@ -323,6 +405,7 @@ class AddFromPlaceRequest(BaseModel):
 @router.post("/api/trips/{trip_id}/itinerary/items/from-place", status_code=201)
 def add_from_place(trip_id: str, req: AddFromPlaceRequest):
     """把搜尋結果加進行程。座標與營業時間一起帶進來 —— 這正是手貼座標會漏掉的東西。"""
+    itinerary_versions.touch(trip_id, "edit")
     # 從搜尋快取拿，不再打 Place Details（這個連線拿不到，見 maps/places.py）。
     # 所以加入一個地點是 **0 次計費呼叫** —— 該付的錢在搜尋那一步已經付過了。
     place = maps_places.details(req.place_id, trip_id=trip_id)
@@ -397,15 +480,68 @@ def generate_itinerary(trip_id: str, req: GenerateRequest):
 
     模型輸出的是**搜尋詞**，不是行程：搜尋詞餵給 Google，回來的是真實座標與真實
     營業時間，再交給排程器。模型寫的任何時間都不會變成使用者看到的時間。
+
+    `overwrite=True` 會刪掉使用者手排過的東西，是這個功能唯一真正危險的動作
+    （DESIGN 第 11a 節那個「AI 重排一次把整份行程洗掉、畫面卻全綠」的事故就是
+    在這條路上發生的）。`checkpoint()` 在動作前後各留一版：按下去之前的手動
+    編輯先封成它自己的一版，這次生成不管成功、部分成功還是失敗，結束時都會
+    留下一個「回到按下『幫我排』之前」的一鍵復原點。
     """
     # 一次生成會打 LLM 好幾次、Google 幾十次，是全站最貴的單一動作。歸戶到
     # trip_id 之後，「這趟京都排了三次花了多少」在花費頁上是一列，不是要自己
     # 從時間戳去猜。
     try:
-        with usage.attribute("itinerary", trip_id):
+        with itinerary_versions.checkpoint(trip_id, "agent_generate"), \
+                usage.attribute("itinerary", trip_id):
             return itinerary_agent.generate(
                 trip_id, preferences=req.preferences,
                 places_per_day=req.places_per_day, pace=req.pace,
                 overwrite=req.overwrite)
     except itinerary_agent.GenerateError as exc:
         raise HTTPException(400, str(exc))
+
+
+# ---------- 版本（像 git 一樣可以回頭） ----------
+#
+# 版本的邊界不是一次 API 呼叫，是一段編輯累積下來的結果 —— 見
+# itinerary_versions.py 開頭那段對照表。這裡只是把它接成端點：讀歷史、
+# 手動封版、回到某一版（整趟或只回一天）。
+
+@router.get("/api/trips/{trip_id}/itinerary/versions")
+def read_versions(trip_id: str):
+    """`git log`：這個 trip 的版本，新到舊，含目前開著（尚未封版）的那一筆。"""
+    return {"versions": itinerary_versions.list_versions(trip_id)}
+
+
+@router.get("/api/trips/{trip_id}/itinerary/versions/{seq}")
+def read_version(trip_id: str, seq: int):
+    """單一版本的完整快照，給唯讀預覽用 —— 展示模式沒有任何會改資料的按鈕，
+    拿它渲染歷史版本是天生唯讀的。"""
+    data = itinerary_versions.get_version(trip_id, seq)
+    if data is None:
+        raise HTTPException(404, "找不到這個版本")
+    return data
+
+
+@router.post("/api/trips/{trip_id}/itinerary/versions/seal")
+def seal_version(trip_id: str):
+    """使用者明講「完成編輯」。沒有開著的編輯時回 `{"sealed": null}` ——
+    沒有東西可封不是錯誤。"""
+    return {"sealed": itinerary_versions.seal(trip_id)}
+
+
+class RevertRequest(BaseModel):
+    # 給的話只復原那一天，其他天不動 —— 對應 `git checkout <commit> -- <path>`。
+    day_index: Optional[int] = None
+
+
+@router.post("/api/trips/{trip_id}/itinerary/versions/{seq}/revert")
+def revert_version(trip_id: str, seq: int, req: RevertRequest):
+    """`git revert` 語意：長出新的一版指向目標，歷史不倒退改寫。
+
+    使用者還沒封版的編輯不會被默默蓋掉 —— 復原前一定先幫它封成它自己的一版。
+    """
+    result = itinerary_versions.revert(trip_id, seq, day_index=req.day_index)
+    if result is None:
+        raise HTTPException(404, "找不到這個版本")
+    return result

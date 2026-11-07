@@ -293,5 +293,53 @@ class SchedulerUsesRealTimes(MapsBase):
         self.assertEqual(result["totals"]["basis"], "google")
 
 
+class TheEnvelope(unittest.TestCase):
+    """Composio 上游掛掉也回 HTTP 200，真正的裁決在信封裡 ——
+    **而沒有裁決的信封是失敗，不是成功。**
+
+    這條的代價是實付的：2026-08-28 一趟大阪 17 天送了 300 次 searchText，
+    每一次都解碼成 `{}`、每一次都記成 `ok=1`、每一個地點都變成「Google 查無」，
+    最後交出一份空行程並標成完成。原因就是這裡的預設值是 True。
+    """
+
+    def test_a_normal_envelope_still_decodes(self):
+        self.assertEqual(
+            client._decode({"successful": True, "data": {"places": [1]}}),
+            {"places": [1]})
+
+    def test_an_upstream_failure_is_raised(self):
+        with self.assertRaises(client.MapsError):
+            client._decode({"successful": False, "data": {"message": "nope"}})
+
+    def test_a_bad_status_code_is_raised(self):
+        with self.assertRaises(client.MapsError):
+            client._decode({"status_code": 403, "data": {}})
+
+    def test_an_envelope_with_no_verdict_is_not_assumed_successful(self):
+        """沒有 successful／status_code／data —— 這不是 Composio 的回應格式。
+
+        讀成「上游回了空結果」是猜，而猜錯的代價是使用者拿到一份空行程，
+        還以為是自己選的目的地太冷門。
+        """
+        with self.assertRaises(client.MapsError) as caught:
+            client._decode({"detail": "invalid api key"})
+        self.assertIn("看不出成功或失敗", str(caught.exception))
+
+    def test_an_error_inside_a_successful_envelope_is_still_an_error(self):
+        with self.assertRaises(client.MapsError) as caught:
+            client._decode({"successful": True,
+                            "data": {"error": {"message": "PERMISSION_DENIED"}}})
+        self.assertIn("PERMISSION_DENIED", str(caught.exception))
+
+    def test_a_bare_array_still_decodes(self):
+        """computeRouteMatrix 回裸陣列 —— 這條路不准被新的守門員擋掉。"""
+        self.assertEqual(client._decode({"items": [{"originIndex": 0}]}),
+                         {"items": [{"originIndex": 0}]})
+
+    def test_no_results_is_not_an_error(self):
+        """真的查無就是查無 —— 空的 places 是合法答案，不准變成例外。"""
+        self.assertEqual(client._decode({"successful": True, "data": {}}), {})
+
+
 if __name__ == "__main__":
     unittest.main()

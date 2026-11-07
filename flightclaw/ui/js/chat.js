@@ -241,6 +241,12 @@
       if (data.mutated && typeof loadTracked === 'function') {
         try { loadTracked(); } catch (e) {}
       }
+      // 行程工具與 UI 編輯器共用同一份資料。聊天改完目前打開的旅程後，
+      // 直接重抓後端結果，使用者不用關掉面板或手動重新整理才看得到。
+      if (data.mutated && typeof loadItinerary === 'function'
+          && typeof _itinTrip !== 'undefined' && _itinTrip) {
+        try { await loadItinerary(_itinTrip); } catch (e) {}
+      }
     } catch (e) {
       hist.push({ role: 'assistant', content: '⚠️ ' + (e.message || '連線失敗'), error: true });
     }
@@ -448,10 +454,16 @@
     if (fold) fold.open = !(cfg && cfg.api_key_set);
   };
 
-  window.openChatPanel = function () {
+  window.openChatPanel = async function (prefill = '', sendNow = false) {
     panel.hidden = false;
-    loadAll(); renderAll();
+    await loadAll();
+    if (prefill) {
+      input.value = prefill;
+      input.dispatchEvent(new Event('input'));
+    }
+    renderAll();
     input.focus();
+    if (prefill && sendNow) await submit(prefill);
   };
 
   window.clearAssistantLog = async function () {

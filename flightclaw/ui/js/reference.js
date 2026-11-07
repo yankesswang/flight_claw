@@ -3,18 +3,19 @@ const AIRPORT_NAMES = {
   // 北海道
   CTS:'札幌（新千歲）', HKD:'函館', AKJ:'旭川',
   // 東北
-  SDJ:'仙台', HNA:'花卷', AXT:'秋田', FKS:'福島',
+  SDJ:'仙台', HNA:'花卷', AXT:'秋田', FKS:'福島', AOJ:'青森',
   // 關東
   NRT:'東京（成田）', HND:'東京（羽田）', IBR:'茨城',
   // 中部／北陸
   NGO:'名古屋（中部）', KMQ:'小松（石川）', KIJ:'新潟',
   // 關西／中國／四國
-  KIX:'大阪（關西）', ITM:'大阪（伊丹）', OKJ:'岡山', KCZ:'高知',
+  KIX:'大阪（關西）', ITM:'大阪（伊丹）', UKB:'神戶', OKJ:'岡山', KCZ:'高知',
   HIJ:'廣島', TAK:'高松', MYJ:'松山（愛媛）',
   YGJ:'米子（鳥取）', TKS:'德島', TTJ:'鳥取', IZO:'出雲',
   // 九州／沖繩
   FUK:'福岡', HSG:'佐賀', KMI:'宮崎', KMJ:'熊本',
-  OIT:'大分', KOJ:'鹿兒島', OKA:'沖繩（那霸）',
+  OIT:'大分', KOJ:'鹿兒島', KKJ:'北九州',
+  OKA:'沖繩（那霸）', ISG:'石垣島', SHI:'宮古（下地島）',
   TOY:'富山',
   // 韓國
   ICN:'首爾（仁川）', GMP:'首爾（金浦）', PUS:'釜山', CJU:'濟州',
@@ -118,26 +119,50 @@ const AIRLINE_NAMES = {
   ZE: '易斯達航空',
 };
 
+// 廉價航空（LCC）。Key 是航班資料實際帶的英文顯示名（fli enum .value），
+// 和後端 flightclaw/airlines.py 的 AIRLINE_LCC 同一份清單，維護時兩邊一起改。
+const AIRLINE_LCC = new Set([
+  'Tigerair Taiwan',
+  'Peach Aviation', 'Jetstar Japan', 'Zipair', 'Spring Airlines Japan',
+  'Skymark Airlines', 'Solaseed Air', 'Air Japan',
+  'Jeju Air', 'Jin Air', "T'way Air", 'Air Busan', 'Air Seoul',
+  'Eastar Jet', 'Air Premia',
+  'Hong Kong Express Airways', 'Greater Bay Airlines',
+  'Spring Airlines', 'China United Airlines',
+  'Scoot', 'Jetstar Asia Airways', 'Jetstar', 'Jetstar Pacific Airlines',
+  'VietJet Air', 'Thai Vietjet Air', 'Thai Lion Air', 'Lion Air',
+  'Nok Air', 'NokScoot', 'AirAsia', 'AirAsia X', 'Thai AirAsia',
+  'Thai AirAsia X', 'AirAsia Philippines', 'Indonesia AirAsia',
+  'Batik Air', 'Cebu Pacific',
+  'Norse Atlantic Airways', 'French Bee',
+  'WestJet', 'Tigerair Australia',
+  'IndiGo',
+]);
+
+function isLcc(raw) {
+  return !!raw && AIRLINE_LCC.has(String(raw).trim());
+}
+
 function airportName(code) {
   return AIRPORT_NAMES[code] ? `${AIRPORT_NAMES[code]}（${code}）` : code;
 }
 
 function airlineLabel(raw) {
   if (!raw) return '—';
+  const lccTag = isLcc(raw) ? ' <span class="tag lcc">廉航</span>' : '';
   const code = String(raw).toUpperCase().trim();
-  if (AIRLINE_NAMES[code]) return `${AIRLINE_NAMES[code]}（${code}）`;
-  return raw;
+  if (AIRLINE_NAMES[code]) return `${AIRLINE_NAMES[code]}（${code}）${lccTag}`;
+  return `${raw}${lccTag}`;
 }
 
 // ---- Shared region / month helpers ----
-const REGION_JP_HOKKAIDO = new Set(['CTS','HKD','AKJ']);
-const REGION_JP_TOHOKU   = new Set(['SDJ','HNA','AXT','FKS']);
+const REGION_JP_HOKKAIDO_TOHOKU = new Set(['CTS','HKD','AKJ','SDJ','HNA','AXT','FKS','AOJ']);
 const REGION_JP_KANTO    = new Set(['NRT','HND','IBR']);
 const REGION_JP_CHUBU    = new Set(['NGO','KMQ','KIJ','TOY','FSZ']);
-const REGION_JP_KANSAI   = new Set(['KIX','ITM']);
+const REGION_JP_KANSAI   = new Set(['KIX','ITM','UKB']);
 const REGION_JP_CHUGOKU  = new Set(['HIJ','OKJ','KCZ','TAK','MYJ','YGJ','TKS','TTJ','IZO']);
-const REGION_JP_KYUSHU   = new Set(['FUK','HSG','KMI','KMJ','OIT','KOJ']);
-const REGION_JP_OKINAWA  = new Set(['OKA']);
+const REGION_JP_KYUSHU   = new Set(['FUK','HSG','KMI','KMJ','OIT','KOJ','KKJ']);
+const REGION_JP_OKINAWA  = new Set(['OKA','ISG','SHI']);
 const REGION_KR = new Set(['ICN','GMP','PUS','CJU','TAE','RSU','WJU','KWJ','HIN','USN','MWX']);
 const REGION_WEST_EU = new Set(['LHR','LGW','MAN','EDI','DUB','CDG','ORY','NCE','LYS','AMS','BRU','LUX','FRA','MUC','BER','DUS','HAM','STR','NUE','ZRH','GVA','VIE']);
 const REGION_NORTH_EU = new Set(['CPH','BLL','ARN','GOT','OSL','BGO','SVG','TRD','TOS','HEL','KEF']);
@@ -153,30 +178,37 @@ const REGION_OCEANIA = new Set(['SYD','MEL','BNE','AKL']);
 const REGION_LATAM = new Set(['GRU','GIG','SCL','LIM','MEX','CUN','BOG','EZE','PTY']);
 const REGION_AFRICA = new Set(['CAI','JNB','CPT','NBO','CMN','ADD','LOS']);
 
+// 單一權威清單：細分類（label／所屬洲別／順序）只在這裡定義一次，getRegion()、
+// getContinent() 都從這裡衍生。以前 label 字串在 getRegion() 和 getContinent()
+// 各寫一份，兩邊各自增修機場很容易漏掉一邊而不同步（這正是新增青森／石垣島／
+// 北九州／宮古下地島／神戶時發生的事）。
+const REGION_DEFS = [
+  { continent: '東北亞', codes: REGION_JP_HOKKAIDO_TOHOKU, label: '日本 北海道／東北' },
+  { continent: '東北亞', codes: REGION_JP_KANTO,    label: '日本 關東（東京）' },
+  { continent: '東北亞', codes: REGION_JP_CHUBU,    label: '日本 中部／北陸' },
+  { continent: '東北亞', codes: REGION_JP_KANSAI,   label: '日本 關西（大阪／神戶）' },
+  { continent: '東北亞', codes: REGION_JP_CHUGOKU,  label: '日本 中國・四國' },
+  { continent: '東北亞', codes: REGION_JP_KYUSHU,   label: '日本 九州' },
+  { continent: '東北亞', codes: REGION_JP_OKINAWA,  label: '日本 沖繩' },
+  { continent: '東北亞', codes: REGION_KR,          label: '韓國' },
+  { continent: '歐洲',   codes: REGION_WEST_EU,     label: '歐洲 西歐／中歐' },
+  { continent: '歐洲',   codes: REGION_NORTH_EU,    label: '歐洲 北歐' },
+  { continent: '歐洲',   codes: REGION_SOUTH_EU,    label: '歐洲 南歐／地中海' },
+  { continent: '歐洲',   codes: REGION_EAST_EU,     label: '歐洲 東歐／中東歐' },
+  { continent: '歐洲',   codes: REGION_BALKANS,     label: '歐洲 巴爾幹' },
+  { continent: '歐洲',   codes: REGION_BALTICS,     label: '歐洲 波羅的海三國' },
+  { continent: '東南亞', codes: REGION_SEA,         label: '東南亞' },
+  { continent: '東南亞', codes: REGION_SOUTH_ASIA,  label: '南亞' },
+  { continent: '東南亞', codes: REGION_MIDEAST,     label: '中東' },
+  { continent: '美洲',   codes: REGION_NORTH_AMERICA, label: '北美' },
+  { continent: '大洋洲', codes: REGION_OCEANIA,     label: '大洋洲' },
+  { continent: '美洲',   codes: REGION_LATAM,       label: '中南美洲' },
+  { continent: '非洲',   codes: REGION_AFRICA,      label: '非洲' },
+];
+
 function getRegion(dest) {
-  if (REGION_JP_HOKKAIDO.has(dest)) return { label: '日本 北海道', order: 1 };
-  if (REGION_JP_TOHOKU.has(dest))   return { label: '日本 東北', order: 2 };
-  if (REGION_JP_KANTO.has(dest))    return { label: '日本 關東（東京）', order: 3 };
-  if (REGION_JP_CHUBU.has(dest))    return { label: '日本 中部／北陸', order: 4 };
-  if (REGION_JP_KANSAI.has(dest))   return { label: '日本 關西（大阪）', order: 5 };
-  if (REGION_JP_CHUGOKU.has(dest))  return { label: '日本 中國・四國', order: 6 };
-  if (REGION_JP_KYUSHU.has(dest))   return { label: '日本 九州', order: 7 };
-  if (REGION_JP_OKINAWA.has(dest))  return { label: '日本 沖繩', order: 8 };
-  if (REGION_KR.has(dest))          return { label: '韓國', order: 9 };
-  if (REGION_WEST_EU.has(dest))     return { label: '歐洲 西歐／中歐', order: 10 };
-  if (REGION_NORTH_EU.has(dest))    return { label: '歐洲 北歐', order: 11 };
-  if (REGION_SOUTH_EU.has(dest))    return { label: '歐洲 南歐／地中海', order: 12 };
-  if (REGION_EAST_EU.has(dest))     return { label: '歐洲 東歐／中東歐', order: 13 };
-  if (REGION_BALKANS.has(dest))     return { label: '歐洲 巴爾幹', order: 14 };
-  if (REGION_BALTICS.has(dest))     return { label: '歐洲 波羅的海三國', order: 15 };
-  if (REGION_SEA.has(dest))         return { label: '東南亞', order: 16 };
-  if (REGION_SOUTH_ASIA.has(dest))  return { label: '南亞', order: 17 };
-  if (REGION_MIDEAST.has(dest))     return { label: '中東', order: 18 };
-  if (REGION_NORTH_AMERICA.has(dest)) return { label: '北美', order: 19 };
-  if (REGION_OCEANIA.has(dest))     return { label: '大洋洲', order: 20 };
-  if (REGION_LATAM.has(dest))       return { label: '中南美洲', order: 21 };
-  if (REGION_AFRICA.has(dest))      return { label: '非洲', order: 22 };
-  return { label: '其他地區', order: 99 };
+  const i = REGION_DEFS.findIndex(d => d.codes.has(dest));
+  return i === -1 ? { label: '其他地區', order: 99 } : { label: REGION_DEFS[i].label, order: i + 1 };
 }
 
 function tripAirport(f) {
@@ -190,20 +222,9 @@ function getMonth(dateStr) {
   return `${d.getFullYear()}年${d.getMonth() + 1}月`;
 }
 
-// Coarse continent bucket for the 我的追蹤 filter bar.
-const REGION_JP_ALL = [REGION_JP_HOKKAIDO, REGION_JP_TOHOKU, REGION_JP_KANTO, REGION_JP_CHUBU,
-  REGION_JP_KANSAI, REGION_JP_CHUGOKU, REGION_JP_KYUSHU, REGION_JP_OKINAWA];
-const REGION_EU_ALL = [REGION_WEST_EU, REGION_NORTH_EU, REGION_SOUTH_EU, REGION_EAST_EU,
-  REGION_BALKANS, REGION_BALTICS];
 const CONTINENT_ORDER = ['東北亞','東南亞','歐洲','美洲','大洋洲','非洲','其他'];
 
 function getContinent(dest) {
-  if (REGION_JP_ALL.some(s => s.has(dest)) || REGION_KR.has(dest)) return '東北亞';
-  // 南亞／中東併入東南亞這個大桶
-  if (REGION_SEA.has(dest) || REGION_SOUTH_ASIA.has(dest) || REGION_MIDEAST.has(dest)) return '東南亞';
-  if (REGION_EU_ALL.some(s => s.has(dest))) return '歐洲';
-  if (REGION_NORTH_AMERICA.has(dest) || REGION_LATAM.has(dest)) return '美洲';
-  if (REGION_OCEANIA.has(dest)) return '大洋洲';
-  if (REGION_AFRICA.has(dest)) return '非洲';
-  return '其他';
+  const def = REGION_DEFS.find(d => d.codes.has(dest));
+  return def ? def.continent : '其他';
 }

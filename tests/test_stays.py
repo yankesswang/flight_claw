@@ -509,3 +509,233 @@ class DigestAllocation(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NameSearch(unittest.TestCase):
+    """指名搜尋：使用者已經說了是哪一間，功能就不能把那一間濾掉。
+
+    城市搜尋要從幾十間裡挑，所以預算與評分是必要的減法。指名搜尋只有一個答案：
+    把它以「9,000 超過每晚 4,500 預算」為由排掉，畫面上就變成查無此飯店 ——
+    那是錯的訊息，而且是使用者最不可能懷疑的一種錯（他會以為飯店客滿）。
+    """
+
+    NAMED = "KyoStay 伊呂波・東山本館"
+
+    class _Provider:
+        """只回固定結果的假來源。真的那支去問 Booking，這裡要測的是它外面那一圈。"""
+
+        name = "fake"
+        capabilities = {providers.NAME_SEARCH, providers.PROPERTY_QUOTE}
+
+        def __init__(self, pairs):
+            self.pairs = pairs
+            self.queries = []
+
+        def configured(self):
+            return True
+
+        def search_by_name(self, query, city_code, checkin, nights, adults,
+                           limit=12, currency="TWD"):
+            self.queries.append(query)
+            return self.pairs
+
+        def city_band(self, *a, **kw):  # 指名搜尋不該碰這個
+            raise AssertionError("指名搜尋不應該為了價格帶再掃一次城市")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.db = TempDatabase("flightclaw-stay-name-")
+        cls.db.start()
+        cities.refresh()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.db.stop()
+        cities.refresh()
+
+    def _pair(self, name, price, *, slug, rating=8.6, stars=4.0):
+        prop = providers.Property(
+            provider="fake", provider_id=slug, name=name, city_code="UKY",
+            stars=stars, rating=rating, review_count=800,
+            deep_link=f"https://example.test/{slug}")
+        quote = providers.Quote(
+            property_id=prop.id, price=price, total=price * 4, currency="TWD",
+            provider="fake", room_type="雙人房", tax_included=True,
+            refundable=True, free_cancel_until="2027-02-01", breakfast=False)
+        return prop, quote
+
+    def _search(self, pairs, query="Kyostay Iroha 東山"):
+        provider = self._Provider(pairs)
+        with patch.object(stay_scan, "_provider_for", return_value=provider):
+            payload = stay_scan.search_by_name(query, "UKY", "2027-02-05", 4,
+                                               adults=2, limit=9)
+        return provider, payload
+
+    def test_named_hotel_survives_a_budget_it_breaks(self):
+        """每晚 9,000 遠超預設的 4,500 上限，但他問的就是這間。"""
+        pairs = [self._pair("京都站前商務旅館", 2400, slug="near-1"),
+                 self._pair(self.NAMED, 9000, slug="iroha")]
+        _, payload = self._search(pairs)
+        self.assertEqual(payload["results"][0]["property"]["name"], self.NAMED)
+        self.assertEqual(payload["matched"], 1)
+        self.assertEqual(payload["rejected_count"], 0)
+
+    def test_name_match_survives_spacing_and_punctuation(self):
+        """「Kyostay Iroha 東山」對上「KyoStay 伊呂波・東山本館」：差的是空白、中點、大小寫。"""
+        self.assertGreaterEqual(
+            stay_scan.name_match_score("Kyostay Iroha 東山", self.NAMED),
+            stay_scan.NAME_MATCH_FLOOR)
+        self.assertLess(
+            stay_scan.name_match_score("東橫INN 大阪", self.NAMED),
+            stay_scan.NAME_MATCH_FLOOR)
+
+    def test_generic_words_are_not_a_match(self):
+        """實測 2026-09-04：查「Hotel Granvia Kyoto」，Booking 回的是別家旅館，
+        而 hotel／kyoto 這兩個字讓它們每一間都算「名稱符合」——那是最糟的答案，
+        因為使用者看到的是三張寫著「名稱符合你搜尋的」的卡片。"""
+        city = stay_scan._city_tokens("UKY")
+        self.assertLess(
+            stay_scan.name_match_score("Hotel Granvia Kyoto",
+                                       "Hotel Route Inn Kyoto Kameoka Ekimae", city),
+            stay_scan.NAME_MATCH_FLOOR)
+        self.assertGreaterEqual(
+            stay_scan.name_match_score("Hotel Granvia Kyoto",
+                                       "Hotel Granvia Kyoto", city),
+            stay_scan.NAME_MATCH_FLOOR)
+
+    def test_no_match_is_reported_not_disguised(self):
+        """一間都沒對上時仍然列出來源回的東西，但 matched=0 要說得出口。
+
+        安靜地把鄰近飯店當成使用者要的那間，是這個功能最糟的失敗方式。
+        """
+        pairs = [self._pair("京都站前商務旅館", 2400, slug="near-1")]
+        _, payload = self._search(pairs, query="根本不存在飯店")
+        self.assertEqual(payload["matched"], 0)
+        self.assertEqual(len(payload["results"]), 1)
+
+    def test_provider_ranking_survives_when_nothing_matched(self):
+        """一間都沒對上時，來源的第一張卡就是它對這個名字的答案 —— 不能被價格重排掉。
+
+        實測 2026-09-04：查英文「Hotel Granvia Kyoto」，zh-tw 頁回的第一張卡是
+        「京都格蘭比亞大酒店」，同一間飯店，逐字比對永遠 0 分。把它按價格排到
+        第三個，等於把來源唯一有用的訊號丟掉。
+        """
+        pairs = [self._pair("京都格蘭比亞大酒店", 11000, slug="granvia"),
+                 self._pair("便宜商務旅館", 1800, slug="cheap")]
+        _, payload = self._search(pairs, query="Hotel Granvia Kyoto")
+        self.assertEqual(payload["matched"], 0)
+        self.assertEqual(payload["provider_pick"], "京都格蘭比亞大酒店")
+        self.assertEqual(payload["results"][0]["property"]["name"], "京都格蘭比亞大酒店")
+
+    def test_city_name_is_not_appended_twice(self):
+        """城市補在關鍵字後面是來源的事；scan 這層原字送出去。"""
+        provider, _ = self._search([self._pair(self.NAMED, 5000, slug="iroha")])
+        self.assertEqual(provider.queries, ["Kyostay Iroha 東山"])
+
+    def test_band_is_reused_not_refetched(self):
+        """一次渲染 30–60 秒，不為了「這間貴不貴」再掃一次整座城市。"""
+        stored = store.record_band(providers.build_band(
+            "UKY", "2027-02-05", 4, 2, store.DEFAULT_TIER,
+            [2000 + i * 100 for i in range(20)], currency="TWD", provider="fake"))
+        _, payload = self._search([self._pair(self.NAMED, 5000, slug="iroha")])
+        self.assertEqual(payload["band"]["p50"], stored["p50"])
+        self.assertTrue(payload["band_used"])
+
+    def test_quote_is_stored_so_the_hotel_can_be_tracked(self):
+        """指名搜尋要留下物件與報價，否則「＋追蹤這間」按下去沒有基準可比。"""
+        self._search([self._pair(self.NAMED, 5000, slug="iroha")])
+        self.assertIsNotNone(store.get_property("fake:iroha"))
+        self.assertIsNotNone(store.latest_quote("fake:iroha", "2027-02-05", 4, 2))
+
+
+class KnownPropertyShortcut(unittest.TestCase):
+    """認得的那間直接開房價頁，不讓來源的搜尋框重猜一次。
+
+    這條路是實測逼出來的：Booking 的 `ss` 對中文飯店名幾乎認不出來，而這個工具
+    存下來的名字正好都是中文。已經在庫裡的物件有 provider_id，可以直接問那一頁。
+    """
+
+    class _Provider:
+        name = "fake"
+        capabilities = {providers.NAME_SEARCH, providers.PROPERTY_QUOTE}
+
+        def __init__(self):
+            self.searched = []
+            self.quoted = []
+
+        def configured(self):
+            return True
+
+        def search_by_name(self, query, city_code, checkin, nights, adults,
+                           limit=12, currency="TWD"):
+            self.searched.append(query)
+            return []
+
+        def property_quote(self, provider_id, checkin, nights, adults, rooms=1,
+                           currency="TWD"):
+            self.quoted.append(provider_id)
+            return providers.Quote(
+                property_id=f"fake:{provider_id}", price=5200, total=20800,
+                currency="TWD", provider="fake", room_type="和洋室",
+                tax_included=True, refundable=True, free_cancel_until="2027-02-01")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.db = TempDatabase("flightclaw-stay-known-")
+        cls.db.start()
+        cities.refresh()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.db.stop()
+        cities.refresh()
+
+    def setUp(self):
+        self.provider = self._Provider()
+        self._saved_registry = dict(providers._REGISTRY)
+        providers.register(self.provider)
+        patcher = patch.object(providers.settings, "stay_providers",
+                               return_value=["fake"])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(lambda: providers._REGISTRY.clear() or
+                        providers._REGISTRY.update(self._saved_registry))
+
+    def _store(self, name, slug):
+        store.upsert_property(providers.Property(
+            provider="fake", provider_id=slug, name=name, city_code="UKY",
+            stars=4.0, rating=8.8, review_count=500))
+
+    def test_a_name_we_already_know_skips_the_search(self):
+        self._store("京宿伊呂波東寺本館公寓式酒店", "kyostayiroha-dong-si-ben-guan")
+        payload = stay_scan.search_by_name("京宿伊呂波東寺本館", "UKY",
+                                           "2027-02-05", 4, adults=2)
+        self.assertEqual(self.provider.quoted, ["kyostayiroha-dong-si-ben-guan"])
+        self.assertEqual(self.provider.searched, [])
+        self.assertTrue(payload["via_known_property"])
+        self.assertEqual(payload["matched"], 1)
+
+    def test_a_merely_similar_name_does_not_hijack_the_search(self):
+        """「東橫INN」不等於庫裡那間「東橫INN 大阪心齋橋」。
+
+        認錯的代價是報一間他沒問的飯店的價格，所以本地捷徑的門檻遠高於
+        「列出來讓他自己看」的門檻。
+        """
+        self._store("東橫INN 大阪心齋橋", "toyoko-inn-shinsaibashi")
+        payload = stay_scan.search_by_name("東橫INN 京都站前", "UKY",
+                                           "2027-02-05", 4, adults=2)
+        self.assertEqual(self.provider.quoted, [])
+        self.assertEqual(self.provider.searched, ["東橫INN 京都站前"])
+        self.assertFalse(payload["via_known_property"])
+
+    def test_a_sold_out_known_property_does_not_pretend(self):
+        """房價頁查不到可訂房型時回空，讓 UI 說「沒有可定價房型」——
+        不要再花一次渲染去搜尋，那只會拿回同一個答案。"""
+        self._store("京宿伊呂波東寺本館公寓式酒店", "kyostayiroha-dong-si-ben-guan")
+        with patch.object(self.provider, "property_quote", return_value=None):
+            payload = stay_scan.search_by_name("京宿伊呂波東寺本館", "UKY",
+                                               "2027-02-05", 4, adults=2)
+        self.assertEqual(payload["fetched"], 0)
+        self.assertEqual(payload["results"], [])
+        self.assertEqual(self.provider.searched, [])
+        self.assertTrue(payload["via_known_property"])

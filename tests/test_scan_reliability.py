@@ -114,10 +114,18 @@ class RefreshFlightTests(unittest.TestCase):
                       datetime.now(timezone.utc) - timedelta(days=2))
             session.commit()
         self._real_attempt = scan_ops._attempt
+        # Otherwise every test here also makes a real network call to
+        # Tigerair/AirAsia's live pricing and asserts against Google's mocked
+        # figure regardless of which one is actually cheaper today — see
+        # official_price_check. Provenance of *that* cross-check has its own
+        # tests; these are about refresh_flight's retry/classify/persist logic.
+        self._real_official = scan_ops.cheaper_official_price
+        scan_ops.cheaper_official_price = lambda *a, **k: None
         self.slept = []
 
     def tearDown(self):
         scan_ops._attempt = self._real_attempt
+        scan_ops.cheaper_official_price = self._real_official
         self.db.stop()
 
     def _refresh(self, **kwargs):
@@ -193,6 +201,156 @@ class RefreshFlightTests(unittest.TestCase):
         outcome = scan_ops.refresh_flight("does-not-exist", sleep=self.slept.append)
         self.assertFalse(outcome.ok)
         self.assertEqual(outcome.category, source_health.ERROR)
+
+
+class _Leg:
+    def __init__(self, name):
+        self.airline = type("A", (), {"value": name, "name": name})()
+
+
+class _Flight:
+    def __init__(self, price, airline_name=None):
+        self.price = price
+        self.legs = [_Leg(airline_name)] if airline_name else []
+
+
+class RefreshRoundTripFlightTests(unittest.TestCase):
+    """A round trip prices as 去程單程 + 回程單程, summed in TWD — the same
+    method /api/vacations uses — instead of one combined round-trip search.
+    See scan_ops._refresh_round_trip."""
+
+    FLIGHT_ID = "TPE-NRT-2027-01-15-RT-2027-01-22"
+
+    def setUp(self):
+        self.db = TempDatabase(prefix="flightclaw-rt-refresh-")
+        self.db.start()
+        with database.get_session() as session:
+            session.add(make_flight(self.FLIGHT_ID, return_date="2027-01-22"))
+            session.commit()
+        self._real_attempt_leg = scan_ops._attempt_leg
+        self._real_official = scan_ops.cheaper_official_price  # see RefreshFlightTests.setUp
+        scan_ops.cheaper_official_price = lambda *a, **k: None
+        self.slept = []
+
+    def tearDown(self):
+        scan_ops._attempt_leg = self._real_attempt_leg
+        scan_ops.cheaper_official_price = self._real_official
+        self.db.stop()
+
+    def _refresh(self, **kwargs):
+        return scan_ops.refresh_flight(self.FLIGHT_ID, sleep=self.slept.append, **kwargs)
+
+    def test_price_is_the_two_legs_summed_in_twd(self):
+        calls = []
+
+        def fake_leg(origin, destination, date, cabin, stops):
+            calls.append((origin, destination, date))
+            if origin == "TPE":
+                return source_health.OK, _Flight(4000.0, "長榮"), "TWD", None
+            return source_health.OK, _Flight(4500.0, "全日空"), "TWD", None
+
+        scan_ops._attempt_leg = fake_leg
+        outcome = self._refresh()
+
+        self.assertTrue(outcome.ok)
+        self.assertEqual(outcome.price, 8500.0)
+        self.assertEqual(outcome.currency, "TWD")
+        self.assertEqual(outcome.airline, "長榮 / 全日空")
+        # 去程先搜、回程後搜，且回程要用「目的地→出發地／回程日」查，不是原地重查去程。
+        self.assertEqual(
+            [(o, d, dt) for o, d, dt in calls],
+            [("TPE", "NRT", "2027-01-15"), ("NRT", "TPE", "2027-01-22")],
+        )
+        with database.get_session() as session:
+            row = (
+                session.query(database.PriceHistory)
+                .order_by(database.PriceHistory.timestamp.desc()).first()
+            )
+            self.assertEqual(row.best_price, 8500.0)
+            self.assertEqual(row.currency, "TWD")
+            self.assertEqual(row.price_twd, 8500)
+            # 加總之外，每一腿自己多少錢、哪家航空也要留下來 —— 抽屜要能說
+            # 「去程 4,000 長榮 / 回程 4,500 全日空」，而不是一個數字配 "A / B"。
+            legs = scan_ops.legs_from_row(row)
+            self.assertEqual(legs["outbound"]["price_twd"], 4000)
+            self.assertEqual(legs["outbound"]["airline"], "長榮")
+            self.assertEqual((legs["outbound"]["origin"], legs["outbound"]["destination"],
+                              legs["outbound"]["date"]), ("TPE", "NRT", "2027-01-15"))
+            self.assertEqual(legs["return"]["price_twd"], 4500)
+            self.assertEqual(legs["return"]["airline"], "全日空")
+            self.assertEqual((legs["return"]["origin"], legs["return"]["destination"],
+                              legs["return"]["date"]), ("NRT", "TPE", "2027-01-22"))
+            # 每腿各有自己的單程訂票連結，不是共用來回票那一條。
+            self.assertNotEqual(legs["outbound"]["booking_url"], legs["return"]["booking_url"])
+        self.assertEqual(outcome.legs["outbound"]["price_twd"], 4000)
+
+    def test_an_official_site_win_drops_googles_segments_from_that_leg(self):
+        """The Tigerair quote has no schedule; Google's cheapest segments are a
+        different flight. Pairing the two would label the wrong plane."""
+        scan_ops.cheaper_official_price = (
+            lambda origin, destination, d, twd: (3500.0, "tigerair_official") if origin == "TPE" else None
+        )
+
+        def fake_leg(origin, destination, date, cabin, stops):
+            if origin == "TPE":
+                return source_health.OK, _Flight(4000.0, "AirAsia X"), "TWD", None
+            return source_health.OK, _Flight(4500.0, "全日空"), "TWD", None
+
+        scan_ops._attempt_leg = fake_leg
+        outcome = self._refresh()
+        self.assertTrue(outcome.ok)
+        out = outcome.legs["outbound"]
+        self.assertEqual(out["provider"], "tigerair_official")
+        self.assertEqual(out["price_twd"], 3500)
+        self.assertEqual(out["flights"], [])
+        self.assertIn("tigerairtw", out["booking_url"])
+        # The Google-priced return leg keeps its segments.
+        self.assertEqual(outcome.legs["return"]["airline"], "全日空")
+
+    def test_one_way_rows_carry_no_leg_split(self):
+        with database.get_session() as session:
+            add_price(session, self.FLIGHT_ID, 8000, datetime.now(timezone.utc))
+            session.commit()
+            row = session.query(database.PriceHistory).first()
+            self.assertIsNone(scan_ops.legs_from_row(row))
+
+    def test_a_failing_return_leg_writes_nothing_and_keeps_the_last_good_price(self):
+        with database.get_session() as session:
+            add_price(session, self.FLIGHT_ID, 8000, datetime.now(timezone.utc) - timedelta(days=1))
+            session.commit()
+
+        def fake_leg(origin, destination, date, cabin, stops):
+            if origin == "TPE":
+                return source_health.OK, _Flight(4000.0, "長榮"), "TWD", None
+            return source_health.NO_FLIGHTS, None, "TWD", None
+
+        scan_ops._attempt_leg = fake_leg
+        outcome = self._refresh()
+
+        self.assertFalse(outcome.ok)
+        self.assertEqual(outcome.category, source_health.NO_FLIGHTS)
+        self.assertEqual(outcome.last_known["price"], 8000)
+        with database.get_session() as session:
+            self.assertEqual(
+                session.query(database.PriceHistory)
+                .filter(database.PriceHistory.flight_id == self.FLIGHT_ID).count(),
+                1,  # unchanged: the failing leg wrote nothing
+            )
+
+    def test_a_failing_outbound_leg_never_searches_the_return(self):
+        """Searching the return leg after the outbound already failed just
+        triples request volume for a result that will be discarded anyway."""
+        calls = []
+
+        def fake_leg(origin, destination, date, cabin, stops):
+            calls.append(origin)
+            return source_health.RATE_LIMITED, None, None, "429"
+
+        scan_ops._attempt_leg = fake_leg
+        outcome = self._refresh()
+
+        self.assertFalse(outcome.ok)
+        self.assertEqual(calls, ["TPE"] * scan_ops.MAX_ATTEMPTS)
 
 
 if __name__ == "__main__":

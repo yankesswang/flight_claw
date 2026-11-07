@@ -34,6 +34,7 @@ except ImportError:  # package loaded as top-level `stays`, parent on sys.path
 
 CITY_BAND = "city_band"            # percentile band for a city/area/date
 PROPERTY_QUOTE = "property_quote"  # price for one identified property
+NAME_SEARCH = "name_search"        # find a property by the name a person types
 FREE_CANCEL = "free_cancel"        # cancellation deadline, not just "refundable"
 DEEP_LINK = "deep_link"            # a URL that reaches a bookable page
 RATING = "rating"                  # guest score + review count
@@ -41,12 +42,14 @@ PHOTOS = "photos"
 TAX_BREAKDOWN = "tax_breakdown"    # whether the figure includes tax/fees
 
 ALL_CAPABILITIES = {
-    CITY_BAND, PROPERTY_QUOTE, FREE_CANCEL, DEEP_LINK, RATING, PHOTOS, TAX_BREAKDOWN,
+    CITY_BAND, PROPERTY_QUOTE, NAME_SEARCH, FREE_CANCEL, DEEP_LINK, RATING,
+    PHOTOS, TAX_BREAKDOWN,
 }
 
 CAPABILITY_LABELS = {
     CITY_BAND: "城市價格帶",
     PROPERTY_QUOTE: "單一物件報價",
+    NAME_SEARCH: "旅館名稱搜尋",
     FREE_CANCEL: "免費取消期限",
     DEEP_LINK: "訂房連結",
     RATING: "評分",
@@ -170,6 +173,13 @@ class StayProvider(Protocol):
     def property_quote(self, provider_id: str, checkin: str, nights: int,
                        adults: int, rooms: int = 1,
                        currency: str = "TWD") -> Quote | None: ...
+
+    # Optional; only providers declaring NAME_SEARCH implement it. Kept off the
+    # required surface so a source that can only answer 「這個城市有什麼」 stays
+    # a valid provider instead of growing a method that raises.
+    def search_by_name(self, query: str, city_code: str, checkin: str, nights: int,
+                       adults: int, limit: int = 12,
+                       currency: str = "TWD") -> list[tuple[Property, Quote]]: ...
 
 
 def build_band(city_code: str, checkin: str, nights: int, adults: int, tier_key: str,

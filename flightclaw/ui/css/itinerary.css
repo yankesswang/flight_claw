@@ -10,12 +10,155 @@
   display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
   margin-bottom: 4px;
 }
+.itin-page-head { align-items: flex-start; margin-bottom: 14px; }
+.itin-title-line { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.itin-summary {
+  color: var(--muted); font-size: 11px; font-weight: 650;
+  white-space: nowrap;
+}
+.itin-toolbar { display: flex; align-items: center; justify-content: flex-end; gap: 7px; flex-wrap: wrap; }
+.itin-more { position: relative; }
+.itin-more > summary { list-style: none; cursor: pointer; }
+.itin-more > summary::-webkit-details-marker { display: none; }
+.itin-more[open] > summary { border-color: var(--border2); color: var(--text); }
+.itin-more-menu {
+  position: absolute; z-index: 40; top: calc(100% + 7px); right: 0;
+  display: grid; width: 220px; padding: 6px;
+  border: 1px solid var(--border2); border-radius: 10px;
+  background: var(--card); box-shadow: var(--shadow);
+}
+.itin-more-menu button {
+  min-height: 40px; padding: 8px 10px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--text); font: inherit;
+  font-size: 12px; text-align: left; cursor: pointer;
+}
+.itin-more-menu button:hover, .itin-more-menu button:focus-visible { background: var(--faint); }
+.itin-more-menu button:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+.itin-workbench:not([open]) { display: none; }
+.itin-workbench {
+  margin: 0 0 14px; border: 1px solid var(--border2);
+  border-radius: var(--radius); background: var(--surface); overflow: hidden;
+}
+.itin-workbench > summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  min-height: 44px; padding: 10px 14px; list-style: none; cursor: pointer;
+  border-bottom: 1px solid var(--border); font-size: 13px;
+}
+.itin-workbench > summary::-webkit-details-marker { display: none; }
+.itin-workbench > summary span { color: var(--muted); font-size: 11px; font-weight: 500; }
+.itin-workbench > summary:hover { background: var(--faint); }
+.itin-workbench > summary:focus-visible { outline: 2px solid var(--blue); outline-offset: -3px; }
+.itin-operation-result { padding: 14px; }
+.itin-secondary-disclosure {
+  margin: 0 0 16px; border-bottom: 1px solid var(--border);
+}
+.itin-secondary-disclosure > summary {
+  display: flex; align-items: center; min-height: 44px; padding: 8px 2px;
+  color: var(--muted); font-size: 12px; font-weight: 650; cursor: pointer;
+}
+.itin-secondary-disclosure > summary:hover { color: var(--text); }
+.itin-secondary-disclosure > summary:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .itin-basis {
   font-size: 12px; color: var(--muted); line-height: 1.6;
   border-left: 2px solid var(--border2); padding-left: 10px; margin: 10px 0 16px;
 }
 
+/* 行程與 Agent 共用一份狀態，這一塊是情境入口，不是另一個聊天紀錄。 */
+.itin-agent-box {
+  margin: 0; padding: 14px;
+}
+.itin-agent-copy { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.itin-agent-copy strong { font-size: 13px; }
+.itin-agent-copy span { font-size: 11px; color: var(--muted); }
+.itin-agent-compose { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; margin-top: 10px; }
+.itin-agent-compose input {
+  min-width: 0; padding: 8px 10px; font-size: 13px;
+  color: var(--text); background: var(--bg);
+  border: 1px solid var(--border); border-radius: 8px;
+}
+.itin-agent-compose input:focus { outline: 2px solid var(--gold); outline-offset: 1px; }
+.itin-agent-examples { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.itin-agent-examples button {
+  padding: 3px 8px; color: var(--muted); background: transparent;
+  border: 1px solid var(--border); border-radius: 999px; cursor: pointer;
+  font-size: 11px;
+}
+.itin-agent-examples button:hover { color: var(--text); border-color: var(--border2); }
+
+/* 行程先決定住哪一區，再由既有住宿引擎查房價；兩層依據分開呈現。 */
+.itin-stay-fit {
+  margin: 0 0 14px; padding: 16px; border: 1px solid var(--border2);
+  border-radius: 12px; background: var(--surface);
+}
+.itin-stay-fit-loading, .itin-stay-searching, .itin-stay-fit-empty,
+.itin-stay-fit-error { color: var(--muted); font-size: 12px; line-height: 1.7; }
+.itin-stay-fit-error { color: var(--red); }
+.itin-stay-fit-head { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
+.itin-stay-kicker {
+  margin-bottom: 4px; color: var(--gold); font: 700 10px/1 'Fira Code', monospace;
+  letter-spacing: .14em;
+}
+.itin-stay-fit h3 { margin: 0; font-size: 17px; line-height: 1.4; }
+.itin-stay-fit p { margin: 5px 0 0; color: var(--muted); font-size: 12px; line-height: 1.65; }
+.itin-stay-confidence {
+  flex: 0 0 auto; padding: 3px 8px; border: 1px solid var(--border2);
+  border-radius: 999px; color: var(--muted); font-size: 10px;
+}
+.itin-stay-areas { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.itin-stay-areas span {
+  padding: 5px 9px; border: 1px solid var(--border); border-radius: 8px;
+  color: var(--muted); font-size: 11px;
+}
+.itin-stay-areas span.recommended { border-color: var(--gold); color: var(--text); }
+.itin-stay-areas b { margin-right: 6px; color: var(--gold); font-size: 9px; }
+.itin-stay-evidence {
+  margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border);
+  color: var(--muted); font-size: 11px; line-height: 1.65;
+}
+.itin-stay-search-row {
+  display: grid; grid-template-columns: minmax(120px, 180px) minmax(110px, 150px) auto;
+  gap: 8px; align-items: end; margin-top: 12px;
+}
+.itin-stay-search-row label { display: grid; gap: 4px; color: var(--muted); font-size: 10px; }
+.itin-stay-search-row input {
+  min-height: 38px; padding: 7px 9px; border: 1px solid var(--border);
+  border-radius: 7px; background: var(--bg); color: var(--text); font: inherit;
+}
+.itin-stay-search-row button { min-height: 38px; }
+.itin-stay-search-row button:disabled { cursor: wait; opacity: .55; }
+.itin-stay-searching { padding: 14px 0 2px; }
+.itin-stay-results-head { margin: 16px 0 8px; color: var(--muted); font-size: 11px; }
+/* .mini-table 是全站共用的表格元件（components.css）；這裡只加這份表格
+   自己的欄位對齊，框線／間距沿用共用樣式。 */
+.itin-stay-compare-wrap { margin-bottom: 14px; overflow-x: auto; }
+.itin-stay-compare { min-width: 480px; }
+.itin-stay-compare .num { text-align: right; font-variant-numeric: tabular-nums; }
+.itin-stay-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.itin-stay-card { padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); }
+.itin-stay-card-main { display: flex; justify-content: space-between; gap: 10px; }
+.itin-stay-card-main b { display: block; font-size: 13px; line-height: 1.4; }
+.itin-stay-card-main > div > span { display: block; margin-top: 3px; color: var(--muted); font-size: 10px; }
+.itin-stay-price { flex: 0 0 auto; color: var(--gold2); font-weight: 700; }
+.itin-stay-price span { margin-left: 2px; color: var(--muted); font-size: 9px; font-weight: 400; }
+.itin-stay-total { margin-top: 4px; color: var(--muted); font-size: 10px; }
+.itin-stay-card ul { margin: 8px 0 0; padding-left: 16px; color: var(--muted); font-size: 10px; line-height: 1.6; }
+.itin-stay-card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+
+.itin-edit-form { display: grid; gap: 14px; }
+.itin-edit-form label { display: grid; gap: 6px; font-size: 12px; color: var(--muted); }
+.itin-edit-form input, .itin-edit-form select, .itin-edit-form textarea {
+  width: 100%; padding: 8px 10px; color: var(--text); background: var(--bg);
+  border: 1px solid var(--border); border-radius: 8px; font: inherit;
+}
+.itin-edit-form textarea { resize: vertical; }
+.itin-edit-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.itin-edit-form .itin-edit-check { display: flex; align-items: center; gap: 8px; align-self: end; padding-bottom: 8px; }
+.itin-edit-form .itin-edit-check input { width: auto; }
+
 /* ---- 候選池：還沒排進哪一天的點 ---- */
+.itin-pool-wrap { margin-bottom: 16px; }
+.itin-pool-label { font-size: 12px; font-weight: 600; margin-bottom: 6px; }
+.itin-pool-hint { font-size: 11px; color: var(--muted); margin-top: 6px; }
 .itin-pool { display: flex; flex-wrap: wrap; gap: 6px; }
 .itin-chip {
   display: inline-flex; align-items: center; gap: 6px;
@@ -116,6 +259,8 @@
   display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
   padding: 10px 14px; border-top: 1px solid var(--border);
 }
+.itin-workbench .itin-add { border-top: 0; padding: 14px; }
+.itin-generate-form { align-items: flex-start; }
 .itin-add input, .itin-add select {
   padding: 5px 8px; font-size: 12px; background: var(--bg); color: var(--text);
   border: 1px solid var(--border); border-radius: 6px;
@@ -124,9 +269,36 @@
 .itin-add input.ll { width: 150px; }
 
 @media (max-width: 720px) {
+  .itin-page-head { gap: 12px; }
+  .itin-page-head > div:first-child { width: 100%; }
+  .itin-toolbar { justify-content: flex-start; width: 100%; }
+  .itin-toolbar > .btn { flex: 1 1 auto; min-height: 44px; }
+  .itin-more { flex: 0 0 auto; }
+  .itin-more > summary { min-height: 44px; }
+  .itin-more-menu { position: fixed; left: 14px; right: 14px; top: auto; bottom: 84px; width: auto; }
+  .itin-more-menu button { min-height: 44px; }
   .itin-day-tot { margin-left: 0; width: 100%; }
   .itin-stop { grid-template-columns: 46px 1fr; }
   .itin-acts { grid-column: 2; justify-content: flex-start; margin-top: 4px; }
+  .itin-agent-compose, .itin-edit-grid { grid-template-columns: 1fr; }
+  .itin-agent-compose .btn { width: 100%; }
+  .itin-agent-compose input,
+  .itin-agent-examples button,
+  .itin-edit-form input,
+  .itin-edit-form select,
+  .itin-edit-form textarea,
+  .itin-win input,
+  .itin-acts button,
+  .itin-add input,
+  .itin-add select,
+  .itin-add .btn,
+  .itin-over-row select { min-height: 44px; }
+  .itin-acts button { min-width: 44px; }
+  .itin-stay-fit-head { flex-direction: column; gap: 8px; }
+  .itin-stay-search-row, .itin-stay-cards { grid-template-columns: 1fr; }
+  .itin-stay-search-row input, .itin-stay-search-row button,
+  .itin-stay-card-actions .btn { min-height: 44px; }
+  .itin-stay-card-actions .btn { flex: 1 1 auto; }
 }
 
 /* ---- 這一輪補上的：區域標籤、吃飯的時間塊、還空著多久 ---- */
@@ -134,6 +306,23 @@
 .itin-free { color: var(--muted); }
 .itin-stop.meal { opacity: 0.85; }
 .itin-stop.meal .itin-name { color: var(--muted); font-weight: 500; }
+
+/* ---- 吃飯的卡片跟景點不同色 ----
+   一天裡「景點、景點、餐廳、景點、餐廳」全部是同一個金色圓點加同一句「用餐」，
+   使用者要對著時間自己認哪一個是午餐。顏色負責一眼看到，`.itin-meta` 那句
+   餐期的名字（早餐／午餐／晚餐）負責講清楚是哪一餐。
+   綠色而不是紅色：這不是警告，只是另一類事情。 */
+.itin-stop.is-food {
+  border-left-color: var(--green);
+  background: linear-gradient(90deg, rgba(82, 196, 122, 0.09), transparent 60%);
+  border-radius: 0 8px 8px 0;
+}
+.itin-stop.is-food::before { background: var(--green); }
+/* 只有「午餐／晚餐」那個字上色，地址跟備註維持原本的灰 ——
+   整行都變綠會把地址也變成重點，而它不是。 */
+.itin-stop.is-food .itin-kind { color: var(--green); font-weight: 600; }
+/* 還沒決定去哪的那一段（時間佔位）維持淡的 —— 它是留白，不是安排好的一餐。 */
+.itin-stop.is-food.meal .itin-kind { color: var(--muted); font-weight: 500; }
 
 /* ---- 「現在在做什麼」 ---- */
 .itin-prog { padding: 10px 0 4px; }
@@ -226,4 +415,147 @@
 .meal-pick-all {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   margin-bottom: 12px; font-size: 11px;
+}
+
+/* ---- 食べログ ----
+   分數用不同的顏色，因為它跟 Google 的星等是兩種尺度：3.5 在食べログ 是前 5%，
+   在 Google 是「不太好」。並排時使用者要一眼分得出哪個是哪個。
+
+   **但顏色不是唯一的訊號** —— 分數底下永遠有一行字寫著那個分數代表什麼
+   （「全國前 0.3%」）。色盲、灰階列印、或單純不知道食べログ 尺度的人，
+   看到的是同一件事。
+
+   字級固定用 11 / 12 / 13 / 20 四級，不再出現 10.5 這種湊出來的數字 ——
+   同一份清單裡字級一致，眼睛才掃得動。 */
+.meal-award { font-size: 11px; color: var(--gold); margin-bottom: 5px; }
+.meal-current {
+  font-size: 12px; color: var(--muted); margin-bottom: 8px;
+  padding: 5px 9px; border-left: 2px solid var(--gold);
+}
+.meal-current b { color: var(--text); }
+.meal-tabelog { color: #d9822b; font-variant-numeric: tabular-nums; }
+.meal-tabelog b { font-size: 13px; }
+
+.meal-tabelog-top { margin-top: 12px; border-top: 1px dashed var(--border2); padding-top: 10px; }
+.meal-tabelog-h { font-size: 12px; font-weight: 600; margin-bottom: 2px; }
+.meal-tabelog-sub { font-size: 11px; color: var(--muted); margin-bottom: 8px; line-height: 1.6; }
+
+/* 一家店一列：名次｜分數｜內容｜動作。grid 而不是 flex ——
+   幾家店的分數與名字要對齊成一欄，掃的時候眼睛只需要走一條直線；
+   flex-wrap 會讓每一列的欄位落在不同的位置，那正是之前看起來雜亂的原因。 */
+.meal-tb-row {
+  display: grid;
+  grid-template-columns: 18px 52px minmax(0, 1fr) auto;
+  gap: 2px 10px; align-items: start;
+  padding: 10px 0; border-bottom: 1px solid var(--faint);
+}
+.meal-tb-row:last-of-type { border-bottom: 0; }
+.meal-tb-rank {
+  font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums;
+  padding-top: 3px;
+}
+.meal-tb-score { text-align: right; }
+.meal-tb-score b {
+  display: block; font-size: 20px; line-height: 1.1; color: #d9822b;
+  font-variant-numeric: tabular-nums;
+}
+/* 分數代表什麼，用字寫出來 —— 不要求使用者知道食べログ 的尺度。 */
+.meal-tb-tier { display: block; font-size: 11px; color: var(--muted); margin-top: 2px; }
+.meal-tb-main { min-width: 0; }
+.meal-tb-name { font-size: 13px; font-weight: 600; line-height: 1.45; }
+.meal-tb-genre { font-weight: 400; color: var(--muted); font-size: 12px; }
+.meal-tb-meta {
+  display: flex; flex-wrap: wrap; gap: 2px 10px;
+  font-size: 11px; color: var(--muted); margin-top: 3px;
+}
+.meal-tb-meta .num { font-variant-numeric: tabular-nums; }
+.meal-tb-pr {
+  font-size: 12px; color: var(--text); opacity: .82; line-height: 1.65;
+  margin-top: 5px;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.meal-tb-acts { display: flex; gap: 6px; align-items: center; }
+
+/* 點開那一家才抓的食べログ 詳情：注意事項 chips ＋ 店舗情報 ＋ 菜單 ＋ 口コミ。
+   跨滿整列（grid-column: 1 / -1），左邊那條線用食べログ 的橘 ——
+   這一塊裡沒有一個字是 Google 的或我們寫的。 */
+.meal-tb-detail {
+  grid-column: 1 / -1; margin-top: 8px; padding: 10px 12px;
+  border-left: 2px solid #d9822b; background: var(--faint);
+  border-radius: 0 8px 8px 0;
+  font-size: 12px; line-height: 1.7;
+}
+.meal-tbd-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+/* 店舗情報：定義列表。標籤欄固定寬度，值才對得齊成一欄。 */
+.meal-tbd-rows { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 2px 10px; }
+.meal-tbd-k { color: var(--muted); }
+.meal-tbd-v { min-width: 0; }
+.meal-tbd-h {
+  font-size: 11px; font-weight: 700; letter-spacing: .06em;
+  color: var(--muted); margin: 12px 0 5px;
+  padding-top: 9px; border-top: 1px solid var(--border);
+}
+.meal-tbd-rvw { margin-bottom: 9px; }
+.meal-tbd-rvw-t { font-weight: 600; line-height: 1.5; }
+.meal-tbd-rvw-x { color: var(--muted); font-size: 11px; }
+.meal-tbd-src { font-size: 11px; color: var(--muted); }
+.meal-tbd-basis { color: var(--muted); font-size: 11px; margin-top: 10px; }
+/* 菜單列：名字靠左、價錢靠右（tabular-nums 讓「1,530円」對得整齊）。 */
+.meal-tbd-dish {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 12px; padding: 3px 0;
+}
+.meal-tbd-dish + .meal-tbd-dish { border-top: 1px solid var(--border); }
+.meal-tbd-dish-p { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.meal-tbd-dish-d { grid-column: 1 / -1; color: var(--muted); font-size: 11px; }
+/* 得獎徽章用有邊框的 chip，不用 emoji 當圖示。 */
+.meal-tbd-award {
+  display: inline-block; margin: 0 6px 6px 0; padding: 1px 7px;
+  border: 1px solid var(--gold); border-radius: 4px;
+  color: var(--gold); font-size: 11px;
+}
+
+/* 手機：欄位太窄就把名次與分數收成一行，並讓按鈕吃到 44px 的可點面積。 */
+@media (max-width: 560px) {
+  .meal-tb-row { grid-template-columns: 46px minmax(0, 1fr); }
+  .meal-tb-rank { display: none; }
+  .meal-tb-acts { grid-column: 2; margin-top: 6px; }
+  .meal-tb-acts .btn { min-height: 44px; flex: 1 1 auto; }
+  .meal-tbd-rows { grid-template-columns: 1fr; gap: 0; }
+  .meal-tbd-k { margin-top: 6px; }
+}
+
+/* ---- 版本歷史（像 git log） ----
+   一列一版：badge 是序號、trigger 講這版是誰造成的、msg 是封版時算好的
+   人話 diff。開著（尚未封存）的那一版沒有訊息也沒有回復按鈕 —— 不能復原到
+   一段還沒收尾的編輯。 */
+.itin-version-row {
+  padding: 10px 0; border-bottom: 1px solid var(--faint);
+}
+.itin-version-row:last-child { border-bottom: none; }
+.itin-version-open {
+  color: var(--muted); font-size: 12px;
+  display: flex; align-items: center; gap: 8px;
+}
+.itin-version-meta {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: 11px; color: var(--muted); margin-bottom: 4px;
+}
+.itin-version-badge {
+  font-family: ui-monospace, monospace; font-size: 11px; font-weight: 600;
+  color: var(--text); border: 1px solid var(--border2); border-radius: 999px;
+  padding: 1px 8px;
+}
+.itin-version-badge.open { color: var(--accent, #2563EB); border-color: var(--accent, #2563EB); }
+.itin-version-trigger {
+  border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px;
+}
+.itin-version-msg { font-size: 12.5px; line-height: 1.55; }
+.itin-version-actions {
+  display: flex; align-items: center; gap: 8px; margin-top: 6px;
+}
+.itin-version-actions select {
+  font-size: 11px; padding: 3px 6px; border: 1px solid var(--border);
+  border-radius: 6px; background: var(--card);
 }

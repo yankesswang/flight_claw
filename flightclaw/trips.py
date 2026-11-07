@@ -175,6 +175,21 @@ def from_tracked(flight_id: str, adults: int = 2, rooms: int = 1,
         origin, destination = flight.origin, flight.destination
         depart, back = flight.date, flight.return_date
         board = flight.board
+        # 同一條航線、同一組日期已經有一趟了 —— 接到那一趟上去，不要長出第二份。
+        #
+        # 只比對 `flight_id` 不夠：使用者先在「行程規劃」按了建立旅程（那一趟的
+        # flight_id 是空的），再從機票列表按「排行程」，於是同一趟大阪出現兩份。
+        # 而兩份長得一模一樣，他分不出哪一份排過行程 —— 上一輪那個 17 天、
+        # 0 個地點的空行程就是這樣來的。
+        twin = session.query(Trip).filter(
+            Trip.origin == origin, Trip.destination == destination,
+            Trip.depart_date == depart, Trip.return_date == back,
+            (Trip.flight_id.is_(None)) | (Trip.flight_id == "")).first()
+        if twin:
+            twin.flight_id = flight_id
+            twin.updated_at = _utcnow()
+            session.commit()
+            return _serialize(twin)
     return create(origin, destination, depart, back,
                   name=name or f"{board}｜{airports.name(destination)}",
                   adults=adults, rooms=rooms, flight_id=flight_id)
@@ -258,7 +273,14 @@ def delete(trip_id: str) -> bool:
             TripCostSnapshot.trip_id == trip_id).delete()
         session.delete(trip)
         session.commit()
-        return True
+    # 當地行程也要跟著走。外鍵上寫著 CASCADE，但 SQLite 沒開 foreign_keys，
+    # 所以那句話不會自己發生 —— 見 `itinerary.purge`。
+    try:
+        from . import itinerary
+    except ImportError:
+        import itinerary
+    itinerary.purge(trip_id)
+    return True
 
 
 # ---------- 清單 ----------

@@ -52,6 +52,26 @@ class StaySearchRequest(BaseModel):
     persist: bool = True
 
 
+class StayNameSearchRequest(BaseModel):
+    """「我要找這間」。城市仍然必填，而且不是為了方便。
+
+    住宿的價格歷史掛在 stay_properties 上，那張表的 city_code 是 NOT NULL 外鍵
+    （DESIGN-stay.md §1.2 / §2.1）：沒有城市就存不進去，存不進去就追蹤不了，
+    追蹤不了的搜尋只是一次性的網頁查價。城市同時也讓「東橫INN」這種名字有辦法
+    收斂到一間。
+    """
+
+    query: str
+    city: str
+    checkin: str
+    checkout: Optional[str] = None
+    nights: Optional[int] = None
+    adults: Optional[int] = None
+    profile: Optional[str] = None
+    limit: int = 9
+    persist: bool = True
+
+
 class StayTrackRequest(BaseModel):
     kind: str = "property"
     city: str
@@ -210,6 +230,31 @@ def stay_search(req: StaySearchRequest):
             area_id=req.area_id, profile_name=req.profile,
             limit=req.limit, persist=req.persist,
             overrides=overrides,
+        )
+    except providers.ProviderUnconfigured as exc:
+        raise HTTPException(503, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@router.post("/search/by-name")
+def stay_search_by_name(req: StayNameSearchRequest):
+    """指名搜尋。與 /search 分開的路由，因為它們回答的是不同問題。
+
+    /search 是「這個城市這幾天，哪幾間適合我」——偏好是篩選器。
+    這裡是「我說的這間，現在多少、能不能免費取消」——偏好只排序不排除。
+    合成一個端點就得靠一個 optional 欄位在函式裡分岔，兩種語意共用一組參數，
+    是之後有人加篩選條件時最容易改錯的地方。
+    """
+    # 這裡只要求「查得到一間的價格」。用名字去搜是其中一條路（scan 會在需要時
+    # 自己要求 NAME_SEARCH），已經在庫裡的那間直接開房價頁就夠了。
+    _require_provider(providers.PROPERTY_QUOTE)
+    code = _resolve_city(req.city)
+    try:
+        return scan.search_by_name(
+            req.query, code, req.checkin, _nights(req),
+            adults=req.adults or settings.stay_adults(),
+            profile_name=req.profile, limit=req.limit, persist=req.persist,
         )
     except providers.ProviderUnconfigured as exc:
         raise HTTPException(503, str(exc))

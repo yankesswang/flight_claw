@@ -1,9 +1,10 @@
+import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
 import { Linking, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFetch } from '../api';
 import { Badge, Card, Empty, ErrorBox, Loading, PageHead, SectionTitle } from '../components/ui';
 import { pct, relTime, shortDate, twd } from '../format';
-import { color, space, toneFor } from '../theme';
+import { color, space, toneFor, type } from '../theme';
 
 type FlightCard = {
   flight_id: string; origin: string; destination: string;
@@ -75,7 +76,12 @@ function FlightDealCard({ c }: { c: FlightCard }) {
         {c.booking_url ? <Text style={s.bookLink}>前往訂票 ›</Text> : null}
       </View>
       {c.summary ? <Text style={s.summary}>{c.summary}</Text> : null}
-      {c.freshness?.stale ? <Text style={s.stale}>⚠ 價格可能過時（{c.age_text}）</Text> : null}
+      {c.freshness?.stale ? (
+        <View style={s.staleRow}>
+          <Ionicons name="warning-outline" size={13} color={color.warn} />
+          <Text style={s.stale}>價格可能過時（{c.age_text}）</Text>
+        </View>
+      ) : null}
     </Card>
   );
 }
@@ -86,13 +92,23 @@ function StayDealCard({ c }: { c: StayCard }) {
   return (
     <Card style={{ borderLeftWidth: 3, borderLeftColor: t.fg }}>
       <View style={s.rowBetween}>
-        <Text style={s.route} numberOfLines={1}>🏨 {c.property?.name || '住宿'}</Text>
+        <View style={s.titleRow}>
+          <Ionicons name="bed-outline" size={16} color={color.inkSoft} />
+          <Text style={s.route} numberOfLines={2}>{c.property?.name || '住宿'}</Text>
+        </View>
         <Badge signal={c.signal} label={c.signal_label} />
       </View>
-      <Text style={s.dates}>
-        {c.property?.city_name || c.track?.city_name} · {shortDate(c.track?.checkin)} 入住 · {c.track?.nights} 晚
-        {c.property?.rating ? ` · ⭐ ${c.property.rating}` : ''}
-      </Text>
+      <View style={s.metaRow}>
+        <Text style={s.dates}>
+          {c.property?.city_name || c.track?.city_name} · {shortDate(c.track?.checkin)} 入住 · {c.track?.nights} 晚
+        </Text>
+        {c.property?.rating ? (
+          <View style={s.starRow}>
+            <Ionicons name="star" size={12} color={color.warn} />
+            <Text style={s.dates}>{c.property.rating}</Text>
+          </View>
+        ) : null}
+      </View>
       {st?.current != null ? (
         <View style={[s.rowBetween, { marginTop: 10, alignItems: 'flex-end' }]}>
           <Text style={s.price}>{twd(st.current)}<Text style={s.perNight}> /晚</Text></Text>
@@ -142,7 +158,7 @@ export default function TodayScreen() {
 
       {flights.length === 0 && stays.length === 0 && (
         <Empty
-          emoji="😌"
+          icon="checkmark-circle-outline"
           title="今天不用出手"
           sub="沒有達標、新低或即將到期的訊號。追蹤中的路線一有動靜就會出現在這裡。"
         />
@@ -161,14 +177,18 @@ export default function TodayScreen() {
 
 const s = StyleSheet.create({
   rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
-  route: { color: color.ink, fontSize: 17, fontWeight: '800', flexShrink: 1 },
-  dates: { color: color.muted, fontSize: 13, marginTop: 4 },
-  price: { color: color.ink, fontSize: 24, fontWeight: '800', letterSpacing: 0.2 },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 },
+  metaRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4, flexWrap: 'wrap' },
+  starRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  route: { color: color.ink, ...type.h1, flexShrink: 1 },
+  dates: { color: color.muted, ...type.caption, marginTop: 4 },
+  price: { color: color.ink, ...type.price },
   perNight: { color: color.muted, fontSize: 13, fontWeight: '600' },
   delta: { color: color.muted, fontSize: 12.5, marginTop: 2 },
   bookLink: { color: color.accent, fontSize: 14, fontWeight: '700' },
-  summary: { color: color.inkSoft, fontSize: 13, lineHeight: 19, marginTop: 10 },
-  stale: { color: color.warn, fontSize: 12, marginTop: 8 },
+  summary: { color: color.inkSoft, ...type.caption, marginTop: 10 },
+  staleRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 8 },
+  stale: { color: color.warn, fontSize: 12, fontWeight: '600' },
   hlTitle: { color: color.ink, fontSize: 18, fontWeight: '800', lineHeight: 25 },
   hlDetail: { color: color.muted, fontSize: 13.5, lineHeight: 20, marginTop: 6 },
   hlAge: { color: color.faint, fontSize: 12, marginTop: 10 },

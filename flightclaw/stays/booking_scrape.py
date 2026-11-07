@@ -13,10 +13,20 @@ What each capability rests on, because they are not equally sturdy:
     occupancy, breakfast flag and `free_cancellation` type; the deadline date
     is recovered from the row markup. This is render data, not screen-scraped
     text, and it is the reason this provider may power the rebook path.
-  * CITY_BAND / RATING — one search-results page ≈ 50 priced cards for the
+  * CITY_BAND / RATING — one search-results page ≈ 25–50 priced cards for the
     exact (city, checkin, nights, adults). Cheap enough to be the band source.
-  * Search cards do not state cancellation terms, so quotes built from them
-    carry refundable=None — the comparison paths already refuse to read that.
+  * NAME_SEARCH — the same page, with `ss` set to what the user typed instead
+    of the city. Booking's search box resolves a property name, so 「給名字找
+    那一間」 costs one render and reuses the whole card reader below.
+  * Search cards state cancellation terms too, but only through the parser's
+    GraphQL reader: the search document embeds the cards' own response, and
+    each quoted rate block carries `freeCancellationUntil` — about 19 of every
+    25 properties. One search page therefore answers for 25 properties what
+    used to cost one hotel-page render each. The hotel page stays authoritative
+    for a single identified property, where room-level occupancy and meal plan
+    also matter. When the embedded payload is absent the parser falls back to
+    the card markup and those quotes carry refundable=None again — unknown,
+    not "no", which the comparison paths already refuse to read.
 
 Operational cautions, learned the expensive way:
 
@@ -167,6 +177,7 @@ class BookingScrapeProvider:
     capabilities = {
         providers.CITY_BAND,
         providers.PROPERTY_QUOTE,
+        providers.NAME_SEARCH,
         providers.FREE_CANCEL,
         providers.DEEP_LINK,
         providers.RATING,
@@ -181,10 +192,10 @@ class BookingScrapeProvider:
 
     # ---------- search results → properties + quotes ----------
 
-    def _search_url(self, city_name: str, checkin: str, checkout: str,
+    def _search_url(self, terms: str, checkin: str, checkout: str,
                     adults: int) -> str:
         query = urllib.parse.urlencode({
-            "ss": city_name, "checkin": checkin, "checkout": checkout,
+            "ss": terms, "checkin": checkin, "checkout": checkout,
             "group_adults": adults, "no_rooms": 1, "group_children": 0,
             "lang": "zh-tw", "selected_currency": "TWD",
         })
@@ -193,12 +204,49 @@ class BookingScrapeProvider:
     def properties(self, city_code: str, checkin: str, nights: int, adults: int,
                    area_id: str | None = None, limit: int = 40,
                    currency: str = "TWD") -> list[tuple[providers.Property, providers.Quote]]:
-        span = _dates(checkin, nights)
         city_name = cities.name(city_code)
-        if not span or not city_name:
+        if not city_name:
             return []
-        out_dir = _scrape(self._search_url(city_name, span[0], span[1], adults),
-                          '[data-testid="property-card"]', scroll=6)
+        return self._search(city_name, city_code, checkin, nights, adults, limit,
+                            scroll=6)
+
+    def search_by_name(self, query: str, city_code: str, checkin: str, nights: int,
+                       adults: int, limit: int = 12,
+                       currency: str = "TWD") -> list[tuple[providers.Property, providers.Quote]]:
+        """Same search page, asked by hotel name instead of by city.
+
+        `ss` is the box a person types into on booking.com, and it takes a
+        property name as readily as a city — but only the name. Measured on
+        2026-09-04 with the same date and party:
+
+            ss="Kyostay Iroha"      → 該飯店排第一張卡
+            ss="Kyostay Iroha 京都"  → 該飯店整個消失，回傳龜岡、樟葉一帶的旅館
+
+        Booking resolves the whole string as one destination phrase, so the
+        extra token turns an exact property match into a fuzzy area search.
+        The city therefore stays a parameter (it says which market to file the
+        result under — StayProperty.city_code is NOT NULL) and never a search
+        term. A query that matches nothing comes back as 「沒找到這個名字」,
+        which is the honest answer and what the caller reports.
+
+        Scroll is shorter than the city sweep on purpose. A name query puts the
+        match in the first few cards; the rest of the page is Booking's 「你可能
+        也喜歡」 padding, which costs seconds and is not what was asked for.
+        """
+        terms = query.strip()
+        if not terms:
+            return []
+        return self._search(terms, city_code, checkin, nights, adults, limit,
+                            scroll=2)
+
+    def _search(self, terms: str, city_code: str, checkin: str, nights: int,
+                adults: int, limit: int, scroll: int
+                ) -> list[tuple[providers.Property, providers.Quote]]:
+        span = _dates(checkin, nights)
+        if not span:
+            return []
+        out_dir = _scrape(self._search_url(terms, span[0], span[1], adults),
+                          '[data-testid="property-card"]', scroll=scroll)
         if not out_dir:
             return []
         parsed = _parse("parse_booking_search.py", out_dir / "page.html")
@@ -232,8 +280,12 @@ class BookingScrapeProvider:
                 provider=self.name,
                 room_type=card.get("room_type"),
                 tax_included=tax_included,
-                refundable=None,       # cards do not state cancellation terms
-                breakfast=None,
+                # All three come from the parser's GraphQL reader and are
+                # absent under its DOM fallback, which is why they are read
+                # with .get() rather than assumed present.
+                refundable=card.get("refundable"),
+                free_cancel_until=card.get("free_cancel_until"),
+                breakfast=card.get("breakfast"),
                 deep_link=deep,
             )))
             if len(results) >= limit:

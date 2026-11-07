@@ -261,7 +261,7 @@ function countBy(items, keyFn) {
  * continent: a watchlist that is mostly Japan would put 30 of 38 cards in one
  * 「東北亞」 bucket, which is the same undifferentiated wall the grouping was
  * meant to break up. The coarse continent is what the filter chips use — filter
- * broad, browse fine. */
+ * broad (stay inside 東北亞), browse fine (see the region headers within it). */
 function groupByRegion(cards) {
   const groups = new Map();
   cards.forEach(card => {

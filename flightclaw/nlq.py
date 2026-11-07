@@ -238,7 +238,14 @@ def _resolve_place(name: str) -> dict | None:
     city_hits = cities.search(name, limit=1)
     if city_hits:
         city_code = city_hits[0]["code"]
-        code = _busiest_airport(city_code) or (cities.airports_of(city_code) or [None])[0]
+        city_airports = cities.airports_of(city_code) or []
+        # A fresh install has no tracked-flight history, so `_busiest_airport`
+        # cannot help yet. Prefer an airport included in the international
+        # scan set before falling back to CSV order; for Osaka this selects
+        # KIX instead of the domestic-only ITM.
+        scan_airports = set(airports.codes(scan_default=True))
+        default_airport = next((item for item in city_airports if item in scan_airports), None)
+        code = _busiest_airport(city_code) or default_airport or (city_airports or [None])[0]
         if code:
             return {"code": code, "label": airports.label(code)}
     hits = airports.search(name, limit=1)

@@ -314,9 +314,13 @@ def status() -> dict:
         "modes": list(MODES),
         # 這句話以前寫的是「還沒設定 key，所以沒有地圖」—— 而那在改成 keyless
         # 之後就變成了謊話：地圖是有的。**畫面上有東西的時候不准說沒有。**
-        "note": ("地圖走的是不需要 key 的 Google 地圖嵌入（跟住宿頁那張同一種）。"
+        # 同一個理由，keyless 那條敘述也跟著換過：沒有 key 的時候畫面上不再是
+        # Google 的嵌入（那條網址被 X-Frame-Options 擋掉，框起來是空白），
+        # 而是畫在真的街圖上（ui/js/itinerary-livemap.js）。
+        "note": ("沒有 key，所以每天與整趟的地圖畫在 OpenStreetMap 的彩色街圖上"
+                 "（不需要 key、不計費），點、順序與路線是這份行程的。"
                  "填了 GOOGLE_MAPS_EMBED_KEY 會換成官方 Maps Embed API："
-                 "圖釘會顯示地點名稱、而且是文件裡有的介面，不會被 Google 悄悄改掉。"
+                 "Google 自己算的即時路線與大眾運輸。"
                  if not configured() else
                  "地圖走官方 Maps Embed API（不計費）。"),
         "clocks": ("地圖上的路線與時間是 Google 即時算的，會跟時間軸上的分鐘數"

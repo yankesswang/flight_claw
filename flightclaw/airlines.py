@@ -150,3 +150,32 @@ def zh(name: str | None) -> str | None:
     if not name:
         return name
     return AIRLINE_ZH.get(name, name)
+
+
+# 廉價航空（LCC）。Key 與 AIRLINE_ZH 同源（fli Airline enum 的 .value）。
+# 只列 LCC，沒列到的一律視為傳統／全服務航空 —— 判斷有爭議的（如 Bamboo Airways、
+# Thai Smile、Bangkok Airways、Fuji Dream）保守歸類為傳統航空，之後看實際狀況再調。
+AIRLINE_LCC = {
+    "Tigerair Taiwan",
+    "Peach Aviation", "Jetstar Japan", "Zipair", "Spring Airlines Japan",
+    "Skymark Airlines", "Solaseed Air", "Air Japan",
+    "Jeju Air", "Jin Air", "T'way Air", "Air Busan", "Air Seoul",
+    "Eastar Jet", "Air Premia",
+    "Hong Kong Express Airways", "Greater Bay Airlines",
+    "Spring Airlines", "China United Airlines",
+    "Scoot", "Jetstar Asia Airways", "Jetstar", "Jetstar Pacific Airlines",
+    "VietJet Air", "Thai Vietjet Air", "Thai Lion Air", "Lion Air",
+    "Nok Air", "NokScoot", "AirAsia", "AirAsia X", "Thai AirAsia",
+    "Thai AirAsia X", "AirAsia Philippines", "Indonesia AirAsia",
+    "Batik Air", "Cebu Pacific",
+    "Norse Atlantic Airways", "French Bee",
+    "WestJet", "Tigerair Australia",
+    "IndiGo",
+}
+
+
+def is_lcc(name: str | None) -> bool:
+    """是否為廉價航空。沒收錄一律視為傳統航空（保守預設）。"""
+    if not name:
+        return False
+    return name in AIRLINE_LCC

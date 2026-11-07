@@ -228,5 +228,55 @@ class Checklist(unittest.TestCase):
         self.assertIn(movement["direction"], ("up", "down", "flat"))
 
 
+class OneFlightOneTrip(unittest.TestCase):
+    """「排行程」這顆按鈕不准長出第二趟。
+
+    重複的旅程不是小事：兩張卡片長得一模一樣，使用者分不出哪一份排過行程，
+    然後對著空的那一份按「幫我排」—— 那正是 2026-08-28 那兩輪各燒掉 150 次
+    地點查詢的來源。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.db = TempDatabase("flightclaw-onetrip-")
+        cls.db.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.db.stop()
+
+    def _track(self, destination, depart, back):
+        from database import TrackedFlight, get_session
+        flight_id = f"TPE-{destination}-{depart}-RT-{back}"
+        with get_session() as session:
+            session.add(TrackedFlight(
+                id=flight_id, origin="TPE", destination=destination,
+                date=depart, return_date=back, board="低價地圖"))
+            session.commit()
+        return flight_id
+
+    def test_pressing_it_twice_gives_the_same_trip(self):
+        flight_id = self._track("KIX", "2027-01-29", "2027-02-14")
+        first = trips.from_tracked(flight_id)
+        second = trips.from_tracked(flight_id)
+        self.assertEqual(first["id"], second["id"])
+
+    def test_it_adopts_a_trip_the_user_already_made_by_hand(self):
+        """先在「行程規劃」按了建立旅程，再從機票列表按「排行程」——
+        那是同一趟，不是兩趟。手工建的那一趟沒有 flight_id，所以順便接上去。"""
+        flight_id = self._track("CTS", "2027-03-01", "2027-03-06")
+        by_hand = trips.create("TPE", "CTS", "2027-03-01", "2027-03-06")
+        from_flight = trips.from_tracked(flight_id)
+        self.assertEqual(from_flight["id"], by_hand["id"])
+        self.assertEqual(from_flight["flight_id"], flight_id)
+
+    def test_a_different_date_is_a_different_trip(self):
+        """同一個目的地、不同日期是兩趟 —— 不准合併。"""
+        january = trips.create("TPE", "NGO", "2027-01-29", "2027-02-14")
+        flight_id = self._track("NGO", "2027-06-01", "2027-06-05")
+        june = trips.from_tracked(flight_id)
+        self.assertNotEqual(june["id"], january["id"])
+
+
 if __name__ == "__main__":
     unittest.main()
