@@ -16,7 +16,7 @@ from pydantic import BaseModel
 try:
     from . import (
         cities, climate, costs, events, preflight, pricebook, settings, signals,
-        trip_bookings, trip_cost, trips,
+        trip_bookings, trip_cost, trip_expenses, trips,
     )
 except ImportError:  # loaded via sys.path, which is how every entry point runs
     import cities
@@ -29,6 +29,7 @@ except ImportError:  # loaded via sys.path, which is how every entry point runs
     import signals
     import trip_bookings
     import trip_cost
+    import trip_expenses
     import trips
 
 router = APIRouter(tags=["trip"])
@@ -402,6 +403,64 @@ def patch_reservation(reservation_id: int, req: ReservationPatch):
 @router.delete("/api/trips/reservations/{reservation_id}")
 def remove_reservation(reservation_id: int):
     return _booking_result(trip_bookings.delete_reservation(reservation_id))
+
+
+# ---------- 花費帳本 ----------
+
+class ExpenseRequest(BaseModel):
+    title: str
+    amount: float
+    currency: str = "TWD"
+    category: str = "other"
+    spent_on: Optional[str] = None
+    paid_by: Optional[str] = None
+    split: Optional[list[str]] = None
+    note: Optional[str] = None
+    # 刷卡帳單上的台幣實際數字。給了就不用匯率換算。
+    amount_twd: Optional[float] = None
+
+
+class ExpensePatch(BaseModel):
+    title: Optional[str] = None
+    amount: Optional[float] = None
+    currency: Optional[str] = None
+    category: Optional[str] = None
+    spent_on: Optional[str] = None
+    paid_by: Optional[str] = None
+    split: Optional[list[str]] = None
+    note: Optional[str] = None
+    amount_twd: Optional[float] = None
+
+
+class TravelersRequest(BaseModel):
+    names: list[str]
+
+
+@router.get("/api/trips/{trip_id}/expenses")
+def ledger(trip_id: str, style: str = "standard"):
+    if trips.get(trip_id) is None:
+        raise HTTPException(404, "找不到這趟旅程")
+    return trip_expenses.summary(trip_id, cost=trips.cost_now(trip_id, style))
+
+
+@router.post("/api/trips/{trip_id}/expenses", status_code=201)
+def add_expense(trip_id: str, req: ExpenseRequest):
+    return _booking_result(trip_expenses.add(trip_id, **req.model_dump()))
+
+
+@router.patch("/api/trips/expenses/{expense_id}")
+def patch_expense(expense_id: int, req: ExpensePatch):
+    return _booking_result(trip_expenses.update(expense_id, **req.model_dump(exclude_unset=True)))
+
+
+@router.delete("/api/trips/expenses/{expense_id}")
+def remove_expense(expense_id: int):
+    return _booking_result(trip_expenses.delete(expense_id))
+
+
+@router.put("/api/trips/{trip_id}/travelers")
+def put_travelers(trip_id: str, req: TravelersRequest):
+    return _booking_result(trip_expenses.set_travelers(trip_id, req.names))
 
 
 # ---------- 訊號 ----------

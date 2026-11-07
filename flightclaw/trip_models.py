@@ -1,5 +1,5 @@
-"""Tables for the trip layer: one plan, its cost history, its checklist, and
-what has been booked for it (stays and reservations).
+"""Tables for the trip layer: one plan, its cost history, its checklist, what
+has been booked for it (stays and reservations), and what was actually spent.
 
 Deliberately a separate module from `database.py`. Everything here hangs off
 one idea that the flight tables do not have — **the trip**, as opposed to the
@@ -112,6 +112,10 @@ class Trip(Base):
     # Whatever the user corrected in the cost estimate, as {key: twd}. An
     # estimate the user has overridden must never drift back to the guess.
     cost_overrides_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Who is going, by name (["Arthur", "小美"]), for splitting the expense ledger.
+    # Separate from `adults` on purpose: `adults` prices the trip and is right
+    # from the first search, names only matter once money is actually spent.
+    travelers_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
@@ -271,5 +275,45 @@ class TripReservation(Base):
     # pending | confirmed | cancelled
     status: Mapped[str] = mapped_column(String, default="confirmed")
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+
+
+class TripExpense(Base):
+    """Money actually spent, one row per payment.
+
+    `trip_cost` answers 「大概要花多少」 before the trip; this answers 「實際花了
+    多少、誰付的」 during and after it. The two are kept apart on purpose — an
+    estimate the user overwrote with receipts stops being an estimate, and the
+    whole point of the comparison is that both numbers survive.
+
+    Booked flights, stays and reservations are **not** copied in here: their
+    prices already live on their own rows, and `trip_expenses.summary` reads
+    them from there. A copy would drift the first time a stay's price is edited.
+
+    The TWD figure is frozen when the row is written, with the rate that made
+    it. The rate on the day you paid is the one that matters; re-converting a
+    month later would quietly change what the trip cost.
+    """
+
+    __tablename__ = "trip_expenses"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    trip_id: Mapped[str] = mapped_column(String, ForeignKey("trips.id", ondelete="CASCADE"),
+                                         nullable=False, index=True)
+    spent_on: Mapped[str | None] = mapped_column(String, nullable=True)
+    # flight | stay | transfer | transport | food | activity | shopping | visa | other
+    category: Mapped[str] = mapped_column(String, default="other")
+    title: Mapped[str] = mapped_column(String, nullable=False)
+    amount: Mapped[float] = mapped_column(Float, nullable=False)
+    currency: Mapped[str] = mapped_column(String, default="TWD")
+    amount_twd: Mapped[float] = mapped_column(Float, nullable=False)
+    fx_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fx_source: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Traveller names from trips.travelers_json. NULL payer = not tracked;
+    # NULL split = shared by everyone on the trip.
+    paid_by: Mapped[str | None] = mapped_column(String, nullable=True)
+    split_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)

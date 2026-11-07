@@ -776,6 +776,15 @@ def _m026_trip_bookings(conn):
             "ON trip_reservations(trip_id, start_at)"))
 
 
+def _m027_trip_expenses(conn):
+    """實際花費帳本（trip_expenses，由 create_all 建）的索引，與 trips 的同行者名單。"""
+    _add_column(conn, "trips", "travelers_json", "TEXT")
+    if _table_exists(conn, "trip_expenses"):
+        conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_trip_expenses_trip_spent "
+            "ON trip_expenses(trip_id, spent_on)"))
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "initial", _m001_baseline),
     (2, "add_booking_url", _m002_price_history_booking_url),
@@ -803,6 +812,7 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (24, "tracked_flights_route_index", _m024_tracked_flights_route_index),
     (25, "price_history_legs", _m025_price_history_legs),
     (26, "trip_bookings", _m026_trip_bookings),
+    (27, "trip_expenses", _m027_trip_expenses),
 ]
 
 

@@ -81,3 +81,42 @@
   .itv-bk { grid-template-columns: 40px 18px minmax(0, 1fr); }
   .itv-bk-d { grid-column: 3; }
 }
+
+/* ---- 花費帳本 ---- */
+.ex-head { display: flex; gap: 22px; flex-wrap: wrap; padding: 2px 4px 12px; }
+.ex-head .k { font-size: 11px; color: var(--muted); }
+.ex-head .v { font-family: 'Fira Code', monospace; font-size: 20px; font-weight: 600; }
+.ex-head .v.sm { font-size: 14px; font-weight: 500; color: var(--muted); padding-top: 5px; }
+.ex-plan { width: 100%; border-collapse: collapse; font-size: 12px; }
+.ex-plan th { font-weight: 500; color: var(--muted); text-align: right; padding: 4px 6px; }
+.ex-plan td { padding: 6px; border-top: 1px solid var(--faint); text-align: right;
+  font-family: 'Fira Code', monospace; white-space: nowrap; }
+.ex-plan td:first-child { text-align: left; font-family: inherit; white-space: normal; }
+.ex-plan td.over { color: var(--red); }
+.ex-plan td.under { color: var(--green); }
+.ex-hint { font-size: 11px; color: var(--muted); margin: 6px 4px 0; line-height: 1.5; }
+.ex-sub { font-size: 11px; color: var(--muted); letter-spacing: .04em; margin: 16px 4px 4px; }
+.ex-xfer { display: flex; gap: 8px; align-items: baseline; font-size: 13px; padding: 4px; }
+.ex-xfer .amt { margin-left: auto; font-family: 'Fira Code', monospace; }
+.ex-bal { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 11px; color: var(--muted); padding: 2px 4px; }
+.ex-row {
+  display: grid; grid-template-columns: 44px minmax(0, 1fr) auto auto; gap: 10px;
+  padding: 9px 4px; border-bottom: 1px solid var(--faint); align-items: start;
+}
+.ex-date { font-family: 'Fira Code', monospace; font-size: 11px; color: var(--muted); padding-top: 2px; }
+.ex-main { min-width: 0; }
+.ex-t { font-size: 13px; overflow-wrap: anywhere; }
+.ex-amt { font-family: 'Fira Code', monospace; font-size: 13px; text-align: right; white-space: nowrap; }
+.ex-orig { display: block; font-size: 10px; color: var(--muted); }
+.ex-booked { margin-top: 10px; }
+.ex-booked summary { cursor: pointer; font-size: 12px; color: var(--muted); padding: 6px 4px; }
+.ex-split { display: flex; flex-wrap: wrap; gap: 6px 14px; padding-top: 4px; }
+.ex-split label {
+  display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-size: 13px;
+  text-transform: none; letter-spacing: normal;
+}
+.ex-split input { width: auto; min-height: 0; }
+@media (max-width: 520px) {
+  .ex-row { grid-template-columns: 40px minmax(0, 1fr) auto; }
+  .ex-row .bk-acts { grid-column: 2 / -1; justify-content: flex-end; }
+}

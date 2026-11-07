@@ -30,6 +30,7 @@ from datetime import date, datetime, timedelta, timezone
 try:
     from . import (
         airlines, airports, cities, climate, costs, events, pricebook, trip_bookings, trip_cost,
+        trip_expenses,
     )
     from .database import StayBooking, StayTrack, TrackedFlight, get_session
     from .trip_models import Trip, TripChecklistItem, TripCostSnapshot
@@ -43,6 +44,7 @@ except ImportError:  # loaded via sys.path, which is how every entry point runs
     import pricebook
     import trip_bookings
     import trip_cost
+    import trip_expenses
     from database import StayBooking, StayTrack, TrackedFlight, get_session
     from trip_models import Trip, TripChecklistItem, TripCostSnapshot
 
@@ -112,6 +114,7 @@ def _serialize(trip: Trip) -> dict:
         "stay_name": trip.stay_name,
         "stay_free_cancel_until": trip.stay_free_cancel_until,
         "cost_overrides": json.loads(trip.cost_overrides_json or "{}"),
+        "travelers": json.loads(trip.travelers_json or "[]"),
         "notes": trip.notes,
         "created_at": trip.created_at.isoformat() if trip.created_at else None,
         "updated_at": trip.updated_at.isoformat() if trip.updated_at else None,
@@ -289,6 +292,7 @@ def delete(trip_id: str) -> bool:
         import itinerary
     itinerary.purge(trip_id)
     trip_bookings.purge(trip_id)
+    trip_expenses.purge(trip_id)
     return True
 
 
@@ -598,6 +602,7 @@ def dashboard(trip_id: str, style: str = "standard") -> dict | None:
         return None
     city = trip["city_code"] or trip["destination"]
     tasks = checklist(trip_id)
+    cost = cost_now(trip_id, style)
     return {
         "trip": trip,
         "checklist": tasks,
@@ -607,7 +612,8 @@ def dashboard(trip_id: str, style: str = "standard") -> dict | None:
             "overdue": sum(1 for t in tasks if t["overdue"]),
             "next": next((t for t in tasks if not t["done"]), None),
         },
-        "cost": cost_now(trip_id, style),
+        "cost": cost,
+        "ledger": trip_expenses.summary(trip_id, cost=cost),
         "stays": trip_bookings.stays(trip_id),
         "stay_coverage": trip_bookings.coverage(trip_id),
         "reservations": trip_bookings.reservations(trip_id),

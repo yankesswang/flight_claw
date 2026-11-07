@@ -273,6 +273,8 @@ function renderTripDetail(data) {
           ${movement ? `<div class="cmp-verdict" style="margin-bottom:12px">${escapeHtml(movement.line)}</div>` : ''}
           ${data.cost ? costBreakdownHtml(data.cost) : '<div class="plan-empty">算不出成本。</div>'}
         </div>
+
+        ${typeof expensesPanelHtml === 'function' ? expensesPanelHtml(data) : ''}
       </div>
 
       <div>
