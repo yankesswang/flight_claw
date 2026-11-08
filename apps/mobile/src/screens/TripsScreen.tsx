@@ -84,7 +84,9 @@ function TripCard({ t, onPress }: { t: Trip; onPress: () => void }) {
 function flightLine(dep?: string | null, arr?: string | null, from?: string, to?: string): string {
   if (!dep) return '還沒填';
   const time = (v?: string | null) => (v && v.length >= 16 ? v.slice(11, 16) : '—');
-  return `${shortDate(dep.slice(0, 10))} ${time(dep)} ${from || ''} → ${time(arr)} ${to || ''}`;
+  // 跨日抵達要標 +1：11/6 起飛、11/7 早上落地，只寫 05:35 會被讀成同一天。
+  const nextDay = arr && arr.slice(0, 10) !== dep.slice(0, 10) ? ' +1' : '';
+  return `${shortDate(dep.slice(0, 10))} ${time(dep)} ${from || ''} → ${time(arr)}${nextDay} ${to || ''}`;
 }
 
 // 總覽的第一張卡：這趟現在最該做的一件事。跟網頁版同一套判斷。
@@ -176,10 +178,13 @@ function TripDetailSheet({ tripId, onClose }: { tripId: string; onClose: () => v
                   <KV k="日期" v={dateRange(t?.depart_date, t?.return_date)} />
                   <KV k="天數" v={`${t?.nights ?? '—'} 晚`} />
                   {t?.countdown ? <KV k="倒數" v={t.countdown} strong /> : null}
-                  {data?.weather?.summary ? <KV k="天氣" v={data.weather.summary} /> : null}
                   {data?.ledger ? <KV k="實花" v={twd(data.ledger.total_twd)} /> : null}
                   {data?.stay_coverage?.nights ? (
                     <KV k="住宿" v={`${data.stay_coverage.covered}/${data.stay_coverage.nights} 晚已登記`} />
+                  ) : null}
+                  {/* 天氣是一句話不是一個值，放進左右對排的 KV 會把「天氣」兩個字擠成直排。 */}
+                  {data?.weather?.summary ? (
+                    <Text style={s.weatherLine}>天氣　{data.weather.summary}</Text>
                   ) : null}
                 </Card>
                 <CalendarButton tripId={tripId} />
@@ -343,6 +348,7 @@ const s = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.line,
   },
   nextTitle: { color: color.ink, fontSize: 17, fontWeight: '800' },
+  weatherLine: { color: color.inkSoft, fontSize: 13.5, lineHeight: 20, marginTop: space(3) },
   nextLine: { color: color.inkSoft, fontSize: 14, marginTop: 6, lineHeight: 20 },
   nextBtn: {
     alignSelf: 'flex-start', marginTop: space(3), backgroundColor: color.accent,
