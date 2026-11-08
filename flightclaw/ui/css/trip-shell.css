@@ -166,7 +166,8 @@
 .ts-flight-route b { font: 600 15px 'Fira Code', monospace; }
 .ts-flight-route i { font-style: normal; color: var(--border2); margin: 0 4px; }
 .ts-flight-route sup { color: var(--gold2); font-size: 10px; }
-.ts-flight.empty { grid-template-columns: 44px minmax(0, 1fr); }
+.ts-flight.is-blank { grid-template-columns: 44px minmax(0, 1fr); align-items: center; }
+.ts-flight.is-blank .ts-card-link { justify-self: start; padding-left: 0; }
 
 /* 住宿夜晚條 */
 .ts-nights { display: flex; flex-wrap: wrap; gap: 3px; margin: 2px 0 6px; min-height: 52px; }
@@ -188,6 +189,8 @@
   background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--red) 10%, var(--card)) 0 6px, var(--card) 6px 12px);
 }
 .ts-night.tone-gap .ts-night-name { color: var(--red); }
+.ts-night.tone-none { --tone: var(--border2); background: var(--faint); }
+.ts-night.tone-none .ts-night-name { color: var(--muted); font-weight: 500; }
 
 /* 每天去哪（總覽） */
 .ts-days { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 16px; }
@@ -379,3 +382,33 @@
 .trip-group-h small { font: 500 12px 'Fira Code', monospace; }
 .trip-group + .trip-group { margin-top: 20px; }
 .trip-card:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+/* ---------- 旅程清單頁 ---------- */
+.trips-head { align-items: end; }
+.trips-head-acts .btn { min-height: 44px; }
+.trips-empty {
+  display: grid; gap: 10px; justify-items: start; padding: 28px; margin-bottom: 20px;
+  border: 1px dashed var(--border2); border-radius: 14px; background: var(--card);
+}
+.trips-empty-t { font-size: 20px; font-weight: 700; }
+.trips-empty-d { color: var(--muted); font-size: 14px; line-height: 1.7; max-width: 60ch; }
+#trips-list { margin-bottom: 28px; }
+.trips-signals-h { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.trips-signals-h h2 { margin: 0; font-size: 16px; font-weight: 700; }
+.trips-quiet {
+  padding: 14px 16px; border-radius: 12px; background: var(--faint);
+  color: var(--muted); font-size: 14px;
+}
+.trip-card .trip-del { display: inline-grid; place-items: center; min-width: 32px; min-height: 32px; }
+
+/* 新增旅程對話框 */
+.nt-form { display: grid; gap: 14px; }
+.nt-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 480px) { .nt-row { grid-template-columns: 1fr; } }
+.nt-field { display: grid; gap: 5px; }
+.nt-field label { font-size: 13px; font-weight: 600; color: var(--text); text-transform: none; letter-spacing: normal; }
+.nt-field input { width: 100%; }
+.nt-field input[aria-invalid="true"] { border-color: var(--red); }
+.nt-hint { font-size: 12px; color: var(--muted); }
+.nt-err { font-size: 12px; color: var(--red); min-height: 0; }
+.nt-err:empty { display: none; }

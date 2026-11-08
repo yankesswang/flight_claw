@@ -1074,50 +1074,27 @@
        訂完票之後這個 App 還有沒有用。內容由 ui/js/trips.js 產生。 -->
   <section id="tab-trips">
     <div id="trips-overview">
-      <div class="page-head">
+      <div class="page-head trips-head">
         <div>
           <div class="eyebrow">MY TRIPS</div>
           <div class="page-title">我的旅程</div>
-          <p class="page-copy">追蹤與旅程是同一件事的兩個階段。訂完票之後，倒數、線上報到、簽證、住宿免費取消期限、當地天氣與行前清單都在這裡。</p>
+          <p class="page-copy">訂完票之後的倒數、住宿、每天去哪、花費與行前清單，都在每一趟裡面。</p>
+        </div>
+        <div class="trips-head-acts">
+          <button class="btn btn-primary" type="button" onclick="openNewTripModal()">＋ 新增旅程</button>
         </div>
       </div>
       <div id="trips-notice"></div>
 
-      <div class="panel">
-        <div class="panel-title-row">
-          <div>
-            <div class="panel-title">需要你動作的事</div>
-            <div class="panel-sub">每一則都說得出「為什麼是今天通知」。說不出來的就不會出現在這裡 —— 每天丟一則日常報價，代價是你會學會忽略這個頻道。</div>
-          </div>
+      <div id="trips-list"></div>
+
+      <section class="trips-signals">
+        <div class="trips-signals-h">
+          <h2>需要你動作的事</h2>
           <span class="sig-count" id="trips-signal-count" hidden></span>
         </div>
         <div id="trips-signals"></div>
-      </div>
-
-      <div class="panel">
-        <div class="panel-title-row">
-          <div><div class="panel-title">旅程</div></div>
-        </div>
-        <div id="trips-list"></div>
-      </div>
-
-      <div class="panel">
-        <div class="panel-title-row">
-          <div>
-            <div class="panel-title">手動新增一趟</div>
-            <div class="panel-sub">已經在別的地方訂好了？加進來就有倒數與行前清單。</div>
-          </div>
-        </div>
-        <div class="form-grid">
-          <div><label>目的地</label><input id="trip-new-dest" maxlength="3" placeholder="NRT"></div>
-          <div><label>出發</label><input id="trip-new-depart" type="date"></div>
-          <div><label>回程</label><input id="trip-new-return" type="date"></div>
-          <div><label>幾個人</label><input id="trip-new-adults" type="number" min="1" max="12" value="2"></div>
-          <div style="display:flex;align-items:flex-end">
-            <button class="btn btn-track" onclick="addManualTrip()">建立旅程</button>
-          </div>
-        </div>
-      </div>
+      </section>
     </div>
 
     <div id="trips-detail" style="display:none"></div>

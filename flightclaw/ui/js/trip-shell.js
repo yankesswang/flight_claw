@@ -127,8 +127,10 @@ function tsNightStripHtml(trip, stays, { compact = false } = {}) {
   }
   return `<div class="ts-nights ${compact ? 'compact' : ''}" role="list" aria-label="每晚住哪裡">
     ${segments.map(seg => {
-      const label = seg.stay ? tsStayCity(seg.stay.name) : '還沒訂';
-      const tone = seg.stay ? toneOf.get(seg.stay.id) : 'gap';
+      // 一段都還沒登記：那只是還沒填，不是漏訂 —— 用中性色。已經登記了一部分、
+      // 中間空出來的那幾晚才是真的缺口，那才用紅色斜紋。
+      const label = seg.stay ? tsStayCity(seg.stay.name) : stays.length ? '還沒訂' : '還沒登記住宿';
+      const tone = seg.stay ? toneOf.get(seg.stay.id) : stays.length ? 'gap' : 'none';
       return `<div class="ts-night tone-${tone}" role="listitem" style="flex:${seg.nights}"
         title="${escapeHtml(`${tsShortDate(seg.from)} 起 ${seg.nights} 晚：${seg.stay ? seg.stay.name : '還沒有住宿'}`)}">
         <span class="ts-night-name">${escapeHtml(label)}</span>
@@ -288,8 +290,8 @@ function tsNextHtml(data) {
 
 function tsFlightRow(label, dep, arr, from, to) {
   if (!dep) {
-    return `<div class="ts-flight empty"><span class="ts-flight-k">${label}</span>
-      <span class="ts-muted">還沒填時間</span></div>`;
+    return `<div class="ts-flight is-blank"><span class="ts-flight-k">${label}</span>
+      <button type="button" class="ts-card-link" onclick="openBookedForm()">填航班時間</button></div>`;
   }
   return `<div class="ts-flight">
     <span class="ts-flight-k">${label}</span>

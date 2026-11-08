@@ -3,8 +3,8 @@
  * 一個比價工具在按下購買的那一刻價值歸零，而那一刻其實是問題最多的時候。
  * 這一頁把「追蹤」延續成「旅程」—— 同一列資料換一個階段，不是另一個功能。
  *
- * 版面刻意分兩欄而不是分頁：倒數與行前清單必須同時看得見。清單如果要多點一下
- * 才看得到，它就會跟紙本待辦一樣被忘記，而清單正是這一頁存在的理由。
+ * 清單頁只做兩件事：看到每一趟、開一趟新的（頁首那顆「＋ 新增旅程」）。
+ * 單一旅程的版面在 trip-shell.js。
  */
 
 let currentTrip = null;
@@ -32,9 +32,12 @@ function renderTripList(list) {
   const host = document.getElementById('trips-list');
   tripListCache = list;
   if (!list.length) {
-    host.innerHTML = `<div class="plan-empty">
-      還沒有旅程。在「行程規劃」找到喜歡的組合後按「建立旅程」，
-      或在下面手動新增一趟已經訂好的。</div>`;
+    host.innerHTML = `<div class="trips-empty">
+      <div class="trips-empty-t">還沒有旅程</div>
+      <div class="trips-empty-d">已經訂好了？直接新增一趟，倒數、行前清單與住宿提醒會自己長出來。
+        還在比價的話，到「行程規劃」找到喜歡的組合後按「建立旅程」。</div>
+      <button class="btn btn-primary" type="button" onclick="openNewTripModal()">＋ 新增旅程</button>
+    </div>`;
     return;
   }
   // 即將出發的在上、已結束的在下，分兩組：回來之後還要對帳的那幾趟留在清單上，
@@ -52,11 +55,12 @@ function renderTripList(list) {
            aria-label="打開旅程：${escapeHtml(t.name)}" onclick="openTrip('${t.id}')"
            onkeydown="if (event.target === this && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openTrip('${t.id}'); }">
         <button class="trip-del" onclick="deleteTripFromList(event, '${t.id}')"
-                title="刪除這趟旅程">✕</button>
+                title="刪除這趟旅程" aria-label="刪除這趟旅程">${icon('trash', { size: 14 })}</button>
         <div class="cd">${escapeHtml(t.countdown)}</div>
         <div class="n">${escapeHtml(t.name)}</div>
-        <div class="r">${escapeHtml(t.origin)} → ${escapeHtml(t.destination)} ·
-          ${escapeHtml(t.depart_date)}${t.return_date ? ' – ' + escapeHtml(t.return_date.slice(5)) : ''}</div>
+        <div class="r">${escapeHtml((t.origin_label || t.origin).replace(/\(.*\)$/, ''))} → ${
+          escapeHtml((t.destination_label || t.destination).replace(/\(.*\)$/, ''))} ·
+          ${escapeHtml(t.depart_date.slice(5).replace('-', '/'))}${t.return_date ? ' – ' + escapeHtml(t.return_date.slice(5).replace('-', '/')) : ''}</div>
         <div class="bar">${pills}</div>
       </div>`;
   };
@@ -115,8 +119,8 @@ function renderSignals(list) {
     counter.hidden = !list.length;
   }
   if (!list.length) {
-    host.innerHTML = `<div class="plan-empty">現在沒有需要你動作的事。
-      這裡只會出現「說得出為什麼是今天」的提醒 —— 沒有消息就是沒有消息，不會用日常報價填版面。</div>`;
+    // 沒事就一行。這一區只放「說得出為什麼是今天」的提醒，空的時候不該佔掉半個螢幕。
+    host.innerHTML = '<div class="trips-quiet">現在沒有需要你動作的事。</div>';
     return;
   }
   host.innerHTML = '<div class="sig-list">' + list.map(s => {
@@ -430,19 +434,105 @@ async function fetchClimate(cityCode) {
   } catch (e) { toast(`抓不到：${e.message}`, 'error'); }
 }
 
-/* ---------- 手動新增旅程 ---------- */
+/* ---------- 新增旅程 ----------
+   以前在清單最底下一張表格，目的地要自己打三碼機場代碼。現在是頁首按鈕開一個
+   對話框：目的地打中文城市名稱就有建議（機場表本來就有中文名），錯誤寫在出錯的
+   那一格下面，建好直接開到那一趟的總覽 —— 總覽的「下一步」會接著說要填什麼。 */
 
-async function addManualTrip() {
-  const dest = document.getElementById('trip-new-dest').value.trim().toUpperCase();
-  const depart = document.getElementById('trip-new-depart').value;
-  const back = document.getElementById('trip-new-return').value;
-  const adults = Number(document.getElementById('trip-new-adults').value) || 2;
-  if (!dest || !depart) { toast('目的地與出發日期是必填的', 'error'); return; }
+let _airportLabels = null;
+
+async function tripAirportLabels() {
+  if (_airportLabels) return _airportLabels;
   try {
-    const trip = await planPost('/api/trips', {
-      destination: dest, depart_date: depart, return_date: back || null, adults,
-    });
-    toast('已建立', 'success');
-    openTrip(trip.id);
+    const data = await planGet('/api/airports');
+    _airportLabels = data.labels || {};
+  } catch (_) {
+    _airportLabels = {};
+  }
+  return _airportLabels;
+}
+
+/* 「維也納（VIE）」「VIE」「維也納」都要認得。對不到就回 null，不猜。 */
+function tripParseAirport(raw, labels) {
+  const text = (raw || '').trim();
+  if (!text) return null;
+  const m = text.match(/[（(]\s*([A-Za-z]{3})\s*[)）]/);
+  if (m) return m[1].toUpperCase();
+  if (/^[A-Za-z]{3}$/.test(text)) return text.toUpperCase();
+  const exact = Object.entries(labels).find(([, name]) => name === text);
+  if (exact) return exact[0];
+  const partial = Object.entries(labels).filter(([, name]) => name.includes(text));
+  return partial.length === 1 ? partial[0][0] : null;
+}
+
+function tripFieldError(id, message) {
+  const el = document.getElementById(`${id}-err`);
+  if (el) el.textContent = message || '';
+  const input = document.getElementById(id);
+  if (input) input.setAttribute('aria-invalid', message ? 'true' : 'false');
+  return !message;
+}
+
+async function openNewTripModal() {
+  const labels = await tripAirportLabels();
+  const options = Object.entries(labels)
+    .sort((a, b) => a[1].localeCompare(b[1], 'zh-Hant'))
+    .map(([code, name]) => `<option value="${escapeHtml(name)}（${code}）"></option>`).join('');
+  const field = (id, label, input, hint = '') => `
+    <div class="nt-field">
+      <label for="${id}">${label}</label>
+      ${input}
+      ${hint ? `<div class="nt-hint">${hint}</div>` : ''}
+      <div class="nt-err" id="${id}-err" role="alert"></div>
+    </div>`;
+  const pending = openModal({
+    title: '新增旅程',
+    bodyHtml: `<form class="nt-form" onsubmit="event.preventDefault()">
+      ${field('nt-dest', '目的地', `<input id="nt-dest" list="nt-airports" autocomplete="off"
+        placeholder="例：維也納、大阪、BKK" aria-describedby="nt-dest-err">
+        <datalist id="nt-airports">${options}</datalist>`, '打城市名稱會出現建議；也可以直接打三碼機場代碼。')}
+      <div class="nt-row">
+        ${field('nt-depart', '出發', '<input id="nt-depart" type="date" aria-describedby="nt-depart-err">')}
+        ${field('nt-return', '回程', '<input id="nt-return" type="date" aria-describedby="nt-return-err">')}
+      </div>
+      <div class="nt-row">
+        ${field('nt-adults', '幾個人', '<input id="nt-adults" type="number" min="1" max="12" value="2" inputmode="numeric">')}
+        ${field('nt-name', '名稱（選填）', '<input id="nt-name" maxlength="80" placeholder="例：關西賞櫻">')}
+      </div>
+    </form>`,
+    confirmLabel: '建立旅程',
+    onConfirm: () => {
+      const dest = tripParseAirport(document.getElementById('nt-dest').value, labels);
+      const depart = document.getElementById('nt-depart').value;
+      const back = document.getElementById('nt-return').value;
+      const adults = Number(document.getElementById('nt-adults').value);
+      const valid = [
+        tripFieldError('nt-dest', dest ? '' : '找不到這個目的地。從建議清單選一個，或打三碼機場代碼。'),
+        tripFieldError('nt-depart', depart ? '' : '要有出發日期。'),
+        tripFieldError('nt-return', back && depart && back < depart ? '回程不能早於出發。' : ''),
+        tripFieldError('nt-adults', adults >= 1 && adults <= 12 ? '' : '人數要在 1 到 12 之間。'),
+      ].every(Boolean);
+      if (!valid) {
+        const first = document.querySelector('.nt-form [aria-invalid="true"]');
+        if (first) first.focus();
+        return;
+      }
+      closeModal({
+        destination: dest, depart_date: depart, return_date: back || null, adults,
+        name: document.getElementById('nt-name').value.trim() || null,
+      });
+    },
+  });
+  // 跟其他日期區間同一個行為：回程不能早於出發，挪動出發日時回程跟著挪。
+  setupDateRangePair('nt-depart', 'nt-return');
+  const body = await pending;
+  if (!body) return;
+  try {
+    const trip = await planPost('/api/trips', body);
+    toast(`「${trip.name}」建好了`, 'success');
+    openTrip(trip.id, 'overview');
   } catch (e) { toast(`建立失敗：${e.message}`, 'error'); }
 }
+
+/* 舊的頁尾表單已經拿掉；保留名字給可能還在呼叫它的地方。 */
+function addManualTrip() { openNewTripModal(); }

@@ -170,4 +170,3 @@ setupDateRangePair('lv-from', 'lv-to');                      // 假期探索：�
 setupDateRangePair('ds-from', 'ds-to');                      // 我不知道要去哪：區間
 setupDateRangePair('rt-date', 'rt-return');                  // 單一航線：出發／回程
 setupDateRangePair('cmp-depart', 'cmp-return');              // 方案比較：出發／回程
-setupDateRangePair('trip-new-depart', 'trip-new-return');    // 手動新增旅程
