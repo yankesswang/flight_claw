@@ -944,14 +944,8 @@ function showTripCreated(trip) {
 
 async function openCreatedTrip(startItinerary) {
   if (!createdTrip || typeof openTrip !== 'function') return;
-  await openTrip(createdTrip.id);
-  if (startItinerary) {
-    const host = document.getElementById('trip-itinerary');
-    if (host) host.scrollIntoView({
-      behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
-      block: 'start',
-    });
-  }
+  // 行程在旅程頁裡是一個獨立視圖；要直接開始排，就開在那個視圖上。
+  await openTrip(createdTrip.id, startItinerary ? 'itinerary' : 'overview');
 }
 
 function startAnotherPlan() {

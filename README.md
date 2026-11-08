@@ -79,6 +79,7 @@
 <td valign="top">
 
 ### 🧳 住宿與訂位 <sup>NEW</sup>
+- 旅程頁分成**總覽／行程／訂位／花費／準備**五個分頁，總覽一頁讀完這趟的現況
 - 一趟旅程可以有**多段住宿**（大阪三晚 → 京都兩晚）
 - 每天早上從前一晚的飯店出發，換飯店那天晚上回新飯店
 - 火車、國內線、租車、餐廳、活動都能記，出現在當天時間軸上
@@ -130,16 +131,19 @@
 
 ## 📸 畫面
 
+一趟旅程分成五個分頁：**總覽**（下一步、航班、住宿夜晚條、花費、每天去哪）、**行程**、**訂位**、**花費**、**準備**。
+目前在哪個分頁會寫進網址（`#/trip/<id>/<分頁>`），重新整理、分享連結、瀏覽器返回鍵都照預期運作。
+
 <table>
 <tr>
 <td colspan="2" align="center">
-<b>住宿與訂位</b> — 多段住宿、晚數涵蓋、待確認提醒<br/><br/>
-<img src="docs/images/bookings.png" alt="住宿與訂位面板" />
+<b>訂位</b> — 航班、住宿夜晚條、依日期分組的訂位；點一列就能編輯<br/><br/>
+<img src="docs/images/bookings.png" alt="訂位分頁" />
 </td>
 </tr>
 <tr>
 <td width="52%" align="center" valign="top">
-<b>花費帳本</b> — 預估 vs 實花、分帳結算<br/><br/>
+<b>花費</b> — 頂端直接記一筆、預估 vs 實花、按天小計<br/><br/>
 <img src="docs/images/ledger.png" alt="花費帳本" />
 </td>
 <td width="48%" align="center" valign="top">

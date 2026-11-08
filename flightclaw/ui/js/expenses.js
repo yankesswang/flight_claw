@@ -59,18 +59,86 @@ function exRowHtml(e) {
     ? `${escapeHtml(e.paid_by)} 付${e.split && e.split.length ? `，${e.split.map(escapeHtml).join('、')} 分` : ''}`
     : '';
   return `
-    <div class="ex-row">
-      <span class="ex-date">${e.spent_on ? escapeHtml(e.spent_on.slice(5).replace('-', '/')) : '—'}</span>
+    <div class="ex-row is-editable" role="button" tabindex="0" aria-label="編輯：${escapeHtml(e.title)}"
+      onclick="exEdit(${e.id})" onkeydown="bkRowKey(event, () => exEdit(${e.id}))">
+      <span class="ex-cat cat-${escapeHtml(e.category)}">${escapeHtml(e.category_label)}</span>
       <div class="ex-main">
-        <div class="ex-t"><span class="bk-kind">${escapeHtml(e.category_label)}</span>${escapeHtml(e.title)}</div>
+        <div class="ex-t">${escapeHtml(e.title)}</div>
         ${who || e.note ? `<div class="bk-d">${[who, e.note ? escapeHtml(e.note) : ''].filter(Boolean).join(' · ')}</div>` : ''}
       </div>
       <div class="ex-amt">${exMoney(e.amount_twd)}${foreign}</div>
-      <div class="bk-acts">
-        <button class="btn btn-ghost btn-sm" onclick="exEdit(${e.id})">編輯</button>
-        <button class="x" onclick="exDelete(${e.id})" title="刪除">✕</button>
-      </div>
     </div>`;
+}
+
+/* 記帳依日期分組，每天一個小計 —— 「那天花了多少」比「第 17 筆是什麼」常被問。 */
+function exGroupsHtml(expenses) {
+  const groups = [];
+  for (const e of expenses) {
+    const key = e.spent_on || '';
+    let g = groups.find(x => x.key === key);
+    if (!g) { g = { key, items: [], total: 0 }; groups.push(g); }
+    g.items.push(e);
+    g.total += e.amount_twd || 0;
+  }
+  const WEEK = ['日', '一', '二', '三', '四', '五', '六'];
+  return groups.map(g => {
+    let head = '沒有日期';
+    if (g.key) {
+      const d = new Date(`${g.key}T00:00:00`);
+      head = `${escapeHtml(g.key.slice(5).replace('-', '/'))}（${WEEK[d.getDay()]}）`;
+    }
+    return `<div class="bk-group"><div class="bk-group-h">${head}<small>${g.items.length} 筆</small>
+      <span class="ex-day-total">${exMoney(g.total)}</span></div>
+      ${g.items.map(exRowHtml).join('')}</div>`;
+  }).join('');
+}
+
+/* 快速記帳列：最常做的那個動作不該藏在對話框後面。名稱、金額、幣別、分類四格，
+ * Enter 就存；要填付款人、分帳、刷卡台幣的時候才按「更多欄位」開完整表單。 */
+function exQuickAddHtml(l) {
+  const cats = l.categories || {};
+  const d = currentTrip ? exDefaults() : { currency: 'TWD' };
+  return `<form class="ex-quick" id="ex-quick" onsubmit="event.preventDefault();exQuickSubmit(this)">
+    <input name="title" placeholder="花在什麼（例：一蘭拉麵）" aria-label="花在什麼" maxlength="80" required>
+    <input name="amount" type="number" inputmode="decimal" step="any" min="0" placeholder="金額" aria-label="金額" required>
+    <select name="currency" aria-label="幣別">${EX_CURRENCIES.map(c =>
+      `<option value="${c}" ${c === d.currency ? 'selected' : ''}>${c}</option>`).join('')}</select>
+    <select name="category" aria-label="分類">${Object.entries(cats).map(([k, v]) =>
+      `<option value="${k}" ${k === 'food' ? 'selected' : ''}>${escapeHtml(v)}</option>`).join('')}</select>
+    <button class="btn btn-primary btn-sm" type="submit">${icon('plus', { size: 15 })}記一筆</button>
+    <button class="ex-more-fields" type="button" onclick="exEdit(null, exQuickValues())">更多欄位</button>
+  </form>`;
+}
+
+/* 在快速列打到一半按「更多欄位」：已經打的字要帶進完整表單，不能讓人重打。 */
+function exQuickValues() {
+  const f = document.getElementById('ex-quick');
+  if (!f) return null;
+  return { title: f.title.value, amount: f.amount.value, currency: f.currency.value,
+           category: f.category.value };
+}
+
+async function exQuickSubmit(form) {
+  const title = form.title.value.trim();
+  const amount = Number(form.amount.value);
+  if (!title) { form.title.focus(); return; }
+  if (!(amount > 0)) { form.amount.focus(); toast('金額要大於 0', 'error'); return; }
+  const d = exDefaults();
+  form.querySelector('button[type="submit"]').disabled = true;
+  try {
+    await bkSend('POST', `/api/trips/${encodeURIComponent(bkTripId())}/expenses`, {
+      title, amount, currency: form.currency.value, category: form.category.value,
+      spent_on: d.spent_on,
+    });
+    toast(`記好了：${title}`, 'success');
+    await openTrip(bkTripId());
+    // 連續記帳：存完游標回到第一格，不用再點一次。
+    const next = document.querySelector('#ex-quick input[name="title"]');
+    if (next) next.focus();
+  } catch (e) {
+    toast(`存不進去：${e.message}`, 'error');
+    form.querySelector('button[type="submit"]').disabled = false;
+  }
 }
 
 function expensesPanelHtml(data) {
@@ -78,38 +146,37 @@ function expensesPanelHtml(data) {
   if (!l) return '';
   const travelers = l.travelers || [];
   return `
-    <div class="panel" id="trip-ledger">
-      <div class="panel-title-row">
-        <div><div class="panel-title">花費帳本</div>
-          <div class="panel-sub">實際花掉的錢。已訂的機票、住宿、訂位會自動算進來，不用再記一次。</div></div>
-        <div style="display:flex;gap:6px">
-          <button class="btn btn-ghost btn-sm" onclick="exEditTravelers()"
-            title="填了兩個人以上就會算分帳">同行者${travelers.length ? `（${travelers.length}）` : ''}</button>
-          <button class="btn btn-primary btn-sm" onclick="exEdit(null)">＋ 記一筆</button>
-        </div>
-      </div>
+    <section class="ts-card" id="trip-ledger">
+      <div class="ts-card-head"><h3>${icon('wallet', { size: 16 })}花費帳本</h3>
+        <button type="button" class="ts-card-link" onclick="exEditTravelers()"
+          title="填了兩個人以上就會算分帳">同行者${travelers.length ? `（${travelers.length}）` : ''}</button></div>
       <div class="ex-head">
         <div><div class="k">實花</div><div class="v">${exMoney(l.total_twd)}</div></div>
         <div><div class="k">已訂</div><div class="v sm">${exMoney(l.booked_twd)}</div></div>
         <div><div class="k">記帳</div><div class="v sm">${exMoney(l.spent_twd)}</div></div>
         ${l.planned_twd ? `<div><div class="k">預估</div><div class="v sm">${exMoney(l.planned_twd)}</div></div>` : ''}
       </div>
-      ${exPlanHtml(l.plan || [])}
+      ${exQuickAddHtml(l)}
+      <details class="ex-fold" ${(l.plan || []).length ? 'open' : ''}>
+        <summary>預估 vs 實花</summary>
+        ${exPlanHtml(l.plan || [])}
+      </details>
       ${exSettlementHtml(l.settlement)}
-      <div class="ex-sub">記帳（${l.expenses.length}）</div>
-      ${l.expenses.length ? l.expenses.map(exRowHtml).join('')
-        : '<div class="plan-empty">還沒有記帳。旅途中隨手記，回來就知道錢花到哪去了。</div>'}
+      <div class="ex-sub">記帳（${l.expenses.length} 筆・${exMoney(l.spent_twd)}）</div>
+      ${l.expenses.length ? exGroupsHtml(l.expenses)
+        : '<div class="ts-muted">還沒有記帳。旅途中隨手記，回來就知道錢花到哪去了。</div>'}
       ${l.booked.length ? `
         <details class="ex-booked">
-          <summary>已訂的 ${l.booked.length} 項（${exMoney(l.booked_twd)}）—— 在「住宿與訂位」改</summary>
+          <summary>已訂的 ${l.booked.length} 項（${exMoney(l.booked_twd)}）—— 在「訂位」改</summary>
           ${l.booked.map(b => `
             <div class="ex-row">
-              <span class="ex-date">${b.spent_on ? escapeHtml(b.spent_on.slice(5).replace('-', '/')) : '—'}</span>
-              <div class="ex-main"><div class="ex-t"><span class="bk-kind">${escapeHtml(b.category_label)}</span>${escapeHtml(b.title)}</div></div>
-              <div class="ex-amt">${exMoney(b.amount_twd)}</div><div></div>
+              <span class="ex-cat cat-${escapeHtml(b.category)}">${escapeHtml(b.category_label)}</span>
+              <div class="ex-main"><div class="ex-t">${escapeHtml(b.title)}</div>
+                <div class="bk-d">${b.spent_on ? escapeHtml(b.spent_on.slice(5).replace('-', '/')) : ''}</div></div>
+              <div class="ex-amt">${exMoney(b.amount_twd)}</div>
             </div>`).join('')}
         </details>` : ''}
-    </div>`;
+    </section>`;
 }
 
 /* ---------- 表單 ---------- */
@@ -125,7 +192,7 @@ function exDefaults() {
   return { spent_on: within ? iso : t.depart_date, currency: last ? last.currency : 'TWD' };
 }
 
-async function exEdit(expenseId) {
+async function exEdit(expenseId, prefill = null) {
   const l = exLedger();
   const existing = expenseId == null ? null : l.expenses.find(e => e.id === expenseId);
   const travelers = l.travelers || [];
@@ -155,6 +222,8 @@ async function exEdit(expenseId) {
       </div>
       ${splitBoxes}
       ${bkField('ex-note', '備註', 'text')}
+      ${existing ? `<button type="button" class="bk-delete"
+        onclick="closeModal(null);exDelete(${existing.id})">${icon('trash', { size: 14 })}刪除這筆</button>` : ''}
     </div>`,
     confirmLabel: '存好',
     onConfirm: () => {
@@ -176,7 +245,12 @@ async function exEdit(expenseId) {
     'ex-paid': existing.paid_by || '', 'ex-note': existing.note,
     // 只有原本就是手填台幣的才帶回來；換匯算出來的數字不該變成「使用者填的」。
     'ex-twd': existing.fx_source === 'manual' ? existing.amount_twd : null,
-  } : { 'ex-currency': defaults.currency, 'ex-date': defaults.spent_on, 'ex-category': 'food' });
+  } : {
+    'ex-currency': (prefill && prefill.currency) || defaults.currency, 'ex-date': defaults.spent_on,
+    'ex-category': (prefill && prefill.category) || 'food',
+    'ex-title': prefill && prefill.title ? prefill.title : null,
+    'ex-amount': prefill && prefill.amount ? prefill.amount : null,
+  });
   if (existing && existing.split) {
     travelers.forEach((n, i) => {
       const el = document.getElementById(`ex-split-${i}`);

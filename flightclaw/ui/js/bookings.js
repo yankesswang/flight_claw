@@ -53,7 +53,9 @@ function bkStayRowHtml(s) {
     s.price_twd != null ? planMoney(s.price_twd) : null,
   ].filter(Boolean).join(' · ');
   return `
-    <div class="bk-row">
+    <div class="bk-row is-editable" role="button" tabindex="0"
+      aria-label="編輯住宿：${escapeHtml(s.name)}"
+      onclick="bkEditStay(${s.id})" onkeydown="bkRowKey(event, () => bkEditStay(${s.id}))">
       <span class="bk-ic">${icon('hotel', { size: 16 })}</span>
       <div class="bk-main">
         <div class="bk-t">${escapeHtml(s.name)}</div>
@@ -62,12 +64,9 @@ function bkStayRowHtml(s) {
         ${s.free_cancel_until
           ? `<div class="bk-d">免費取消到 ${escapeHtml(s.free_cancel_until)}</div>` : ''}
         ${s.located ? '' : `<div class="bk-d warn">還沒定位 —— 排程不會從這裡算路線。
-          按「編輯」用 Google 找一次這間。</div>`}
+          點這一列，用「在 Google 找這間」補上。</div>`}
       </div>
-      <div class="bk-acts">
-        <button class="btn btn-ghost btn-sm" onclick="bkEditStay(${s.id})">編輯</button>
-        <button class="x" onclick="bkDeleteStay(${s.id})" title="刪除">✕</button>
-      </div>
+      <span class="bk-chev">${icon('pencil', { size: 14 })}</span>
     </div>`;
 }
 
@@ -76,7 +75,7 @@ function bkReservationRowHtml(r) {
     ? `${escapeHtml(r.from_name || '?')} → ${escapeHtml(r.to_name || '?')}`
     : (r.location ? escapeHtml(r.location) : '');
   const when = r.start_at
-    ? `${bkShortDate(r.date)}${r.time ? ' ' + escapeHtml(r.time) : ''}${r.end_time ? '–' + escapeHtml(r.end_time) : ''}`
+    ? (r.time ? `${escapeHtml(r.time)}${r.end_time ? '–' + escapeHtml(r.end_time) : ''}` : '整天')
     : '還沒填時間';
   const meta = [
     place || null,
@@ -87,42 +86,77 @@ function bkReservationRowHtml(r) {
   const status = r.status === 'pending' ? '<span class="bk-pill warn">待確認</span>'
     : r.status === 'cancelled' ? '<span class="bk-pill">已取消</span>' : '';
   return `
-    <div class="bk-row ${r.status === 'cancelled' ? 'cancelled' : ''}">
+    <div class="bk-row is-editable ${r.status === 'cancelled' ? 'cancelled' : ''}" role="button" tabindex="0"
+      aria-label="編輯訂位：${escapeHtml(r.title)}"
+      onclick="bkEditReservation(${r.id})" onkeydown="bkRowKey(event, () => bkEditReservation(${r.id}))">
       <span class="bk-ic">${icon(BK_KIND_ICON[r.kind] || 'ticket', { size: 16 })}</span>
       <div class="bk-main">
         <div class="bk-t"><span class="bk-kind">${escapeHtml(r.kind_label)}</span>${escapeHtml(r.title)} ${status}</div>
         <div class="bk-d"><span class="bk-when">${when}</span>${meta ? ` · ${meta}` : ''}</div>
-        ${r.notes ? `<div class="bk-d">${escapeHtml(r.notes)}</div>` : ''}
+        ${r.notes ? `<div class="bk-d bk-clamp">${escapeHtml(r.notes)}</div>` : ''}
       </div>
-      <div class="bk-acts">
-        <button class="btn btn-ghost btn-sm" onclick="bkEditReservation(${r.id})">編輯</button>
-        <button class="x" onclick="bkDeleteReservation(${r.id})" title="刪除">✕</button>
-      </div>
+      <span class="bk-chev">${icon('pencil', { size: 14 })}</span>
     </div>`;
 }
 
-function bookingsPanelHtml(data) {
+function bkRowKey(event, fn) {
+  if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); fn(); }
+}
+
+/* 訂位依日期分組。二十幾筆攤成一條清單時，「10/24 那天要搭什麼」得一筆一筆讀日期；
+ * 分組之後日期只寫一次，眼睛直接找那一天。 */
+function bkReservationGroupsHtml(reservations) {
+  const groups = [];
+  for (const r of reservations) {
+    const key = r.date || '';
+    let g = groups.find(x => x.key === key);
+    if (!g) { g = { key, items: [] }; groups.push(g); }
+    g.items.push(r);
+  }
+  const WEEK = ['日', '一', '二', '三', '四', '五', '六'];
+  return groups.map(g => {
+    let head = '還沒填日期';
+    if (g.key) {
+      const d = new Date(`${g.key}T00:00:00`);
+      head = `${bkShortDate(g.key)}（${WEEK[d.getDay()]}）`;
+    }
+    return `<div class="bk-group"><div class="bk-group-h">${head}<small>${g.items.length}</small></div>
+      ${g.items.map(bkReservationRowHtml).join('')}</div>`;
+  }).join('');
+}
+
+function bookingsViewHtml(data) {
+  const t = data.trip;
   const stays = data.stays || [];
   const reservations = data.reservations || [];
-  return `
-    <div class="panel" id="trip-bookings">
-      <div class="panel-title-row">
-        <div><div class="panel-title">住宿與訂位</div>
-          <div class="panel-sub">住宿可以分好幾段（換城市就換飯店）。每天的起點跟著住宿走。</div></div>
-        <div style="display:flex;gap:6px">
-          <button class="btn btn-ghost btn-sm" onclick="bkEditStay(null)">＋ 住宿</button>
-          <button class="btn btn-ghost btn-sm" onclick="bkEditReservation(null)">＋ 訂位</button>
-        </div>
-      </div>
-      ${bkCoverageHtml(data.stay_coverage, stays)}
-      ${stays.map(bkStayRowHtml).join('')}
-      <div class="bk-sub">其他訂位</div>
-      ${reservations.length
-        ? reservations.map(bkReservationRowHtml).join('')
-        : `<div class="plan-empty">火車、國內線、租車、餐廳、活動 —— 有固定時間的都可以記在這裡，
+  return `<div class="ts-split bookings">
+    <div class="ts-stack">
+      <section class="ts-card">
+        <div class="ts-card-head"><h3>${icon('plane', { size: 16 })}航班</h3>
+          <button type="button" class="ts-card-link" onclick="openBookedForm()">${icon('pencil', { size: 14 })}編輯</button></div>
+        ${typeof tsFlightsHtml === 'function' ? tsFlightsHtml(t) : ''}
+      </section>
+      <section class="ts-card" id="trip-bookings">
+        <div class="ts-card-head"><h3>${icon('hotel', { size: 16 })}住宿</h3>
+          <button type="button" class="btn btn-ghost btn-sm" onclick="bkEditStay(null)">${icon('plus', { size: 15 })}加一段住宿</button></div>
+        ${typeof tsNightStripHtml === 'function' ? tsNightStripHtml(t, stays) : ''}
+        ${bkCoverageHtml(data.stay_coverage, stays)}
+        ${stays.map(bkStayRowHtml).join('')}
+        <div class="ts-small ts-muted" style="margin-top:8px">住宿可以分好幾段（換城市就換飯店），每天的起點跟著住宿走。</div>
+      </section>
+    </div>
+    <section class="ts-card">
+      <div class="ts-card-head"><h3>${icon('ticket', { size: 16 })}其他訂位<small>${reservations.length}</small></h3>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="bkEditReservation(null)">${icon('plus', { size: 15 })}加一筆訂位</button></div>
+      ${reservations.length ? bkReservationGroupsHtml(reservations)
+        : `<div class="ts-muted">火車、國內線、租車、餐廳、活動 —— 有固定時間的都可以記在這裡，
             會出現在當地行程那一天的時間軸上。</div>`}
-    </div>`;
+    </section>
+  </div>`;
 }
+
+/* 舊版旅程頁還在用這個名字的地方，給同一份內容。 */
+function bookingsPanelHtml(data) { return bookingsViewHtml(data); }
 
 /* ---------- 表單 ---------- */
 
@@ -201,6 +235,7 @@ function bkStayForm() {
     <label class="bk-field">備註<textarea id="bk-s-notes" rows="2"></textarea></label>
     <input id="bk-s-lat" type="hidden"><input id="bk-s-lon" type="hidden">
     <input id="bk-s-place" type="hidden">
+    <div id="bk-s-danger"></div>
     <div class="bk-d">旅程 ${escapeHtml(t.depart_date)}${t.return_date ? ' – ' + escapeHtml(t.return_date) : ''}。
       晚數照「入住日到退房日前一天」算，跟訂房網站一樣。</div>
   </div>`;
@@ -268,6 +303,8 @@ async function bkEditStay(stayId) {
     }),
   });
   if (existing) {
+    document.getElementById('bk-s-danger').innerHTML = `<button type="button" class="bk-delete"
+      onclick="closeModal(null);bkDeleteStay(${existing.id})">${icon('trash', { size: 14 })}刪除這段住宿</button>`;
     bkFill({
       'bk-s-name': existing.name, 'bk-s-in': existing.checkin_date,
       'bk-s-out': existing.checkout_date, 'bk-s-intime': existing.checkin_time,
@@ -334,6 +371,7 @@ function bkReservationForm(kinds) {
     </div>
     <label class="bk-field">備註<textarea id="bk-r-notes" rows="2"></textarea></label>
     <div class="bk-d">「待確認」的訂位會在行前清單出現一項，收到確認信改成已確認就會消失。</div>
+    <div id="bk-r-danger"></div>
   </div>`;
 }
 
@@ -354,6 +392,8 @@ async function bkEditReservation(reservationId) {
     }),
   });
   if (existing) {
+    document.getElementById('bk-r-danger').innerHTML = `<button type="button" class="bk-delete"
+      onclick="closeModal(null);bkDeleteReservation(${existing.id})">${icon('trash', { size: 14 })}刪除這筆訂位</button>`;
     bkFill({
       'bk-r-kind': existing.kind, 'bk-r-status': existing.status, 'bk-r-title': existing.title,
       'bk-r-start': existing.start_at, 'bk-r-end': existing.end_at,

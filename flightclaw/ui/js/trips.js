@@ -37,7 +37,9 @@ function renderTripList(list) {
       或在下面手動新增一趟已經訂好的。</div>`;
     return;
   }
-  host.innerHTML = '<div class="trip-grid">' + list.map(t => {
+  // 即將出發的在上、已結束的在下，分兩組：回來之後還要對帳的那幾趟留在清單上，
+  // 但不能跟下個月要出發的那一趟混在一起排。
+  const card = t => {
     const pills = [
       `<span class="pill">${t.adults} 人${t.nights ? ` · ${t.nights} 晚` : ''}</span>`,
       t.status === 'booked'
@@ -46,7 +48,9 @@ function renderTripList(list) {
       t.pnr ? `<span class="pill">${escapeHtml(t.pnr)}</span>` : '',
     ].filter(Boolean).join('');
     return `
-      <div class="trip-card phase-${t.phase}" onclick="openTrip('${t.id}')">
+      <div class="trip-card phase-${t.phase}" role="button" tabindex="0"
+           aria-label="打開旅程：${escapeHtml(t.name)}" onclick="openTrip('${t.id}')"
+           onkeydown="if (event.target === this && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openTrip('${t.id}'); }">
         <button class="trip-del" onclick="deleteTripFromList(event, '${t.id}')"
                 title="刪除這趟旅程">✕</button>
         <div class="cd">${escapeHtml(t.countdown)}</div>
@@ -55,7 +59,15 @@ function renderTripList(list) {
           ${escapeHtml(t.depart_date)}${t.return_date ? ' – ' + escapeHtml(t.return_date.slice(5)) : ''}</div>
         <div class="bar">${pills}</div>
       </div>`;
-  }).join('') + '</div>';
+  };
+  const active = list.filter(t => t.phase !== 'done');
+  const done = list.filter(t => t.phase === 'done');
+  const group = (title, items) => items.length ? `
+    <div class="trip-group">
+      ${title ? `<div class="trip-group-h">${title}<small>${items.length}</small></div>` : ''}
+      <div class="trip-grid">${items.map(card).join('')}</div>
+    </div>` : '';
+  host.innerHTML = group(done.length ? '即將出發與規劃中' : '', active) + group('已結束', done);
 }
 
 /* 訊號的嚴重度來自後端的 kind，畫面不自己判斷 —— 有硬截止日、過了就是錢的
@@ -136,181 +148,46 @@ function renderSignals(list) {
 
 /* ---------- 單一旅程 ---------- */
 
-async function openTrip(tripId) {
+/* 打開一趟旅程。`view` 是五個視圖之一（見 trip-shell.js）；不給就停在原本那個 ——
+ * 記完一筆、改完住宿之後的重新整理，不該把人丟回總覽、也不該捲回頁首。 */
+async function openTrip(tripId, view, { push = true } = {}) {
   if (typeof activateTab === 'function') activateTab('trips', { silent: true });
   document.getElementById('trips-overview').style.display = 'none';
   const detail = document.getElementById('trips-detail');
   detail.style.display = '';
-  detail.innerHTML = '<div class="plan-empty"><span class="spinner"></span> 載入中…</div>';
+  const sameTrip = !!(currentTrip && currentTrip.trip && currentTrip.trip.id === tripId);
+  const keepScroll = sameTrip ? window.scrollY : 0;
+  const nextView = view || (sameTrip && typeof _tripView !== 'undefined' ? _tripView : 'overview');
+  if (!sameTrip) {
+    detail.innerHTML = '<div class="plan-empty"><span class="spinner"></span> 載入中…</div>';
+  }
   try {
     currentTrip = await planGet(`/api/trips/${encodeURIComponent(tripId)}`);
   } catch (e) {
     detail.innerHTML = `<div class="notice error">${escapeHtml(e.message)}</div>`;
     return;
   }
-  renderTripDetail(currentTrip);
+  renderTripDetail(currentTrip, nextView);
+  if (typeof tripSetHash === 'function') tripSetHash(tripId, nextView, push && !sameTrip);
+  if (sameTrip) window.scrollTo(0, keepScroll);
+  else window.scrollTo(0, 0);
+  if (nextView === 'itinerary' && typeof switchTripView === 'function') {
+    await switchTripView('itinerary', { push: false });
+    if (sameTrip) window.scrollTo(0, keepScroll);
+  }
 }
 
-function closeTrip() {
+function closeTrip({ push = true } = {}) {
   document.getElementById('trips-detail').style.display = 'none';
   document.getElementById('trips-overview').style.display = '';
   currentTrip = null;
+  if (push && typeof tripClearHash === 'function') tripClearHash();
   loadTrips();
 }
 
-function renderTripDetail(data) {
-  const t = data.trip;
-  const summary = data.checklist_summary;
-  const detail = document.getElementById('trips-detail');
-
-  const checklist = data.checklist.map(c => `
-    <div class="ck-item ${c.done ? 'done' : ''} ${c.overdue ? 'overdue' : ''}">
-      <input type="checkbox" ${c.done ? 'checked' : ''}
-             onchange="toggleCheck(${c.id}, this.checked)">
-      <div>
-        <div class="l">${escapeHtml(c.label)}</div>
-        ${c.detail ? `<div class="d">${escapeHtml(c.detail)}</div>` : ''}
-      </div>
-      <div style="text-align:right">
-        <div class="due">${c.due_date ? escapeHtml(c.due_date.slice(5)) : ''}
-          ${c.days_left != null && !c.done
-            ? `<br><span style="opacity:.7">${c.days_left < 0 ? `逾期 ${-c.days_left} 天` : `剩 ${c.days_left} 天`}</span>`
-            : ''}</div>
-        ${c.auto ? '' : `<button class="x" onclick="deleteCheck(${c.id})" title="刪除">✕</button>`}
-      </div>
-    </div>`).join('');
-
-  const wx = data.weather;
-  const wxHtml = wx && wx.available ? `
-    <div class="wx-row">
-      <div class="wx-stat"><div class="k">氣溫</div><div class="v">${wx.temp_min}–${wx.temp_max}°</div></div>
-      <div class="wx-stat"><div class="k">降雨日</div><div class="v">${wx.rain_day_pct}%</div></div>
-      ${wx.sunset ? `<div class="wx-stat"><div class="k">日落</div><div class="v">${wx.sunset}</div></div>` : ''}
-      ${wx.expected_rain_days != null
-        ? `<div class="wx-stat"><div class="k">預期雨天</div><div class="v">${wx.expected_rain_days}</div></div>` : ''}
-    </div>
-    ${(wx.risks || []).map(r =>
-      `<div class="ev-item"><div class="h"><span class="n">${escapeHtml(r.label)}</span>
-        <span class="imp warn">${escapeHtml(r.severity)}</span></div>
-        <div class="note">${escapeHtml(r.note || '')}</div>
-        <div class="src">${escapeHtml(r.source || '')}</div></div>`).join('')}
-    <div class="wx-caveat">${escapeHtml(wx.caveat || '')} 依據 ${wx.sample_years} 年歷史觀測（${escapeHtml(wx.source || '')}）。</div>
-  ` : `
-    <div class="plan-empty">還沒抓過 ${escapeHtml(t.city_name || t.destination)} 的歷史氣候。
-      <br><button class="btn btn-ghost btn-sm" style="margin-top:10px"
-        onclick="fetchClimate('${escapeHtml(t.city_code || t.destination)}')">現在去抓</button></div>
-    ${(wx?.risks || []).map(r =>
-      `<div class="ev-item"><div class="h"><span class="n">${escapeHtml(r.label)}</span></div>
-        <div class="note">${escapeHtml(r.note || '')}</div></div>`).join('')}`;
-
-  const evs = (data.events || []).map(e => `
-    <div class="ev-item">
-      <div class="h"><span class="d">${escapeHtml(e.display)}</span>
-        <span class="n">${escapeHtml(e.name)}</span>
-        <span class="imp ${e.tone}">${escapeHtml(e.impact_label)}</span></div>
-      ${e.note ? `<div class="note">${escapeHtml(e.note)}</div>` : ''}
-      ${e.source ? `<div class="src">${escapeHtml(e.source)}</div>` : ''}
-    </div>`).join('') || '<div class="plan-empty">這段期間當地沒有特別的活動或假日。</div>';
-
-  const movement = data.cost_movement;
-
-  detail.innerHTML = `
-    <div class="page-head">
-      <div>
-        <div class="eyebrow">${escapeHtml(t.countdown)}</div>
-        <div class="trip-title-row">
-          <div class="page-title" id="trip-title">${escapeHtml(t.name)}</div>
-          <button class="btn btn-ghost btn-sm trip-rename" onclick="startRenameTrip()"
-                  title="改名稱">✎ 改名稱</button>
-        </div>
-        <p class="page-copy">${escapeHtml(t.origin_label)} → ${escapeHtml(t.destination_label)} ·
-          ${escapeHtml(t.depart_date)}${t.return_date ? ' – ' + escapeHtml(t.return_date) : ''} ·
-          ${t.adults} 人 ${t.rooms} 房</p>
-      </div>
-      <div class="head-stat-row">
-        <div class="head-stat"><div class="head-stat-k">狀態</div>
-          <div class="head-stat-v">${t.status === 'booked' ? '已訂' : '規劃中'}</div></div>
-        <div class="head-stat"><div class="head-stat-k">待辦</div>
-          <div class="head-stat-v">${summary.done}/${summary.total}</div></div>
-        <div class="head-stat"><div class="head-stat-k">逾期</div>
-          <div class="head-stat-v" style="${summary.overdue ? 'color:var(--red)' : ''}">${summary.overdue}</div></div>
-      </div>
-    </div>
-
-    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">
-      <button class="btn btn-ghost btn-sm" onclick="closeTrip()">← 回到旅程清單</button>
-      ${t.status !== 'booked'
-        ? `<button class="btn btn-primary btn-sm" onclick="openBookedForm()">標記為已訂</button>`
-        : `<button class="btn btn-ghost btn-sm" onclick="openBookedForm()">編輯訂位資訊</button>`}
-      <button class="btn btn-ghost btn-sm" onclick="runTripPreflight()">訂票前檢查</button>
-      <button class="btn btn-ghost btn-sm" onclick="snapshotTrip()">記錄目前成本</button>
-      <button class="btn btn-ghost btn-sm" onclick="openCalendarExport()"
-        title="航班、住宿、訂位、排好的行程與待辦，匯入或訂閱到手機行事曆">行事曆</button>
-      <button class="btn btn-danger btn-sm" onclick="deleteTrip()">刪除旅程</button>
-    </div>
-
-    <div id="trip-notice"></div>
-
-    ${typeof bookingsPanelHtml === 'function' ? bookingsPanelHtml(data) : ''}
-
-    <div id="trip-itinerary"></div>
-
-    <div class="trip-cols">
-      <div>
-        <div class="panel">
-          <div class="panel-title-row">
-            <div><div class="panel-title">行前清單</div>
-              <div class="panel-sub">依這趟旅行自己的事實生成，帶日期。打勾的項目會留著。</div></div>
-            <div style="display:flex;gap:6px">
-              <button class="btn btn-ghost btn-sm" onclick="addCheckItem()">＋ 自己加一項</button>
-              <button class="btn btn-ghost btn-sm" onclick="regenChecklist()" title="日期改過之後重算">重新生成</button>
-            </div>
-          </div>
-          ${checklist || '<div class="plan-empty">沒有待辦項目。</div>'}
-        </div>
-
-        <div class="panel">
-          <div class="panel-title-row"><div>
-            <div class="panel-title">整趟成本</div>
-            <div class="panel-sub">實線＝實際報價，虛線＝區域行情估算。兩者永遠分開顯示。</div></div></div>
-          ${movement ? `<div class="cmp-verdict" style="margin-bottom:12px">${escapeHtml(movement.line)}</div>` : ''}
-          ${data.cost ? costBreakdownHtml(data.cost) : '<div class="plan-empty">算不出成本。</div>'}
-        </div>
-
-        ${typeof expensesPanelHtml === 'function' ? expensesPanelHtml(data) : ''}
-      </div>
-
-      <div>
-        <div class="panel">
-          <div class="panel-title-row"><div>
-            <div class="panel-title">天氣與季節風險</div>
-            <div class="panel-sub">歷史觀測統計，不是預報。</div></div></div>
-          ${wxHtml}
-        </div>
-
-        <div class="panel">
-          <div class="panel-title-row"><div>
-            <div class="panel-title">當地活動與特殊日期</div>
-            <div class="panel-sub">解釋為什麼這幾天的住宿特別貴，或特別值得去。</div></div></div>
-          ${evs}
-        </div>
-
-        ${data.transfer ? `
-        <div class="panel">
-          <div class="panel-title-row"><div>
-            <div class="panel-title">機場交通</div></div></div>
-          <div style="font-size:13px">${escapeHtml(data.transfer.transfer_label || '')}</div>
-          <div style="font-size:12px;color:var(--muted);margin-top:4px">
-            約 ${data.transfer.transfer_min} 分鐘 · 單程每人約 ${planMoney(data.transfer.transfer)}（估算）</div>
-        </div>` : ''}
-      </div>
-    </div>
-
-    <div class="panel" id="trip-preflight" style="display:none"></div>`;
-
-  // 行程另外用一個請求載入：它比詳情頁其他區塊都大，而且使用者常常只是來看
-  // 倒數或清單。掛掉也不該把整頁拖下水，所以錯誤自己在那個容器裡顯示。
-  if (typeof loadItinerary === 'function') loadItinerary(t.id);
+/* 版面在 trip-shell.js：頁首、分頁列、五個視圖。這裡只是入口。 */
+function renderTripDetail(data, view) {
+  tripShellRender(data, view);
 }
 
 /* ---------- 清單操作 ---------- */
@@ -417,11 +294,8 @@ async function planItineraryForFlight(flightId, event) {
     const trip = await planPost(
       `/api/trips/from-tracked/${encodeURIComponent(flightId)}`, {});
     if (typeof closeDrawer === 'function') closeDrawer();
-    await openTrip(trip.id);
-    // 開在旅程頁的最上面，使用者還是要自己找一次「當地行程」在哪 ——
-    // 捲過去，讓那顆「幫我排」就在眼前。
-    const host = document.getElementById('trip-itinerary');
-    if (host) host.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    // 直接開在「行程」視圖 —— 讓那顆「幫我排」就在眼前，不用自己找。
+    await openTrip(trip.id, 'itinerary');
     toast(`已經開好「${trip.name}」的旅程 —— 按下面的「幫我排」就會排當地行程`,
           'success');
   } catch (e) {

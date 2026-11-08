@@ -16,6 +16,42 @@ function itvPhotoUrl(name, width) {
   return `${API}/api/maps/photo?name=${encodeURIComponent(name)}&max_width=${width}`;
 }
 
+/* 精簡／詳細。精簡是預設：一站一行（幾點、去哪、待多久），點一下才展開照片、
+   介紹與筆記。一趟十六天、八十幾個點的行程，詳細模式要捲五萬像素才看得完 ——
+   要知道「明天幾點去哪」的人不需要先讀完每一站的介紹。選擇記在這台瀏覽器。 */
+function itvDensity() {
+  try { return localStorage.getItem('fc.itv.density') === 'full' ? 'full' : 'compact'; }
+  catch (_) { return 'compact'; }
+}
+
+function itvSetDensity(value) {
+  try { localStorage.setItem('fc.itv.density', value); } catch (_) { /* 私密模式 */ }
+  const root = document.querySelector('.itv');
+  if (root) root.classList.toggle('is-compact', value === 'compact');
+  document.querySelectorAll('.itv-density button').forEach(btn => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.density === value));
+  });
+  document.querySelectorAll('.itv-map-fold').forEach(d => { d.open = value === 'full'; });
+}
+
+function itvToggleStop(button) {
+  const stop = button.closest('.itv-stop');
+  if (!stop) return;
+  const open = !stop.classList.contains('open');
+  stop.classList.toggle('open', open);
+  button.setAttribute('aria-expanded', String(open));
+}
+
+function itvDensityHtml() {
+  const d = itvDensity();
+  return `<div class="itv-density" role="group" aria-label="顯示方式">
+    <button type="button" data-density="compact" aria-pressed="${d === 'compact'}"
+      onclick="itvSetDensity('compact')">精簡</button>
+    <button type="button" data-density="full" aria-pressed="${d === 'full'}"
+      onclick="itvSetDensity('full')">詳細</button>
+  </div>`;
+}
+
 function itineraryViewHtml(plan) {
   // 只有訂位、還沒排景點的那天也要出現 —— 那天 19:00 的晚餐訂位是事實，不會因為
   // 還沒排景點就不存在。但整份行程都還空著的時候，維持「還沒有安排」：
@@ -29,8 +65,9 @@ function itineraryViewHtml(plan) {
   }
   const audit = itvAudit(plan, days);
   return `
-    <div class="itv">
+    <div class="itv ${itvDensity() === 'compact' ? 'is-compact' : ''}">
       ${itvAuditHtml(audit, days)}
+      <div class="itv-toolbar">${itvDensityHtml()}</div>
       ${itvDayNavHtml(days, audit)}
       ${itvShapeHtml(plan)}
       <div class="itv-note">${escapeHtml(plan.basis_note)}</div>
@@ -319,7 +356,8 @@ function itvDayHtml(day, audit) {
         <div>${escapeHtml(day.note)}</div></details>` : ''}
       ${notes}
       ${itvBarHtml(day)}
-      ${map}
+      ${map ? `<details class="itv-map-fold" ${itvDensity() === 'full' ? 'open' : ''}>
+        <summary>${icon('mapPin', { size: 14 })}這天的地圖</summary>${map}</details>` : ''}
       <div class="itv-timeline">
         <div class="itv-line" data-drop="${day.day_index}">
           ${stops || '<div class="itv-empty">這天還沒有安排。</div>'}
@@ -493,11 +531,11 @@ function itvStopHtml(item, sequence) {
       <span>官網</span>${icon('external', { size: 12 })}</a>` : '',
     `<button type="button" onclick="itinToggleLock(${item.id}, ${item.locked ? 'false' : 'true'})"
       title="${item.locked ? '已釘住：重排不會移走它，按一下取消' : '釘住：重排時一定保留這一站'}">
-      <span>${item.locked ? '📌 已釘選' : '📌 釘選'}</span></button>`,
+      ${icon('target', { size: 14 })}<span>${item.locked ? '已釘選' : '釘選'}</span></button>`,
     `<button type="button" onclick="itinEditItem(${item.id})"
-      title="改名稱、類型、停留時間、安排哪一天、備註"><span>✏️ 編輯</span></button>`,
+      title="改名稱、類型、停留時間、安排哪一天、備註">${icon('pencil', { size: 14 })}<span>編輯</span></button>`,
     `<button type="button" onclick="itinDelete(${item.id})" title="刪除這一站">
-      <span>✕ 刪除</span></button>`,
+      ${icon('trash', { size: 14 })}<span>刪除</span></button>`,
   ].filter(Boolean).join('');
 
   const meta = [
@@ -525,12 +563,16 @@ function itvStopHtml(item, sequence) {
       <div class="itv-body">
         ${photo}
         <div class="itv-text">
-          <div class="itv-stop-label">
-            ${sequence ? `<span class="itv-order" aria-label="第 ${sequence} 站">${sequence}</span>` : ''}
-            <span>${escapeHtml(item.primary_type || ITV_KIND[item.kind] || item.kind)}</span>
-          </div>
-          <div class="itv-name">${escapeHtml(item.name)}</div>
-          <div class="itv-meta">${meta}</div>
+          <button type="button" class="itv-sum" aria-expanded="false" onclick="itvToggleStop(this)">
+            <span class="itv-stop-label">
+              ${sequence ? `<span class="itv-order" aria-label="第 ${sequence} 站">${sequence}</span>` : ''}
+              <span>${escapeHtml(item.primary_type || ITV_KIND[item.kind] || item.kind)}</span>
+            </span>
+            <span class="itv-name">${escapeHtml(item.name)}</span>
+            <span class="itv-meta">${meta}</span>
+            <span class="itv-chev" aria-hidden="true">${icon('chevronDown', { size: 16 })}</span>
+          </button>
+          <div class="itv-detail">
           ${item.address ? `<div class="itv-address">${icon('mapPin', { size: 15 })}<span>${escapeHtml(item.address)}</span></div>` : ''}
           ${item.summary ? `<div class="itv-summary itv-place-description">${escapeHtml(item.summary)}</div>` : ''}
           ${item.visit_tip ? `<div class="itv-visit-tip">
@@ -540,6 +582,7 @@ function itvStopHtml(item, sequence) {
           ${item.note ? `<div class="itv-summary itv-personal-note">${escapeHtml(item.note)}</div>` : ''}
           ${itvWebTipsHtml(item)}
           ${actions ? `<div class="itv-links">${actions}</div>` : ''}
+          </div>
         </div>
       </div>
     </article>`;
