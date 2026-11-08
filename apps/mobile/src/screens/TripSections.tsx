@@ -48,7 +48,7 @@ export type Ledger = {
 
 const RES_ICON: Record<string, keyof typeof Ionicons.glyphMap> = {
   flight: 'airplane-outline', train: 'train-outline', bus: 'bus-outline', ferry: 'boat-outline',
-  car: 'car-outline', restaurant: 'restaurant-outline', activity: 'ticket-outline',
+  car: 'car-outline', taxi: 'car-outline', restaurant: 'restaurant-outline', activity: 'ticket-outline',
   other: 'bookmark-outline',
 };
 

@@ -55,7 +55,7 @@ PLAN_GROUPS = (
 
 _RESERVATION_CATEGORY = {
     "flight": "transport", "train": "transport", "bus": "transport", "ferry": "transport",
-    "car": "transport", "restaurant": "food", "activity": "activity", "other": "other",
+    "car": "transport", "taxi": "transport", "restaurant": "food", "activity": "activity", "other": "other",
 }
 
 _FIELDS = {"spent_on", "category", "title", "amount", "currency", "paid_by", "split", "note",

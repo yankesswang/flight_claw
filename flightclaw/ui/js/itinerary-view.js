@@ -315,6 +315,8 @@ function itvDayHtml(day, audit) {
       </div>
       ${area && area.why ? `<div class="itv-day-why">AI 建議這一區：${escapeHtml(area.why)}</div>` : ''}
       ${itvBookingsHtml(day)}
+      ${day.note ? `<details class="itv-day-memo"><summary>這天的備註</summary>
+        <div>${escapeHtml(day.note)}</div></details>` : ''}
       ${notes}
       ${itvBarHtml(day)}
       ${map}

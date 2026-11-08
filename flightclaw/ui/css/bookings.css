@@ -120,3 +120,13 @@
   .ex-row { grid-template-columns: 40px minmax(0, 1fr) auto; }
   .ex-row .bk-acts { grid-column: 2 / -1; justify-content: flex-end; }
 }
+
+/* ---- 當天備註（設定裡寫的、或從 TREK 匯入的每日筆記）---- */
+.itv-day-memo { margin: 0 0 12px; font-size: 12px; }
+.itv-day-memo summary { cursor: pointer; color: var(--muted); padding: 2px 0; }
+.itv-day-memo div {
+  white-space: pre-line; line-height: 1.7; color: var(--text);
+  padding: 8px 12px; margin-top: 6px; border-left: 2px solid var(--border);
+}
+/* 已結束的旅程卡片：還在清單上（要對帳），但退到背景。 */
+.trip-card.phase-done { opacity: .72; }

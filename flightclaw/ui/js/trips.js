@@ -16,7 +16,8 @@ async function loadTrips() {
   host.innerHTML = '<div class="plan-empty"><span class="spinner"></span> 載入中…</div>';
   try {
     const [tripData, signalData] = await Promise.all([
-      planGet('/api/trips'),
+      // 已結束的也要列：回來之後還要對帳、看分帳。它們排在最後，卡片是淡的。
+      planGet('/api/trips?include_past=true'),
       planGet('/api/signals').catch(() => ({ signals: [] })),
     ]);
     renderTripList(tripData.trips || []);

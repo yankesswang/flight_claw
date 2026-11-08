@@ -203,6 +203,11 @@ class Checklist(unittest.TestCase):
         after = next(i for i in trips.checklist(self.trip["id"]) if i["key"] == "checkin")
         self.assertTrue(after["done"], "打過勾的項目是做過的事的紀錄，不能被重生成清掉")
 
+    def test_nothing_is_overdue_once_the_trip_is_over(self):
+        past = trips.create("TPE", "NRT", "2020-01-10", "2020-01-15")
+        self.addCleanup(trips.delete, past["id"])
+        self.assertFalse(any(i["overdue"] for i in trips.checklist(past["id"])))
+
     def test_custom_items_are_not_touched_by_regeneration(self):
         added = trips.add_checklist_item(self.trip["id"], "訂機場接送")
         trips.regenerate_checklist(self.trip["id"])

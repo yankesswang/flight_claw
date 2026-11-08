@@ -39,6 +39,7 @@ RESERVATION_KINDS = {
     "bus": "巴士",
     "ferry": "船",
     "car": "租車",
+    "taxi": "計程車",
     "restaurant": "餐廳",
     "activity": "活動",
     "other": "其他",
@@ -373,8 +374,14 @@ def sync_anchors(trip_id: str) -> list[int]:
     itinerary.ensure_days(trip_id)
     changed: list[int] = []
     with get_session() as session:
-        rows = [r for r in _stay_rows(session, trip_id)
-                if r.lat is not None and r.lon is not None]
+        # 先用**全部**住宿決定「那一晚住哪」，再看那一間有沒有座標。反過來（先濾掉
+        # 沒定位的）會讓前一晚住在沒定位的維也納，卻拿到今晚薩爾斯堡的飯店當早上的
+        # 起點 —— 一個人不可能從今晚才要入住的飯店出門。
+        rows = _stay_rows(session, trip_id)
+
+        def located(stay):
+            return stay if stay is not None and stay.lat is not None and stay.lon is not None else None
+
         days = (session.query(ItineraryDay).filter(ItineraryDay.trip_id == trip_id)
                 .order_by(ItineraryDay.day_index).all())
         for day in days:
@@ -383,8 +390,9 @@ def sync_anchors(trip_id: str) -> list[int]:
             today_ = _iso_date(day.date)
             if today_ is None:
                 continue
-            morning = _night_of(rows, today_ - timedelta(days=1)) or _night_of(rows, today_)
-            evening = _night_of(rows, today_)
+            morning = located(_night_of(rows, today_ - timedelta(days=1))
+                              or _night_of(rows, today_))
+            evening = located(_night_of(rows, today_))
             before = (day.start_anchor_kind, day.start_anchor_name, day.start_anchor_lat,
                       day.start_anchor_lon, day.end_anchor_name, day.end_anchor_lat,
                       day.end_anchor_lon)
@@ -560,7 +568,7 @@ def checklist_items(trip_id: str) -> list[dict]:
         items.append({
             "key": f"reservation_confirm_{res['id']}",
             "label": f"確認訂位：{res['title']}",
-            "kind": "transport" if res["kind"] in ("flight", "train", "bus", "ferry", "car")
+            "kind": "transport" if res["kind"] in ("flight", "train", "bus", "ferry", "car", "taxi")
             else "custom",
             "due_date": due.isoformat() if due else None,
             "detail": "這筆還是「待確認」。收到確認信後改成已確認，這一項就會消失。",

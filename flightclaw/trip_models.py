@@ -258,7 +258,7 @@ class TripReservation(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     trip_id: Mapped[str] = mapped_column(String, ForeignKey("trips.id", ondelete="CASCADE"),
                                          nullable=False, index=True)
-    # flight | train | bus | ferry | car | restaurant | activity | other
+    # flight | train | bus | ferry | car | taxi | restaurant | activity | other
     kind: Mapped[str] = mapped_column(String, default="other")
     title: Mapped[str] = mapped_column(String, nullable=False)
     start_at: Mapped[str | None] = mapped_column(String, nullable=True, index=True)

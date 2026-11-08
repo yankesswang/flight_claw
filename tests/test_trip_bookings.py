@@ -122,6 +122,16 @@ class Anchors(BookingsBase):
                                checkin_date="2027-01-15", checkout_date="2027-01-20")
         self.assertIsNone(self.day(trip_id, 2)["anchor"])
 
+    def test_unlocated_last_night_does_not_borrow_tonights_hotel(self):
+        """前一晚住在沒定位的地方：早上沒有起點，不是從今晚才入住的飯店出門。"""
+        trip_id = self.make_trip()
+        trip_bookings.add_stay(trip_id, name="沒定位的大阪", checkin_date="2027-01-15",
+                               checkout_date="2027-01-18")
+        trip_bookings.add_stay(trip_id, name="京都旅館", checkin_date="2027-01-18",
+                               checkout_date="2027-01-20", lat=KYOTO[0], lon=KYOTO[1])
+        self.assertIsNone(self.day(trip_id, 4)["anchor"], "18 號早上人還在大阪")
+        self.assertEqual(self.day(trip_id, 5)["anchor"]["name"], "京都旅館")
+
     def test_shifting_trip_dates_resyncs(self):
         trip_id = self.make_trip()
         self.osaka_then_kyoto(trip_id)

@@ -450,6 +450,15 @@ def regenerate_checklist(trip_id: str) -> list[dict]:
 def checklist(trip_id: str) -> list[dict]:
     today = date.today()
     with get_session() as session:
+        # 旅程結束之後不再有「逾期」：沒打勾的行前待辦是當時沒記得勾，不是現在要補的事。
+        # 一趟回來的旅程掛著「逾期 34」，只會讓真正還沒出發那幾趟的逾期被看漏。
+        trip = session.get(Trip, trip_id)
+        ended = False
+        if trip is not None:
+            try:
+                ended = date.fromisoformat(trip.return_date or trip.depart_date) < today
+            except (TypeError, ValueError):
+                ended = False
         rows = (session.query(TripChecklistItem)
                 .filter(TripChecklistItem.trip_id == trip_id)
                 .order_by(TripChecklistItem.due_date, TripChecklistItem.sort_order)
@@ -462,7 +471,7 @@ def checklist(trip_id: str) -> list[dict]:
                 try:
                     due = date.fromisoformat(row.due_date)
                     days_left = (due - today).days
-                    overdue = days_left < 0 and not row.done
+                    overdue = days_left < 0 and not row.done and not ended
                 except ValueError:
                     pass
             out.append({

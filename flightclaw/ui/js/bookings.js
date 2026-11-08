@@ -11,7 +11,7 @@
  */
 
 const BK_KIND_ICON = {
-  flight: 'plane', train: 'train', bus: 'car', ferry: 'route', car: 'car',
+  flight: 'plane', train: 'train', bus: 'car', ferry: 'route', car: 'car', taxi: 'car',
   restaurant: 'utensils', activity: 'ticket', other: 'ticket', stay: 'hotel',
 };
 
