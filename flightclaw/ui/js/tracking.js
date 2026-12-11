@@ -816,9 +816,7 @@ function renderScopeItems() {
   const el = document.getElementById('scope-items');
   if (!el) return;
   const items = scopeItems();
-  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-
+  const esc = escapeHtml;
   if (_boardManageMode) {
     el.innerHTML = items.map(it => `
       <span class="board-manage-item">
@@ -829,23 +827,23 @@ function renderScopeItems() {
         ${it.deletable
           ? `<button class="board-manage-del" onclick="deleteScope('${esc(it.key)}')" title="刪除">✕</button>`
           : `<span class="board-manage-del" style="opacity:.25;cursor:default" title="內建的滾動窗口不能刪除，但可以改標題">✕</span>`}
-      </span>
-    `).join('')
+      </span>`).join('')
       + `<button class="btn btn-ghost btn-sm" onclick="promptNewWindow()">＋ 新增窗口</button>`
       + `<button class="btn btn-ghost btn-sm" onclick="promptNewBoard()">＋ 新看板</button>`
       + `<button class="btn btn-ghost btn-sm" onclick="toggleBoardManage()">完成</button>`;
     return;
   }
-
   if (!items.length) {
     el.innerHTML = '<span class="scope-label" style="text-transform:none">載入中…</span>';
     return;
   }
-  el.innerHTML = items.map(it => `
-    <button class="btn btn-ghost btn-sm${_trendScope === it.key ? ' active-view' : ''}"
-            onclick="switchTrendScope('${esc(it.key)}')"><span class="scope-kind">${it.icon}</span>${esc(it.name)}<span class="scope-count">${esc(it.badge)}</span></button>
-  `).join('')
-    + `<button class="btn btn-ghost btn-sm" onclick="toggleBoardManage()" title="改標題或刪除">管理</button>`;
+  const board = isBoardScope();
+  const visible = items.filter(it => (it.kind === 'board') === board);
+  const choices = visible.length ? visible : items;
+  el.innerHTML = `<label class="flow-scope-label" for="flow-scope-select">${board ? '追蹤清單' : '探索日期'}</label>`
+    + `<select id="flow-scope-select" onchange="switchTrendScope(this.value)">`
+    + choices.map(it => `<option value="${esc(it.key)}"${_trendScope === it.key ? ' selected' : ''}>${esc(it.name)} · ${esc(it.badge)}</option>`).join('')
+    + '</select><button class="btn btn-ghost btn-sm" onclick="toggleBoardManage()" title="改標題或刪除">管理</button>';
 }
 
 // 舊名保留成薄轉呼叫：renderTracked / loadBoardCounts 都還在叫它們。

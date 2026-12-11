@@ -26,8 +26,7 @@ function bkShortDate(iso) {
 function bkCoverageHtml(cov, stays) {
   if (!cov || !cov.nights) return '';
   if (!stays.length) {
-    return `<div class="bk-cov">這趟 ${cov.nights} 晚還沒登記住宿。住哪裡決定每天從哪裡出門 ——
-      填了之後當地行程的起點會跟著換。</div>`;
+    return `<div class="bk-cov">${cov.nights} 晚未登記住宿</div>`;
   }
   const parts = [`${cov.nights} 晚中已登記 <b>${cov.covered}</b> 晚`];
   if (cov.gaps.length) {
@@ -36,7 +35,7 @@ function bkCoverageHtml(cov, stays) {
   }
   if (cov.overlaps.length) {
     parts.push(`<span class="warn">${cov.overlaps.map(o => bkShortDate(o.date)).join('、')}
-      同時登記了兩間（日期打錯了嗎？）</span>`);
+      住宿重疊</span>`);
   }
   if ((cov.outside || []).length) {
     parts.push(`<span class="warn">${cov.outside.map(escapeHtml).join('、')} 有晚上落在旅程日期外</span>`);
@@ -142,15 +141,14 @@ function bookingsViewHtml(data) {
         ${typeof tsNightStripHtml === 'function' ? tsNightStripHtml(t, stays) : ''}
         ${bkCoverageHtml(data.stay_coverage, stays)}
         ${stays.map(bkStayRowHtml).join('')}
-        <div class="ts-small ts-muted" style="margin-top:8px">住宿可以分好幾段（換城市就換飯店），每天的起點跟著住宿走。</div>
+
       </section>
     </div>
     <section class="ts-card">
       <div class="ts-card-head"><h3>${icon('ticket', { size: 16 })}其他訂位<small>${reservations.length}</small></h3>
         <button type="button" class="btn btn-ghost btn-sm" onclick="bkEditReservation(null)">${icon('plus', { size: 15 })}加一筆訂位</button></div>
       ${reservations.length ? bkReservationGroupsHtml(reservations)
-        : `<div class="ts-muted">火車、國內線、租車、餐廳、活動 —— 有固定時間的都可以記在這裡，
-            會出現在當地行程那一天的時間軸上。</div>`}
+        : `<div class="ts-muted">尚無其他訂位</div>`}
     </section>
   </div>`;
 }

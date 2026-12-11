@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "flightclaw"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "flightclaw", "scripts"))
 
 import airports
+import fx
 import settings
 from database import TrackedFlight, PriceHistory, get_session, init_db
 from sqlalchemy import func
@@ -237,6 +238,10 @@ def upsert_result(session: Session, origin, dest, date_str, price, airline, curr
     # Google Flights link would show a different price than the one saved.
     booking_url = (official_booking_url(provider, origin, dest, date_str)
                    or search_results_url(origin, dest, date_str, None, currency))
+    # Freeze the observed currency and conversion on each quote. Dashboard
+    # comparisons cannot safely use the route's mutable current currency.
+    conversion = fx.convert(price, currency) if currency else None
+    trusted_conversion = conversion is not None and conversion.fx_source != "unknown"
     ph = PriceHistory(
         flight_id=fid,
         timestamp=datetime.now(timezone.utc),
@@ -244,6 +249,11 @@ def upsert_result(session: Session, origin, dest, date_str, price, airline, curr
         airline=airline,
         booking_url=booking_url,
         price_provider=provider,
+        currency=currency,
+        price_twd=conversion.twd if trusted_conversion else None,
+        fx_rate=conversion.rate if trusted_conversion else None,
+        fx_source=conversion.fx_source if conversion else "unknown",
+        source="rolling_scan",
     )
     session.add(ph)
     session.commit()

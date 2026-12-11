@@ -48,7 +48,7 @@ icons.js 自己就寫著「用 currentColor 是為了跟著 light/dark tokens �
     root.style.colorScheme = actual;
     // 手機瀏覽器網址列跟著主題換色，跟 index.html 的狀態列顏色是同一件事。
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', actual === 'dark' ? '#070807' : '#F5F8FC');
+    if (meta) meta.setAttribute('content', actual === 'dark' ? '#0B111B' : '#F4F7FB');
     // CSS 的顏色靠 token 自己跟著換，但畫布類的東西（地圖圖磚）換不了 ——
     // 它們要自己重畫一次。廣播出去，誰需要誰接。
     try {

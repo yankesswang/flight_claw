@@ -675,7 +675,7 @@ async function loadTrends() {
     params.set('sort_dir', _dealsSort.dir === -1 ? 'desc' : 'asc');
   }
 
-  notice('trends-notice', 'Loading…', 'ok');
+  notice('trends-notice', '');
   document.getElementById('trends-calendar').innerHTML =
     '<div class="fare-cal-loading"><span class="spinner"></span>正在整理各日期最低票價…</div>';
   setMapNotice('正在整理各目的地最低票價…');

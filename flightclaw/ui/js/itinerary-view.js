@@ -1,16 +1,14 @@
-// ================= 當地行程・展示模式 =================
-// 編輯模式（itinerary.js）是給「正在排」的人用的：控制項密、每一列都能改。
-// 這個檔案是給「要看」的人用的 —— 自己出發前掃一眼，或是拿給同行的人看。
-// 兩種模式讀的是同一份 /api/trips/{id}/itinerary，差別只在怎麼畫。
-//
-// 這裡不放任何會改資料的按鈕。展示模式按到東西會改行程，是那種讓人不敢把畫面
-// 轉過去給別人看的設計。
+// ================= 當地行程・閱讀優先的編輯模式 =================
+// 這個檔案先把整趟旅程整理成可以快速掃讀的時間軸，再把修改入口放在使用者需要的
+// 地方：每天的設定在日標題、單站編輯在站名旁。搜尋、Agent 與批次操作仍由
+// itinerary.js 負責；兩邊讀的是同一份 /api/trips/{id}/itinerary。
 
 const ITV_KIND = {
   sight: '景點', food: '用餐', shop: '購物', activity: '體驗',
   rest: '休息', transport: '交通', stay: '住宿',
 };
 const ITV_MODE = { WALK: '步行', DRIVE: '開車', TRANSIT: '大眾運輸', BICYCLE: '騎車' };
+let _itvDayObserver = null;
 
 function itvPhotoUrl(name, width) {
   return `${API}/api/maps/photo?name=${encodeURIComponent(name)}&max_width=${width}`;
@@ -61,17 +59,24 @@ function itineraryViewHtml(plan) {
     ? plan.days.filter(d => d.items.length || d.overflow.length || (d.bookings || []).length)
     : [];
   if (!days.length) {
-    return `<div class="plan-empty">還沒有安排。用上面的搜尋找地點，或跟 Agent 說你想去哪。</div>`;
+    return `<div class="plan-empty">尚無行程</div>`;
   }
   const audit = itvAudit(plan, days);
   return `
     <div class="itv ${itvDensity() === 'compact' ? 'is-compact' : ''}">
       ${itvAuditHtml(audit, days)}
       <div class="itv-toolbar">${itvDensityHtml()}</div>
-      ${itvDayNavHtml(days, audit)}
-      ${itvShapeHtml(plan)}
-      <div class="itv-note">${escapeHtml(plan.basis_note)}</div>
-      ${days.map(day => itvDayHtml(day, audit)).join('')}
+      <div class="itv-layout">
+        <aside class="itv-side-nav" aria-label="行程日期">
+          <div class="itv-side-nav-title"><span>行程日期</span><b>${days.length} 天</b></div>
+          ${itvDayNavHtml(days, audit)}
+        </aside>
+        <div class="itv-content">
+          ${itvShapeHtml(plan)}
+          ${plan.basis_note ? `<details class="jp-inline-help itv-route-help"><summary>交通時間依據</summary><p>${escapeHtml(plan.basis_note)}</p></details>` : ''}
+          ${days.map(day => itvDayHtml(day, audit)).join('')}
+        </div>
+      </div>
     </div>`;
 }
 
@@ -125,6 +130,7 @@ function itvAudit(plan, days) {
 
 function itvAuditHtml(audit, days) {
   const problemCount = audit.problemDays.size;
+  if (!problemCount && !audit.overflowCount && !audit.duplicates.length) return '';
   const status = problemCount ? 'needs-review' : 'ready';
   // 重複的地點以前是一串逗號分隔的長句，讀到第三個就分不出哪個 Day 屬於哪個地方。
   // 一個地方一張小卡、日次排在名字後面，掃過去就知道是哪幾天撞在一起。
@@ -135,26 +141,19 @@ function itvAuditHtml(audit, days) {
     <div class="itv-audit-main">
       <div class="itv-audit-head">
         <div class="itv-eyebrow"><i aria-hidden="true"></i>行程檢查</div>
-        <h3 id="itv-audit-title">${problemCount ? `${problemCount} 天需要先確認` : '目前沒有明顯衝突'}</h3>
-        <p>${problemCount
-          ? '先處理營業時間、回程或排不下的項目，再微調景點順序。'
-          : '時間窗與已知營業資料目前相容；出發前仍建議再確認臨時公告。'}</p>
+        <h3 id="itv-audit-title">${problemCount ? `${problemCount} 天需確認` : audit.overflowCount ? `${audit.overflowCount} 項待安排` : '跨日重複地點'}</h3>
+
       </div>
       ${problemCount ? `<button type="button" class="itv-audit-edit"
-        onclick="itvJumpToDay(${[...audit.problemDays][0]})">第一個需要確認的天
+        onclick="itvJumpToDay(${[...audit.problemDays][0]})">查看問題
         <span aria-hidden="true">↓</span></button>` : ''}
     </div>
-    <div class="itv-audit-stats">
-      <div><strong>${days.length}</strong><span>行程天數</span></div>
-      <div><strong>${audit.stopCount}</strong><span>已排地點</span></div>
-      <div class="${problemCount ? 'bad' : ''}"><strong>${problemCount}</strong><span>需確認天數</span></div>
-      <div class="${audit.overflowCount ? 'warn' : ''}"><strong>${audit.overflowCount}</strong><span>候補項目</span></div>
-    </div>
-    ${audit.duplicates.length ? `<div class="itv-audit-detail">
-      <span class="itv-audit-detail-h">跨日重複 ${audit.duplicates.length} 組</span>
+    ${problemCount && audit.overflowCount ? `<span class="itv-tag warn">候補 ${audit.overflowCount} 項</span>` : ''}
+    ${audit.duplicates.length ? `<details class="itv-audit-detail">
+      <summary>重複地點 ${audit.duplicates.length} 組</summary>
       ${dupes}${audit.duplicates.length > 4
         ? `<span class="itv-dup more">另 ${audit.duplicates.length - 4} 組</span>` : ''}
-    </div>` : ''}
+    </details>` : ''}
   </section>`;
 }
 
@@ -168,6 +167,7 @@ function itvDayNavHtml(days, audit) {
         const state = audit.problemDays.has(day.day_index) ? 'problem'
           : audit.lightDays.has(day.day_index) ? 'light' : '';
         return `<button type="button" class="itv-day-jump ${state}"
+          data-itv-day="${day.day_index}" aria-current="${day.day_index === days[0].day_index}"
           onclick="itvJumpToDay(${day.day_index})"
           aria-label="跳到第 ${day.day_index} 天${state === 'problem' ? '，需要確認' : ''}">
           <b>${day.day_index}</b><span>${day.date ? escapeHtml(day.date.slice(5)) : ''}</span>
@@ -177,9 +177,30 @@ function itvDayNavHtml(days, audit) {
   </nav>`;
 }
 
+function itvSetActiveDay(dayIndex) {
+  document.querySelectorAll('.itv-day-jump').forEach(button => {
+    button.setAttribute('aria-current', String(Number(button.dataset.itvDay) === dayIndex));
+  });
+}
+
+function itvBindActiveDay() {
+  if (_itvDayObserver) _itvDayObserver.disconnect();
+  const days = [...document.querySelectorAll('.itv-day')];
+  if (!days.length || typeof IntersectionObserver === 'undefined') return;
+  _itvDayObserver = new IntersectionObserver(entries => {
+    const visible = entries.filter(entry => entry.isIntersecting)
+      .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
+    if (visible) itvSetActiveDay(Number(visible.target.id.replace('itv-day-', '')));
+  }, { rootMargin: '-28% 0px -58%', threshold: [0, .2, .5] });
+  days.forEach(day => _itvDayObserver.observe(day));
+}
+
 function itvJumpToDay(dayIndex) {
   const target = document.getElementById(`itv-day-${dayIndex}`);
   if (!target) return;
+  itvSetActiveDay(dayIndex);
+  const alerts = target.querySelector('.itv-day-alerts');
+  if (alerts) alerts.open = true;
   const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   target.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
   target.focus({ preventScroll: true });
@@ -213,18 +234,14 @@ function itvShapeHtml(plan) {
       ${itvAreaGroupHtml('基地城市', base)}
       ${itvAreaGroupHtml('當日來回', away)}
     </div>
-    <div class="itv-shape-note">
-      ${plan.days.length} 天分佈在 ${areas.length} 個區域${
-        awayDays ? `，其中 ${awayDays} 天出遠門（車程已經從那幾天的時間裡扣掉）`
-                 : '，全部都在基地城市裡'}。日次的顏色對應上面地圖上的點。
-    </div>` : '';
+` : '';
 
-  return `<section class="itv-shape">
-    <div class="itv-shape-h">整趟的範圍
+  return `<details class="itv-shape" ontoggle="if(this.open && typeof itlmapMountAll === 'function') itlmapMountAll()">
+    <summary class="itv-shape-h">全程地圖
       <span>${plan.days.length} 天 · ${areas.length} 個區域${
-        awayDays ? ` · ${awayDays} 天出遠門` : ''}</span></div>
+        awayDays ? ` · ${awayDays} 天出遠門` : ''}</span></summary>
     ${map}${printMap}${summary}
-  </section>`;
+  </details>`;
 }
 
 function itvAreaGroupHtml(title, areas) {
@@ -269,7 +286,10 @@ function itvDayHtml(day, audit) {
 
   // 警告照 API 給的順序講。展示模式一樣要講 —— 一份不說「這家當天公休」的行程，
   // 比一份沒有行程更糟，因為它看起來已經確認過了。
-  const notes = (day.warnings || []).filter(w => !itvIsRouteBasisNote(w)).map(w =>
+  const repeated = (audit?.duplicates || []).filter(rows => rows.some(row => row.day === day.day_index))
+    .map(rows => `${rows[0].name}：與第 ${rows.filter(row => row.day !== day.day_index).map(row => row.day).join('、')} 天重複`);
+  const warnings = [...(day.warnings || []).filter(w => !itvIsRouteBasisNote(w)), ...repeated];
+  const notes = warnings.map(w =>
     `<div class="itv-day-note ${/公休|超過|沒有座標|才到得了/.test(w) ? 'warn' : ''}">${escapeHtml(w)}</div>`
   ).join('');
 
@@ -295,7 +315,7 @@ function itvDayHtml(day, audit) {
 
   const overflow = day.overflow.length ? `
     <div class="itv-over">
-      <div class="itv-over-h">這天沒排進去的 ${day.overflow.length} 個 —— 留著，沒有刪掉</div>
+      <div class="itv-over-h">候補 ${day.overflow.length} 項</div>
       ${day.overflow.map(o => `
         <div class="itv-over-row">
           <span>${escapeHtml(o.name)}</span>
@@ -318,22 +338,29 @@ function itvDayHtml(day, audit) {
   // 功能，從使用者那邊看起來一模一樣。
   const map = typeof itmapForDay === 'function'
     ? itmapForDay(day.day_index)
-    : `<div class="itmap-embed-off">路線圖的程式沒有載到（這一頁可能是更新前開的）。
-         重新整理一次（Cmd/Ctrl + Shift + R）就會出現。</div>`;
+    : `<div class="itmap-embed-off">地圖載入失敗，請重新整理。</div>`;
+
+  const bookings = itvBookingsHtml(day);
+  const memo = day.note ? `<details class="itv-day-memo"><summary>這天的備註</summary>
+    <div>${escapeHtml(day.note)}</div></details>` : '';
+  const side = bookings || memo ? `<aside class="itv-day-side" aria-label="訂位與提醒">
+    <div class="itv-day-side-title">訂位與提醒</div>${bookings}${memo}</aside>` : '';
+  const dateNumber = day.date ? day.date.slice(-2) : day.day_index;
+  const dateLabel = day.date ? escapeHtml(day.date.slice(5).replace('-', '/')) : '';
+  const place = area && area.name ? escapeHtml(area.name) : `第 ${day.day_index} 天`;
 
   return `
     <section class="itv-day ${audit && audit.problemDays.has(day.day_index) ? 'has-problem' : ''}"
       id="itv-day-${day.day_index}" tabindex="-1">
       <div class="itv-day-head">
-        <span class="itv-day-n">${day.day_index}</span>
-        <span class="itv-day-date">${day.date ? escapeHtml(day.date.slice(5).replace('-', '/')) : ''}${
-          day.weekday_zh ? `（${day.weekday_zh}）` : ''}</span>
-        ${area && area.name ? `<span class="itv-day-area ${
-          area.kind === 'excursion' ? 'away' : ''}">${escapeHtml(area.name)}${
-          area.kind === 'excursion' && area.one_way_min
-            ? `<span class="ride">單程 ${itvMinutes(area.one_way_min)}</span>` : ''}</span>` : ''}
-        ${day.anchor ? `<span class="itv-day-label">從 ${escapeHtml(day.anchor.name || '住宿')} 出發${
-          day.end_anchor ? `，晚上住 ${escapeHtml(day.end_anchor.name || '新的住宿')}` : ''}</span>` : ''}
+        <div class="itv-day-calendar"><span>DAY ${day.day_index}</span><strong>${dateNumber}</strong></div>
+        <div class="itv-day-heading">
+          <div class="itv-day-place">${place}${area && area.kind === 'excursion' && area.one_way_min
+            ? `<span class="ride">單程 ${itvMinutes(area.one_way_min)}</span>` : ''}</div>
+          <div class="itv-day-route"><span>${dateLabel}${day.weekday_zh ? `（${day.weekday_zh}）` : ''}</span>${
+            day.anchor ? `<span>從 ${escapeHtml(day.anchor.name || '住宿')} 出發${
+              day.end_anchor ? `，晚上住 ${escapeHtml(day.end_anchor.name || '新的住宿')}` : ''}</span>` : ''}</div>
+        </div>
         <span class="itv-day-sum">${summary}</span>
         ${audit && audit.problemDays.has(day.day_index)
           ? '<span class="itv-day-status">需要確認</span>' : ''}
@@ -350,21 +377,23 @@ function itvDayHtml(day, audit) {
             >描出實際路線</button>` : ''}
         </div>
       </div>
-      ${area && area.why ? `<div class="itv-day-why">AI 建議這一區：${escapeHtml(area.why)}</div>` : ''}
-      ${itvBookingsHtml(day)}
-      ${day.note ? `<details class="itv-day-memo"><summary>這天的備註</summary>
-        <div>${escapeHtml(day.note)}</div></details>` : ''}
-      ${notes}
-      ${itvBarHtml(day)}
-      ${map ? `<details class="itv-map-fold" ${itvDensity() === 'full' ? 'open' : ''}>
-        <summary>${icon('mapPin', { size: 14 })}這天的地圖</summary>${map}</details>` : ''}
-      <div class="itv-timeline">
-        <div class="itv-line" data-drop="${day.day_index}">
-          ${stops || '<div class="itv-empty">這天還沒有安排。</div>'}
+      <div class="itv-day-content ${side ? 'has-side' : ''}">
+        <div class="itv-day-main">
+          ${area && area.why ? `<details class="jp-inline-help"><summary>區域簡介</summary><p>${escapeHtml(area.why)}</p></details>` : ''}
+          ${notes ? `<details class="itv-day-alerts"><summary>${warnings.length} 項提醒</summary>${notes}</details>` : ''}
+          ${itvBarHtml(day)}
+          ${map ? `<details class="itv-map-fold" ${itvDensity() === 'full' ? 'open' : ''}>
+            <summary>${icon('mapPin', { size: 14 })}這天的地圖</summary>${map}</details>` : ''}
+          <div class="itv-timeline">
+            <div class="itv-line" data-drop="${day.day_index}">
+              ${stops || '<div class="itv-empty">這天還沒有安排。</div>'}
+            </div>
+            ${itvHomeHtml(day)}
+          </div>
+          ${overflow}
         </div>
-        ${itvHomeHtml(day)}
+        ${side}
       </div>
-      ${overflow}
     </section>`;
 }
 
@@ -426,10 +455,10 @@ function itvMealHtml(meal) {
       <div class="itv-body">
         <div class="itv-text">
           <div class="itv-stop-label">${icon('utensils', { size: 14 })}<span>用餐時段</span></div>
-          <div class="itv-name">${escapeHtml(meal.label)} <span class="itv-undecided">還沒決定去哪</span></div>
+          <div class="itv-name">${escapeHtml(meal.label)} <span class="itv-undecided">未選餐廳</span></div>
           <div class="itv-meta">
             <span class="itv-tag">留了 ${itvMinutes(meal.minutes)}</span>
-            <span>找到想吃的店後加進來，時間會自動重算</span>
+
           </div>
         </div>
       </div>
@@ -563,15 +592,22 @@ function itvStopHtml(item, sequence) {
       <div class="itv-body">
         ${photo}
         <div class="itv-text">
-          <button type="button" class="itv-sum" aria-expanded="false" onclick="itvToggleStop(this)">
-            <span class="itv-stop-label">
-              ${sequence ? `<span class="itv-order" aria-label="第 ${sequence} 站">${sequence}</span>` : ''}
-              <span>${escapeHtml(item.primary_type || ITV_KIND[item.kind] || item.kind)}</span>
-            </span>
-            <span class="itv-name">${escapeHtml(item.name)}</span>
-            <span class="itv-meta">${meta}</span>
-            <span class="itv-chev" aria-hidden="true">${icon('chevronDown', { size: 16 })}</span>
-          </button>
+          <div class="itv-stop-row">
+            <button type="button" class="itv-sum" aria-expanded="false" onclick="itvToggleStop(this)">
+              <span class="itv-stop-label">
+                ${sequence ? `<span class="itv-order" aria-label="第 ${sequence} 站">${sequence}</span>` : ''}
+                <span>${escapeHtml(item.primary_type || ITV_KIND[item.kind] || item.kind)}</span>
+              </span>
+              <span class="itv-name">${escapeHtml(item.name)}</span>
+              <span class="itv-meta">${meta}</span>
+              <span class="itv-chev" aria-hidden="true">${icon('chevronDown', { size: 16 })}</span>
+            </button>
+            <button type="button" class="itv-quick-edit"
+              onclick="event.stopPropagation(); itinEditItem(${item.id})"
+              aria-label="編輯 ${escapeHtml(item.name)}" title="編輯這一站">
+              ${icon('pencil', { size: 14 })}<span>編輯</span>
+            </button>
+          </div>
           <div class="itv-detail">
           ${item.address ? `<div class="itv-address">${icon('mapPin', { size: 15 })}<span>${escapeHtml(item.address)}</span></div>` : ''}
           ${item.summary ? `<div class="itv-summary itv-place-description">${escapeHtml(item.summary)}</div>` : ''}

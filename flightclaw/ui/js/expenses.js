@@ -32,8 +32,7 @@ function exPlanHtml(plan) {
         </tr>`).join('')}
       </tbody>
     </table>
-    <div class="ex-hint">預估取「整趟成本」的中間值；「當地花費」包含吃、當地交通、門票與購物。
-      實花還沒記完之前，差額只說明到目前為止。</div>`;
+    <details class="jp-inline-help"><summary>計算方式</summary><p>預估取成本中間值；實花以已記錄金額計算。</p></details>`;
 }
 
 function exSettlementHtml(s) {
@@ -48,8 +47,7 @@ function exSettlementHtml(s) {
     ${transfers}
     <div class="ex-bal">${s.balances.map(b => `
       <span>${escapeHtml(b.name)}：付 ${exMoney(b.paid)}，分攤 ${exMoney(b.share)}</span>`).join('')}</div>
-    ${s.skipped ? `<div class="ex-hint">${s.skipped} 筆沒記誰付的，沒有進分帳。已訂的機票、住宿、訂位也不進 ——
-      系統不知道是誰刷的卡，要分的話在這裡另外記一筆並選付款人。</div>` : ''}`;
+    ${s.skipped ? `<details class="jp-inline-help"><summary>${s.skipped} 筆未納入分帳</summary><p>缺少付款人。已訂項目需另記付款人才會納入分帳。</p></details>` : ''}`;
 }
 
 function exRowHtml(e) {

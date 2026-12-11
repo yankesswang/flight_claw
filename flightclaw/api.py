@@ -37,7 +37,7 @@ try:
     from .flight_links import search_results_url as build_google_flights_url
     from .scripts.search_utils import cheapest_offer, offer_total, search_with_currency
     from . import stay_api
-    from . import routes_fx, routes_itinerary, routes_plan, routes_trip, routes_usage
+    from . import routes_fx, routes_itinerary, routes_plan, routes_trip, routes_usage, routes_watches
     from . import usage  # noqa: F401 — 讓 create_all 看得到 api_usage
     from .maps import models as maps_models  # noqa: F401 — 讓 create_all 看得到這三張表
 except ImportError:
@@ -67,6 +67,7 @@ except ImportError:
     from maps import models as maps_models  # noqa: F401
     import routes_plan
     import routes_trip
+    import routes_watches
 
 # ---------- Exchange rate ----------
 #
@@ -2741,6 +2742,7 @@ app.include_router(routes_itinerary.router)
 # 當下的數字 —— 而它是出發前唯一一段可以單獨行動、不必跟任何人搶的成本。
 app.include_router(routes_fx.router)
 app.include_router(routes_usage.router)
+app.include_router(routes_watches.router)
 
 
 # ---------- Serve frontend ----------

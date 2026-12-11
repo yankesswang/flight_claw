@@ -100,6 +100,7 @@ function inlineError(elId, message, type = 'error') {
 // ---- modal ----
 
 let _modalResolve = null;
+let _modalReturnFocus = null;
 
 function modalHost() {
   let host = document.getElementById('modal-host');
@@ -127,16 +128,26 @@ function modalHost() {
 
 function closeModal(value) {
   const host = document.getElementById('modal-host');
+  if (host?.getAttribute('aria-busy') === 'true' && value == null) return;
   if (host) host.classList.remove('open');
   document.removeEventListener('keydown', onModalKey);
   const resolve = _modalResolve;
   _modalResolve = null;
   if (resolve) resolve(value);
+  if (_modalReturnFocus?.isConnected) _modalReturnFocus.focus({preventScroll:true});
+  _modalReturnFocus = null;
 }
 
 function onModalKey(ev) {
+  if (ev.key === 'Tab') {
+    const nodes = [...document.querySelectorAll('#modal-host button, #modal-host input, #modal-host select, #modal-host textarea, #modal-host a[href]')].filter(el => !el.disabled && el.getClientRects().length);
+    const first = nodes[0], last = nodes[nodes.length - 1];
+    if (nodes.length && (ev.shiftKey && document.activeElement === first || !ev.shiftKey && document.activeElement === last)) {
+      ev.preventDefault(); (ev.shiftKey ? last : first).focus();
+    }
+  }
   if (ev.key === 'Escape') { ev.preventDefault(); closeModal(null); }
-  if (ev.key === 'Enter' && ev.target.tagName !== 'TEXTAREA') {
+  if (ev.key === 'Enter' && !['TEXTAREA','SELECT','BUTTON'].includes(ev.target.tagName)) {
     const btn = document.querySelector('#modal-host [data-modal="confirm"]');
     if (btn) { ev.preventDefault(); btn.click(); }
   }
@@ -144,6 +155,7 @@ function onModalKey(ev) {
 
 function openModal({ title, bodyHtml, confirmLabel, cancelLabel = '取消', danger = false, onConfirm }) {
   const host = modalHost();
+  _modalReturnFocus = document.activeElement;
   host.querySelector('.modal-title').textContent = title;
   host.querySelector('.modal-body').innerHTML = bodyHtml;
   const confirm = host.querySelector('[data-modal="confirm"]');

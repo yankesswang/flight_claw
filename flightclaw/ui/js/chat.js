@@ -9,11 +9,47 @@
   const send  = document.getElementById('fcChatSend');
   const modelBadge = document.getElementById('fcChatModel');
 
-  const SUGGESTIONS = [
-    '十月從台北去東京，哪天最便宜？',
-    '幫我追蹤 12/20 台北飛大阪、12/25 回來的來回票，目標 8000',
-    '我追蹤中的機票有哪些現在值得買？',
-  ];
+  const CONTEXT_SUGGESTIONS = {
+    overview: ['檢查這趟旅程還缺什麼', '依優先順序安排下一步', '整理目前的機票、住宿與預算狀態'],
+    itinerary: ['檢查每天的動線是否順路', '把太擁擠的日期排得輕鬆一點', '依照住宿位置重新安排景點'],
+    bookings: ['檢查還沒完成的訂位', '找出住宿空缺的晚上', '整理航班與住宿資訊'],
+    money: ['整理目前預算與實際花費', '找出尚未估價的項目', '幫我規劃同行分帳方式'],
+    prep: ['補齊行前準備清單', '依出發日期安排待辦期限', '檢查報到、保險與交通準備'],
+    search: ['找一組適合的機票', '比較機票與住宿的總成本', '把合適的結果加入追蹤'],
+    tracking: ['哪些追蹤現在值得行動', '整理最近明顯降價的項目', '檢查目標價是否合理'],
+    default: ['幫我規劃下一趟旅行', '找適合的機票與住宿', '檢查我目前追蹤中的機會'],
+  };
+
+  const CONTEXT_INTROS = {
+    overview: ['先掌握整趟旅程', '我會以目前旅程為範圍，協助檢查缺口、整理優先順序或修改內容。'],
+    itinerary: ['從每天的動線開始', '告訴我想保留的地點或旅行節奏，我可以協助重排行程。'],
+    bookings: ['把訂位資訊整理清楚', '我可以找出住宿空缺、未完成訂位，或整理航班與住宿資料。'],
+    money: ['先看清楚這趟要花多少', '我可以整理預算、實際花費與尚未估價的項目。'],
+    prep: ['讓行前準備有順序', '我可以依出發日期整理待辦、期限與容易遺漏的準備。'],
+    search: ['從條件開始比較', '說明日期、目的地或預算，我可以協助比較機票與住宿。'],
+    tracking: ['把追蹤轉成下一步', '我可以整理價格變化，並找出目前值得處理的項目。'],
+    default: ['從一個明確目標開始', '告訴我想去哪裡、何時出發，或目前最需要解決的旅行問題。'],
+  };
+
+  function contextState() {
+    if (typeof currentTrip !== 'undefined' && currentTrip && currentTrip.trip) {
+      const view = (typeof _tripView !== 'undefined' && _tripView) || 'overview';
+      const def = (typeof TRIP_VIEW_GUIDANCE !== 'undefined' && TRIP_VIEW_GUIDANCE[view]) || {};
+      return { key: view, label: `${currentTrip.trip.name} / ${def.label || '旅程'}` };
+    }
+    if (typeof _activeTab !== 'undefined') {
+      if (_activeTab === 'search' || _activeTab === 'stays') return { key: 'search', label: '搜尋與比較' };
+      if (_activeTab === 'trends') return { key: 'tracking', label: '探索與追蹤' };
+    }
+    return { key: 'default', label: '全站協助' };
+  }
+
+  function refreshContext() {
+    const state = contextState();
+    const badge = document.getElementById('fcChatContext');
+    if (badge) badge.textContent = state.label;
+    if (!panel.hidden && !panelView().length && !busy) renderAll();
+  }
 
   // 對話紀錄與設定都存伺服器端（chat_messages / app_settings 表）。
   // hist 只是畫面快取；主頁「AI 助理」分頁與聊天面板共用同一份。
@@ -129,7 +165,18 @@
 
   function renderAll() {
     msgs.innerHTML = '';
-    for (const m of panelView()) {
+    const view = panelView();
+    const isEmpty = !view.length && !busy;
+    panel.classList.toggle('is-empty', isEmpty);
+    if (isEmpty) {
+      const state = contextState();
+      const intro = CONTEXT_INTROS[state.key] || CONTEXT_INTROS.default;
+      const empty = document.createElement('div');
+      empty.className = 'fc-agent-empty';
+      empty.innerHTML = `<strong>${escHtml(intro[0])}</strong><p>${escHtml(intro[1])}</p>`;
+      msgs.appendChild(empty);
+    }
+    for (const m of view) {
       if (m.role === 'assistant' && m.actions && m.actions.length) {
         const row = document.createElement('div');
         row.className = 'fc-acts';
@@ -167,8 +214,9 @@
       msgs.appendChild(t);
     }
     sugs.innerHTML = '';
-    if (!panelView().length && !busy) {
-      for (const s of SUGGESTIONS) {
+    if (isEmpty) {
+      const state = contextState();
+      for (const s of (CONTEXT_SUGGESTIONS[state.key] || CONTEXT_SUGGESTIONS.default)) {
         const b = document.createElement('button');
         b.textContent = s;
         b.onclick = () => submit(s);
@@ -272,9 +320,20 @@
 
   fab.onclick = () => {
     panel.hidden = !panel.hidden;
-    if (!panel.hidden) { loadAll(); renderAll(); input.focus(); }
+    fab.setAttribute('aria-expanded', String(!panel.hidden));
+    if (!panel.hidden) { refreshContext(); loadAll(); renderAll(); input.focus(); }
   };
-  document.getElementById('fcChatClose').onclick = () => { panel.hidden = true; };
+  document.getElementById('fcChatClose').onclick = () => {
+    panel.hidden = true;
+    fab.setAttribute('aria-expanded', 'false');
+    fab.focus();
+  };
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || panel.hidden) return;
+    panel.hidden = true;
+    fab.setAttribute('aria-expanded', 'false');
+    fab.focus();
+  });
   document.getElementById('fcChatClear').onclick = clearHistoryConfirm;
   document.getElementById('fcChatNew').onclick = async () => {
     if (busy) return;
@@ -456,6 +515,8 @@
 
   window.openChatPanel = async function (prefill = '', sendNow = false) {
     panel.hidden = false;
+    fab.setAttribute('aria-expanded', 'true');
+    refreshContext();
     await loadAll();
     if (prefill) {
       input.value = prefill;
@@ -465,6 +526,16 @@
     input.focus();
     if (prefill && sendNow) await submit(prefill);
   };
+
+  window.openTripAgent = function () {
+    const view = (typeof _tripView !== 'undefined' && _tripView) || 'overview';
+    const item = (typeof TRIP_VIEW_GUIDANCE !== 'undefined' && TRIP_VIEW_GUIDANCE[view]) || {};
+    const tripName = (typeof currentTrip !== 'undefined' && currentTrip && currentTrip.trip)
+      ? currentTrip.trip.name : '這趟旅程';
+    return window.openChatPanel(`${tripName}：${item.agent || '請檢查目前內容並提出下一步。'}`, false);
+  };
+
+  window.refreshAgentContext = refreshContext;
 
   window.clearAssistantLog = async function () {
     if (await clearHistoryConfirm()) {

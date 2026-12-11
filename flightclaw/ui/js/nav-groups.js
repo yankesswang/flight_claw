@@ -99,7 +99,9 @@ function renderGroupSubnav(memberKey) {
     });
     bar.appendChild(btn);
   });
-  section.prepend(bar);
+  const head = section.querySelector(':scope > .page-head');
+  if (head) head.insertAdjacentElement('afterend', bar);
+  else section.prepend(bar);
 }
 
 /* 群組按鈕的高亮。boot.js 的 activateTab 只認 data-tab / data-nav，永遠不會

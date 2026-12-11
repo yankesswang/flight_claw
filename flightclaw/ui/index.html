@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="theme-color" content="#F5F8FC">
+  <meta name="theme-color" content="#f5f2eb">
   <title>Flight Claw</title>
   <!-- 同步載入、在 body 畫出來之前就套用存好的主題 —— 順序不能動，晚一步就會
        先閃一下錯的顏色再跳回使用者存的那個，見 theme.js 開頭的說明。 -->
@@ -13,7 +13,7 @@
   <link rel="apple-touch-icon" href="ui/apple-touch-icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@500;600&family=Fira+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;600;700&family=Noto+Serif+TC:wght@500;600;700&display=swap" rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
   <link rel="stylesheet" href="ui/css/styles.css">
   <link rel="stylesheet" href="ui/css/calendar.css">
@@ -27,43 +27,50 @@
   <link rel="stylesheet" href="ui/css/trip-shell.css">
   <link rel="stylesheet" href="ui/css/fx.css">
   <link rel="stylesheet" href="ui/css/usage.css">
+  <!-- 最後載入的產品設計系統：只統一殼層、tokens 與共用元件，不改功能模組的版面責任。 -->
+  <link rel="stylesheet" href="ui/css/journey-system.css">
+  <link rel="stylesheet" href="ui/css/journey-art.css">
+  <link rel="stylesheet" href="ui/css/watch-dashboard.css">
+  <link rel="stylesheet" href="ui/css/explore-workspace.css">
 </head>
 <body>
 
-<header>
-  <span class="brand">Flight Claw</span>
-  <!--
-    主導覽收斂成 5 個入口，照使用者在問什麼分組（見 ui/js/nav-groups.js）：
-    今天要不要行動 → 我要主動查一條（機票/住宿） → 有什麼假期、去哪便宜
-    （低價探索/連假行事曆） → 怎麼安排整趟 → 我追的、我訂的、我要換的
-    （追蹤看板/旅程/匯率）。群組成員的切換列由 nav-groups.js 畫在各 section
-    頂端。系統狀態退到右側工具列；AI 助理不佔導覽 —— 右下角聊天球隨時在，
-    設定與紀錄從聊天面板的齒輪進。
-  -->
-  <nav>
-    <button data-tab="today">今日機會</button>
-    <button data-group="search">搜尋</button>
-    <button data-group="explore">假期探索</button>
-    <button data-tab="plan">行程規劃</button>
-    <button data-group="mine">我的</button>
+<a class="jp-skip" href="#workspace-main">跳到主要內容</a>
+<header class="jp-topbar">
+  <a class="jp-brand" href="#/journeys" aria-label="Flight Claw 我的旅程"><img src="ui/favicon.svg" width="34" height="34" alt=""><span>Flight Claw</span></a>
+  <nav class="jp-main-nav" aria-label="主要導覽">
+    <button type="button" data-tab="today" data-jp-section="journeys" class="active"><span data-jp-icon="route"></span>我的旅程</button>
+    <button type="button" data-nav="explore" data-jp-section="explore"><span data-jp-icon="mapPin"></span>探索靈感</button>
   </nav>
-  <div class="header-utils">
-    <button id="btn-theme" class="theme-toggle" aria-label="主題"></button>
-    <button data-tab="status">系統狀態</button>
-    <button data-tab="usage">API 花費</button>
+  <div class="jp-header-actions">
+    <button type="button" class="jp-new-button btn btn-primary" data-jp-create><span aria-hidden="true">＋</span><span>新增旅程</span></button>
+    <button type="button" class="jp-agent-button" id="jp-agent-button" aria-controls="fcChatPanel" aria-expanded="false" onclick="JourneyUI.toggleAgent()">旅行助理</button>
+    <button type="button" class="jp-more-button" popovertarget="jp-tools" aria-label="設定">設定</button>
+  </div>
+  <div id="jp-tools" popover class="jp-tools">
+    <strong>設定</strong>
+    <button type="button" data-jp-go="assistant">助理設定與對話</button><button type="button" data-jp-go="status">自動追蹤狀態</button><button type="button" data-jp-go="usage">服務用量</button>
+    <div class="jp-theme-row"><span>外觀主題</span><button id="btn-theme" class="theme-toggle" aria-label="切換亮暗主題"></button></div>
   </div>
 </header>
-
-<main>
+<aside id="jp-trip-navigation" aria-label="目前旅程"></aside>
+<div id="jp-location" class="jp-location" aria-live="polite"></div>
+<main id="workspace-main" tabindex="-1">
   <!-- ========= 今日機會 ========= -->
   <section id="tab-today" class="visible">
-    <div class="page-head">
-      <div>
-        <div class="eyebrow">TODAY</div>
-        <div class="page-title">今日機會</div>
-        <p class="page-copy">達到目標價、創觀測新低、明顯下降的路線排在最前面。</p>
-      </div>
+    <div class="jp-page-heading"><div><h1>我的旅程</h1><p id="jp-collection-summary" class="jp-muted"></p></div><button type="button" class="jp-mobile-new" data-jp-create>＋ 新增旅程</button></div>
+    <div class="jc-collection-bar"><div class="jc-filters" role="group" aria-label="旅程篩選"><button type="button" data-jp-filter="upcoming" aria-pressed="true">規劃中 <span id="jc-upcoming-count"></span></button><button type="button" data-jp-filter="past" aria-pressed="false">旅行紀錄 <span id="jc-past-count"></span></button></div><button type="button" class="jp-text-button" data-jp-go="trips">管理旅程</button></div>
+    <div class="jc-view-bar" role="group" aria-label="旅程檢視方式">
+      <button type="button" data-jp-home-view="horizontal" aria-pressed="true" aria-controls="jp-featured">橫向卡片</button>
+      <button type="button" data-jp-home-view="vertical" aria-pressed="false" aria-controls="jp-featured">直向清單</button>
+      <button type="button" data-jp-home-view="calendar" aria-pressed="false" aria-controls="jp-featured"><span data-jp-icon="calendar"></span>日曆</button>
     </div>
+    <div id="jp-featured" aria-live="polite"><div class="jp-loading">正在讀取旅程…</div></div>
+    <div id="jp-other-trips" hidden></div>
+    <button type="button" class="jc-concierge" onclick="JourneyUI.ask('幫我規劃下一趟旅行，先確認目的地、時間和預算。')"><span data-jp-icon="messageCircle"></span><strong>還沒決定去哪裡？</strong><span>和旅行助理聊聊</span><span aria-hidden="true">↗</span></button>
+    <section id="jp-alerts" class="jp-alerts" hidden aria-live="polite"></section>
+    <div class="jc-price-heading"><h2>價格動態</h2><button type="button" class="jp-text-button" data-jp-go="tracking">所有價格追蹤 →</button></div>
+    <details class="jp-price-updates"><summary><span>追蹤中的價格更新</span><span id="jp-price-summary">讀取中…</span></summary><div class="jp-price-content">
     <div id="today-headline" class="today-headline tone-quiet"></div>
     <div id="today-data" class="today-data"></div>
     <div id="today-notice"></div>
@@ -75,6 +82,7 @@
     <!-- 卡片依地區分組（每組一個 .today-grid），分組由 today.js 生成 -->
     <div id="today-body"></div>
     <div id="today-more" style="margin-top:14px"></div>
+    <button type="button" class="jp-text-button" onclick="JourneyUI.tracking('flight')">前往價格追蹤 →</button></div></details>
   </section>
 
   <!-- ========= 匯率追蹤 =========
@@ -84,8 +92,8 @@
     <div class="page-head">
       <div>
         <div class="eyebrow">CURRENCY</div>
-        <div class="page-title">匯率追蹤</div>
-        <p class="page-copy">每組貨幣都比對近一年的分布：現在這個價位站在哪裡、比多少天便宜、換你預計要換的金額差多少錢。填了預算之後，百分比會直接翻譯成金額。</p>
+        <h1 class="page-title">匯率追蹤</h1>
+        <p class="page-copy"></p>
       </div>
       <div class="head-stat-row" id="fx-head-stats"></div>
     </div>
@@ -96,7 +104,6 @@
       <div class="panel-title-row">
         <div>
           <div class="panel-title">新增追蹤貨幣</div>
-          <div class="panel-sub">加入後會立刻回填兩年歷史，第一天就有分布可以判斷 —— 不必等它自己累積三個月。</div>
         </div>
       </div>
       <div class="form-grid">
@@ -129,7 +136,6 @@
       <div class="panel-title-row">
         <div>
           <div class="panel-title">快速換算</div>
-          <div class="panel-sub">和換算網站的差別在第二行：它同時告訴你這個匯率在近一年裡站在哪個位置。</div>
         </div>
       </div>
       <div class="fx-convert-row">
@@ -145,7 +151,6 @@
       <div class="panel-title-row">
         <div>
           <div class="panel-title">即時牌價</div>
-          <div class="panel-sub">追蹤清單以外的貨幣。這裡只有現在的數字，沒有歷史 —— 想知道「現在算便宜嗎」就把它加入追蹤。</div>
         </div>
       </div>
       <div id="fx-board" class="fx-board"></div>
@@ -168,7 +173,7 @@
         <div id="fx-detail-summary" class="fx-detail-summary"></div>
         <div id="fx-detail-stats" class="track-detail-stats"></div>
         <div class="fx-detail-canvas"><canvas id="fx-detail-canvas"></canvas></div>
-        <div class="track-detail-hint">Y 軸不從 0 起算，才看得出千分之幾的波動；虛線是中位數與你設定的目標匯率。週末與假日沒有報價，所以清單裡不會有那幾天。</div>
+        <div class="track-detail-hint">Y 軸非零起點 · 虛線：中位數／目標匯率</div>
         <div id="fx-detail-table" class="track-detail-table"></div>
       </aside>
     </div>
@@ -179,8 +184,8 @@
     <div class="page-head">
       <div>
         <div class="eyebrow">SYSTEM</div>
-        <div class="page-title">系統狀態</div>
-        <p class="page-copy">先給結論：現在有沒有事需要你處理。下面是每天自動幫你做的事做完了沒、價格抓得順不順、資料還在不在。要看原始數字的話，右上角有「技術細節」。</p>
+        <h1 class="page-title">系統狀態</h1>
+        <p class="page-copy"></p>
       </div>
     </div>
     <div id="status-notice"></div>
@@ -192,7 +197,7 @@
     <div class="page-head">
       <div>
         <div class="eyebrow">SPEND</div>
-        <div class="page-title">API 花費</div>
+        <h1 class="page-title">API 花費</h1>
         <p class="page-copy">LLM 這段期間花了多少，以及<b>是誰花的</b> —— 你自己按的，跟排程在背景自己跑掉的，分開列。目前只計 LLM（token 數是 API 回的，這是最準的一本帳）；其他 API 的用量照記，暫不計價。</p>
       </div>
     </div>
@@ -205,8 +210,8 @@
     <div class="page-head">
       <div>
         <div class="eyebrow">SEARCH FIRST</div>
-        <div class="page-title">找到可出手的航班</div>
-        <p class="page-copy">輸入航線與日期，先看最低票價、出發時間與中轉次數；看到合適的結果就能立刻加入追蹤。</p>
+        <h1 class="page-title">搜尋機票</h1>
+        <p class="page-copy"></p>
       </div>
       <div class="head-stat-row">
         <div class="head-stat"><div class="head-stat-k">Currency</div><div class="head-stat-v">TWD</div></div>
@@ -219,7 +224,6 @@
       <div class="panel-title-row">
         <div>
           <div class="panel-title">搜尋條件</div>
-          <div class="panel-sub">使用三碼機場代碼，例如 TPE、NRT、KIX。回程日期留空就是單程。</div>
         </div>
         <!-- 由 /api/config 產生，見 applyConfigToUI() -->
         <div class="quick-routes" id="quick-routes"></div>
@@ -242,6 +246,7 @@
           <label>回程日期（可選）</label>
           <input id="s-return" type="date">
         </div>
+        <details class="ws-advanced full"><summary>艙等、轉機與排序</summary><div class="form-grid">
         <div>
           <label>艙等</label>
           <select id="s-cabin">
@@ -266,6 +271,7 @@
             <option value="departure">出發時間早到晚</option>
           </select>
         </div>
+        </div></details>
         <div class="full">
           <button class="btn btn-primary" id="btn-search" onclick="doSearch()">搜尋最低票價</button>
         </div>
@@ -283,8 +289,8 @@
     <div class="page-head">
       <div>
         <div class="eyebrow">STAY INTELLIGENCE</div>
-        <div class="page-title">住宿價格情報室</div>
-        <p class="page-copy">不只列房價：用市場價格帶、條款完整度與可解釋的推薦理由，判斷哪間值得先鎖價、哪間還要觀察。</p>
+        <h1 class="page-title">搜尋住宿</h1>
+        <p class="page-copy"></p>
       </div>
       <div class="head-stat-row">
         <div class="head-stat"><div class="head-stat-k">Currency</div><div class="head-stat-v">TWD</div></div>
@@ -296,8 +302,7 @@
     <div class="panel stay-search-panel">
       <div class="stay-filter-head">
         <div>
-          <div class="panel-title">篩選適合這趟旅行的住宿</div>
-          <div class="panel-sub">同日期、同人數比較價格與條款，先排除不符合的選項。</div>
+          <div class="panel-title">住宿搜尋</div>
         </div>
         <div class="stay-filter-context" aria-live="polite">
           <span id="stay-filter-stay-summary">選擇入住與退房日期</span>
@@ -310,13 +315,13 @@
           <div class="stay-filter-field stay-filter-destination">
             <label for="st-city">目的地</label>
             <div class="city-combobox" id="city-combobox">
-              <input id="st-city" type="text" placeholder="例如：京都、東京、KIX" autocomplete="off"
+              <input id="st-city" type="text" placeholder="城市或機場代碼" autocomplete="off"
                      role="combobox" aria-expanded="false" aria-haspopup="listbox"
                      aria-controls="stay-city-listbox" aria-autocomplete="list">
               <button type="button" class="city-combobox-clear" id="st-city-clear" aria-label="清除目的地" hidden>&times;</button>
               <ul class="city-combobox-list" id="stay-city-listbox" role="listbox" aria-label="城市清單" hidden></ul>
             </div>
-            <span>可輸入城市中文、英文或代碼</span>
+
           </div>
           <div class="stay-filter-field">
             <label for="st-checkin">入住</label>
@@ -342,7 +347,7 @@
               <input id="st-hotel" type="text" placeholder="例如：Kyostay Iroha、The Royal Park Hotel Kyoto" autocomplete="off">
               <button type="button" class="stay-hotel-clear" id="st-hotel-clear" aria-label="清除旅館名稱" hidden>&times;</button>
             </div>
-            <span>填名字就直接查這一間的房價與取消條款；留空則搜尋整座城市的候選。查過的那間打中文也認得，沒查過的用英文原名命中率較高。</span>
+            <span></span>
           </div>
         </div>
 
@@ -394,7 +399,6 @@
       <div class="panel-title-row">
         <div>
           <div class="panel-title">我的住宿追蹤</div>
-          <div class="panel-sub">有截止日的訊號優先；記下訂價後才有比較基準，且稅費、退款與早餐條件一致時才判斷改訂。</div>
         </div>
       </div>
       <div id="stay-tab-tracks"></div>
@@ -406,7 +410,7 @@
     <div class="page-head">
       <div>
         <div class="eyebrow" id="trends-eyebrow">LUNAR NEW YEAR SCAN</div>
-        <div class="page-title" id="trends-title">2027 春節低價地圖</div>
+        <h1 class="page-title" id="trends-title">2027 春節低價地圖</h1>
         <p class="page-copy" id="trends-copy">用日曆、趨勢圖與列表三種視角比較 1/29-2/14 可請假區間，快速找出值得安排的低價出發日。</p>
       </div>
       <div class="head-stat-row">
@@ -416,20 +420,33 @@
       </div>
     </div>
 
+    <div class="ex-navigation" id="explore-navigation">
+      <div class="ex-tabs" role="tablist" aria-label="探索方式">
+        <button type="button" id="ex-prices-tab" role="tab" aria-controls="watch-dashboard" aria-selected="true" tabindex="0" data-ex-view="prices">價格靈感</button>
+        <button type="button" id="ex-dates-tab" role="tab" aria-controls="explore-date-workspace" aria-selected="false" tabindex="-1" data-ex-view="dates">自訂日期</button>
+      </div>
+      <details class="ex-tools"><summary>其他旅行工具</summary><nav class="jc-explore-tools" aria-label="旅行搜尋"><button type="button" data-jp-go="plan"><span data-jp-icon="calendar"></span>找日期與目的地</button><button type="button" data-jp-go="search"><span data-jp-icon="plane"></span>搜尋機票</button><button type="button" data-jp-go="stays"><span data-jp-icon="hotel"></span>搜尋住宿</button><button type="button" data-jp-go="calendar"><span data-jp-icon="calendar"></span>假期行事曆</button></nav></details>
+    </div>
+
+    <div id="watch-dashboard" role="tabpanel" aria-labelledby="ex-prices-tab"></div>
+
+    <div id="explore-date-workspace" role="tabpanel" aria-labelledby="ex-dates-tab" hidden>
+
     <!-- 資料範圍：掃描窗口與追蹤看板是同一份清單，都能改名、都能刪。
          兩者資料性質不同（全網票價 vs 你追的航班），所以 badge 的單位不一樣：
          窗口是天數、看板是筆數 —— 不標的話同一排數字會被誤讀成同一種東西。 -->
-    <div class="panel" style="margin-bottom:20px">
+    <div class="panel flow-scope-panel" style="margin-bottom:20px">
       <div class="panel-title-row">
         <div>
-          <div class="panel-title">資料範圍</div>
-          <div class="panel-sub" id="scope-sub">選一批要看的航班，下面四種視角都跟著換。<span class="scope-kind">◷</span> 掃描窗口＝排程掃回來的全網票價（badge 是天數）、<span class="scope-kind">★</span> 追蹤看板＝你自己加入追蹤的航班（badge 是筆數）。按「管理」可以改名或刪除。</div>
+          <div class="panel-title">查看範圍</div>
+          <div class="panel-sub" id="scope-sub">選擇自己的追蹤清單，或查看自動掃描的日期範圍。</div>
         </div>
       </div>
       <div class="scope-row">
         <span class="scope-items" id="scope-items"><span class="scope-label" style="text-transform:none">載入中…</span></span>
       </div>
 
+      <details class="flow-date-details"><summary>調整日期範圍</summary>
       <div id="trend-custom-range" class="trend-custom-range" style="display:none">
         <div>
           <label>起始日期（最早出發日）</label>
@@ -445,8 +462,11 @@
         </div>
         <div class="trend-price-hint" id="tr-range-hint" style="grid-column:1/-1"></div>
       </div>
+      </details>
     </div>
 
+    <details class="flow-explore-options"><summary><span>篩選與顯示方式</span><span id="flow-options-summary">日曆</span></summary>
+    <div class="flow-options-body">
     <!-- 檢視：對掃描窗口與追蹤看板都適用 -->
     <div class="panel" style="margin-bottom:20px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
       <span class="scope-label" style="margin-right:4px">檢視</span>
@@ -458,7 +478,6 @@
            分開換會出現「列表說 2/4 最便宜、日曆說 2/11 最便宜」。 -->
       <span id="cost-mode" class="cost-mode"></span>
     </div>
-    <div id="cost-summary"></div>
 
     <!-- 趨勢篩選只對掃描資料有意義；切到追蹤看板時收起 -->
     <div id="trend-scan-controls">
@@ -466,7 +485,6 @@
       <div class="panel-title-row">
         <div>
           <div class="panel-title">趨勢篩選</div>
-          <div class="panel-sub">篩選會即時重新載入目前範圍的掃描資料。</div>
         </div>
       </div>
       <div class="form-grid">
@@ -543,13 +561,16 @@
       </div>
     </div>
     </div><!-- /trend-scan-controls -->
+    </div></details>
 
     <!-- 看板篩選：只在選了追蹤看板時出現，和掃描窗口的「趨勢篩選」對應 -->
     <!-- 追蹤看板不提供任何篩選／勾選：看板只顯示已追蹤的機票，
          「選擇」一律留在掃描視角，避免跟「選機票來追蹤」混淆。 -->
 
+    <div id="cost-summary"></div>
     <div id="trends-notice" style="margin-bottom:12px"></div>
 
+    <div id="jp-ideas" class="jp-ideas" aria-live="polite"></div>
     <!-- calendar view -->
     <div id="view-cal-content">
       <div id="trends-calendar"></div>
@@ -561,7 +582,6 @@
         <div class="panel-title-row">
           <div>
             <div class="panel-title">全球票價地圖</div>
-            <div class="panel-sub">每個圓點是一個目的地，顏色與大小代表目前篩選條件下的最低來回總價。滾輪縮放、拖曳平移，點圓點看該目的地的行程。</div>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             <button class="btn btn-ghost btn-sm" id="wmap-arc-toggle" onclick="toggleMapArcs()">隱藏航線</button>
@@ -609,7 +629,6 @@
       <div class="panel-title-row">
         <div>
           <div class="panel-title">新增價格追蹤</div>
-          <div class="panel-sub">建立後會立即抓一次最低票價。之後可手動刷新，累積歷史趨勢。</div>
         </div>
       </div>
       <div class="form-grid">
@@ -669,6 +688,8 @@
       <div id="tracked-list"></div>
     </div>
 
+    </div><!-- /explore-date-workspace -->
+
     <!-- 單張行程的每日價格：點走勢圖的小倍數格子進來 -->
     <div id="track-detail-backdrop" class="cal-detail-backdrop" onclick="hideTrackDetail()" aria-hidden="true">
       <aside id="track-detail" role="dialog" aria-modal="true" aria-labelledby="track-detail-title" onclick="event.stopPropagation()">
@@ -681,7 +702,7 @@
         </div>
         <div id="track-detail-stats" class="track-detail-stats"></div>
         <div class="track-detail-canvas"><canvas id="track-detail-canvas"></canvas></div>
-        <div class="track-detail-hint">Y 軸從最低價附近起算，看得出幾百元的波動；沒有掃描的日子不會出現在清單裡。</div>
+        <div class="track-detail-hint">Y 軸非零起點 · 僅顯示觀測日期</div>
         <div id="track-detail-table" class="track-detail-table"></div>
       </aside>
     </div>
@@ -706,8 +727,8 @@
     <div class="page-head">
       <div>
         <div class="eyebrow">HOLIDAYS</div>
-        <div class="page-title">國定假日行事曆</div>
-        <p class="page-copy">2026／2027 台灣國定假日連假一覽，資料來自行政院人事行政總處官方公告，跟 AI 助理查到的是同一份表。點一個連假直接帶著日期跳去搜尋航班。</p>
+        <h1 class="page-title">國定假日行事曆</h1>
+        <p class="page-copy"></p>
       </div>
       <div class="head-stat-row">
         <div class="head-stat"><div class="head-stat-k">Years</div><div class="head-stat-v">2026–2027</div></div>
@@ -720,7 +741,6 @@
       <div class="panel-title-row">
         <div>
           <div class="panel-title">連假一覽</div>
-          <div class="panel-sub">灰階＝已過去；金框＋🔜＝最近的下一個連假。點卡片或「查機票」都會跳到搜尋分頁並帶入日期。</div>
         </div>
       </div>
       <div id="hol-notice"></div>
@@ -734,8 +754,8 @@
     <div class="page-head">
       <div>
         <div class="eyebrow">AI ASSISTANT</div>
-        <div class="page-title">AI 機票助理</div>
-        <p class="page-copy">用自然語言查價、追蹤、問買點。這裡管理助理的模型與 API key，並保留完整的對話紀錄與航班參考連結。</p>
+        <h1 class="page-title">助理設定與對話紀錄</h1>
+        <p class="page-copy"></p>
       </div>
       <div class="head-stat-row">
         <div class="head-stat"><div class="head-stat-k">Model</div><div class="head-stat-v" id="ai-stat-model">—</div></div>
@@ -749,7 +769,6 @@
         <summary class="panel-title-row">
           <div>
             <div class="panel-title"><span class="ai-sess-arrow">▸</span>助理設定</div>
-            <div class="panel-sub">不常改所以預設收起。存在伺服器端，優先於 .env；API key 只儲存、不回顯完整值。</div>
           </div>
           <span class="ai-fold-hint" id="ai-set-summary">—</span>
         </summary>
@@ -780,7 +799,6 @@
       <div class="panel-title-row">
         <div>
           <div class="panel-title">對話紀錄</div>
-          <div class="panel-sub">伺服器端保存，換裝置也接得回來。航班連結直接附在每則回覆下方，點了就能到 Google Flights 對照。</div>
         </div>
         <div class="ai-log-actions">
           <button class="btn btn-ghost btn-sm" onclick="openChatPanel()">開啟聊天 ✈️</button>
@@ -797,8 +815,8 @@
   <section id="tab-plan">
     <div class="page-head plan-page-head">
       <div>
-        <div class="page-title">行程規劃</div>
-        <p class="page-copy">先說你想去哪、何時能走或預算多少。我們會先整理條件，再帶你看最適合的結果。</p>
+        <h1 class="page-title">找日期與目的地</h1>
+        <p class="page-copy"></p>
       </div>
     </div>
 
@@ -808,19 +826,20 @@
       <li data-step="3"><span>3</span><b>比較並建立</b></li>
     </ol>
 
+    <div class="flow-booked-entry"><span>已經有目的地與日期？</span><button type="button" class="plan-text-action" onclick="openNewTripModal()">直接建立旅程 →</button></div>
+
     <!-- ---- 說一句話 ---- -->
     <div class="plan-view" data-view="ask">
       <div class="panel plan-command-panel">
-        <div class="plan-step-label">從這裡開始</div>
-        <div class="panel-title">用一句話描述這趟旅行</div>
-        <div class="panel-sub">日期、預算、天數和目的地不必完整。送出後會先讓你確認條件，不會直接搜尋。</div>
+
+        <div class="panel-title">想去哪裡？</div>
         <div class="nl-box plan-command-box">
-          <textarea id="nl-text" rows="3" aria-label="描述旅行需求" placeholder="例如：十月從台北出發，請一天假，五天內，預算兩萬五，只看直飛"
+          <textarea id="nl-text" rows="3" aria-label="描述旅行需求" aria-describedby="nl-notice" placeholder="例如：十月從台北出發，請一天假，五天內，預算兩萬五，只看直飛"
                     onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();runParse();}"></textarea>
-          <button class="btn btn-primary" onclick="runParse()">整理條件</button>
+          <button class="btn btn-primary" id="btn-plan-parse" onclick="runParse()">下一步：確認需求</button>
         </div>
-        <div id="nl-notice"></div>
-        <div id="nl-result"></div>
+        <div id="nl-notice" role="alert"></div>
+        <div id="nl-result" aria-live="polite"></div>
         <div class="plan-entry-actions">
           <button class="plan-text-action" type="button" onclick="openPlanModes()">我想自己填條件</button>
           <details class="plan-examples">
@@ -834,11 +853,13 @@
       </div>
     </div>
 
+
+
     <div class="plan-mode-shell" id="plan-mode-shell" hidden>
       <div class="plan-mode-head">
         <div>
           <div class="plan-step-label">選擇你的問題</div>
-          <div class="panel-title">這次想先決定什麼？</div>
+          <div class="panel-title">調整旅行條件</div>
         </div>
         <button class="plan-text-action" type="button" onclick="switchPlanView('ask')">回到一句話規劃</button>
       </div>
@@ -868,7 +889,6 @@
         <div class="panel-title-row">
           <div>
             <div class="panel-title">找最值得出發的日期</div>
-            <div class="panel-sub">目的地可以留空。結果會依請假天數分組，讓不同成本的選項不混在一起。</div>
           </div>
         </div>
         <div class="form-grid plan-core-fields">
@@ -914,7 +934,6 @@
         <div class="panel-title-row">
           <div>
             <div class="panel-title">找適合這趟旅行的目的地</div>
-            <div class="panel-sub">先用日期、天數和預算縮小範圍，再用偏好做細選。</div>
           </div>
         </div>
         <div class="form-grid plan-core-fields">
@@ -957,7 +976,6 @@
         <div class="panel-title-row">
           <div>
             <div class="panel-title">查一條確定的航線</div>
-            <div class="panel-sub">先填目的地和日期。艙等、轉機與排序可以再調整。</div>
           </div>
         </div>
         <div class="form-grid plan-core-fields">
@@ -1010,7 +1028,6 @@
         <div class="panel-title-row">
           <div>
             <div class="panel-title">比較不同旅行選項</div>
-            <div class="panel-sub">先加入至少兩個城市與日期，再比較整趟成本。</div>
           </div>
           <button class="btn btn-ghost btn-sm" type="button" onclick="backToPlanResults()">返回候選方案</button>
         </div>
@@ -1077,11 +1094,11 @@
       <div class="page-head trips-head">
         <div>
           <div class="eyebrow">MY TRIPS</div>
-          <div class="page-title">我的旅程</div>
-          <p class="page-copy">訂完票之後的倒數、住宿、每天去哪、花費與行前清單，都在每一趟裡面。</p>
+          <h1 class="page-title">我的旅程</h1>
+          <p class="page-copy"></p>
         </div>
         <div class="trips-head-acts">
-          <button class="btn btn-primary" type="button" onclick="openNewTripModal()">＋ 新增旅程</button>
+          <button class="btn btn-primary" type="button" onclick="activateTab('plan')">＋ 新增旅程</button>
         </div>
       </div>
       <div id="trips-notice"></div>
@@ -1101,6 +1118,7 @@
   </section>
 
 </main>
+<nav class="jp-mobile-nav" aria-label="主要導覽（手機）"><button type="button" data-jp-nav="journeys"><span data-jp-icon="route"></span>旅程</button><button type="button" data-jp-nav="explore"><span data-jp-icon="mapPin"></span>探索</button><button type="button" onclick="JourneyUI.toggleAgent()"><span data-jp-icon="messageCircle"></span>助理</button></nav>
 
 <!-- ========= DETAIL DRAWER ========= -->
 <div id="drawer-backdrop" onclick="closeDrawer()"></div>
@@ -1113,21 +1131,27 @@
 
 <!-- ============ AI 機票助理（chatbot → /api/chat → gpt-4o-mini agent） ============ -->
 
-<div id="fcChatFab" title="AI 機票助理">✈️</div>
+<button id="fcChatFab" type="button" title="開啟旅程助理" aria-label="開啟旅程助理"
+  aria-controls="fcChatPanel" aria-expanded="false">
+  <img class="fc-fab-mark" src="ui/favicon.svg" alt=""><span>問助理</span>
+</button>
 
-<div id="fcChatPanel" hidden>
+<div id="fcChatPanel" class="jp-assistant-dock" role="dialog" aria-modal="false" aria-labelledby="fcChatTitle" hidden>
   <div class="fc-chat-head">
-    <span class="t">AI 機票助理</span>
+    <div class="fc-chat-identity">
+      <img class="fc-agent-mark" src="ui/favicon.svg" alt="">
+      <span><span class="t" id="fcChatTitle">旅行助理</span><span class="fc-chat-context" id="fcChatContext">全站協助</span></span>
+    </div>
     <span class="m" id="fcChatModel">gpt-4o-mini</span>
-    <button id="fcChatNew" title="開新對話（舊紀錄保留在主頁）">✚</button>
-    <button id="fcChatGear" title="設定與對話紀錄（主頁「AI 助理」分頁）">⚙️</button>
-    <button id="fcChatClear" title="清除對話紀錄">🧹</button>
-    <button id="fcChatClose" title="關閉">✕</button>
+    <button id="fcChatNew" title="開新對話，舊紀錄仍會保留" aria-label="開新對話">＋</button>
+    <button id="fcChatGear" title="設定與對話紀錄" aria-label="設定與對話紀錄">設定</button>
+    <button id="fcChatClear" title="清除對話紀錄" aria-label="清除對話紀錄">清除</button>
+    <button id="fcChatClose" title="關閉" aria-label="關閉旅行助理">×</button>
   </div>
   <div id="fcChatMsgs"></div>
   <div id="fcChatSugs"></div>
   <div class="fc-chat-input" id="fcChatInputRow">
-    <textarea id="fcChatText" rows="1" placeholder="例：幫我追蹤 12/20 台北飛大阪來回"></textarea>
+    <textarea id="fcChatText" aria-label="傳送給旅程助理的訊息" rows="1" placeholder="說明你想規劃或修改的內容"></textarea>
     <button id="fcChatSend">送出</button>
   </div>
 </div>
@@ -1138,6 +1162,7 @@
      and a syntax error names the module it is in. They still share one global
      scope, so the order below is the same order the code ran in before —
      reference.js is the one file moved earlier, and it only declares data. -->
+<script src="ui/js/journey-model.js"></script>
 <script src="ui/js/core.js"></script>
 <script src="ui/js/icons.js"></script>
 <script src="ui/js/notifications.js"></script>
@@ -1161,6 +1186,8 @@
 <script src="ui/js/trips.js"></script>
 <script src="ui/js/bookings.js"></script>
 <script src="ui/js/expenses.js"></script>
+<script src="ui/js/trip-watch-service.js"></script>
+<script src="ui/js/trip-watches.js"></script>
 <script src="ui/js/trip-shell.js"></script>
 <script src="ui/js/itinerary-map.js"></script>
 <script src="ui/js/itinerary-livemap.js"></script>
@@ -1170,4 +1197,8 @@
 <!-- 最後載入：包在 plan.js 的 activateTab 包裝之外（DOMContentLoaded 依註冊
      順序執行，所以它的安裝一定排在 installPlanNav 之後）。 -->
 <script src="ui/js/nav-groups.js"></script>
+<script src="ui/js/journey-system.js"></script>
+<script src="ui/js/watch-charts.js"></script>
+<script src="ui/js/watch-dashboard.js"></script>
+<script src="ui/js/explore-workspace.js"></script>
 </body>

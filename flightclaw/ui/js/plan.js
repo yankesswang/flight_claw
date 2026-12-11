@@ -87,7 +87,7 @@ function planEmpty(elId, text) {
 function planToday(offsetDays = 0) {
   const d = new Date();
   d.setDate(d.getDate() + offsetDays);
-  return d.toISOString().slice(0, 10);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 function validatePlanDates(start, end, noticeId, endFieldId, allowSameDay = false) {
@@ -144,6 +144,7 @@ function setPlanStage(stage, summary = '') {
 
 function switchPlanView(view, { preserveStage = false } = {}) {
   planView = PLAN_VIEWS.includes(view) ? view : 'ask';
+  document.getElementById('tab-plan').dataset.planMode = planView;
   if (['leave', 'discover', 'route'].includes(planView)) lastSolverView = planView;
   const manual = planView !== 'ask';
   const shell = document.getElementById('plan-mode-shell');
@@ -238,40 +239,55 @@ function wirePlanControls() {
 
 /* ---------- 說一句話 ---------- */
 
+let parsingPlan = false;
+
 async function runParse() {
-  const text = document.getElementById('nl-text').value.trim();
-  const box = document.getElementById('nl-result');
-  if (!text) { box.innerHTML = ''; return; }
-  try {
-    lastParse = await planPost('/api/plan/parse', { text });
-  } catch (e) {
-    inlineError('nl-notice', `解析失敗：${e.message}`);
+  const field = document.getElementById('nl-text');
+  const text = field.value.trim();
+  if (parsingPlan) return;
+  if (!text) {
+    inlineError('nl-notice', '先說一點旅行想法，例如「明年三月去大阪，兩個人玩七天」。');
+    field.setAttribute('aria-invalid', 'true');
+    field.focus();
     return;
   }
+  field.removeAttribute('aria-invalid');
   inlineError('nl-notice', '');
-  const p = lastParse;
-  const chips = (p.understood || []).map(u =>
-    `<span class="nl-chip">${escapeHtml(u.label)}：<b>${escapeHtml(String(u.value))}</b>`
-    + ` <span style="opacity:.6">←「${escapeHtml(u.matched)}」</span></span>`).join('');
-  const missing = (p.missing || []).length
-    ? `<div class="nl-missing">還缺這些（確認後可以在條件表單補上）：<ul>`
-      + p.missing.map(m => `<li>${escapeHtml(m)}</li>`).join('') + '</ul></div>'
-    : '';
-  const unclear = (p.unclear || []).length
-    ? `<div class="nl-missing">${p.unclear.map(escapeHtml).join('<br>')}</div>` : '';
-
-  box.innerHTML = `
-    <div class="nl-confirm">
-      <div class="nl-line">${escapeHtml(p.confirm || '沒有解析到任何條件')}</div>
-      <div class="nl-chips">${chips}</div>
-      ${missing}${unclear}
-      <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn btn-primary btn-sm" onclick="applyParse()">確認並檢查條件</button>
-        <button class="btn btn-ghost btn-sm" onclick="document.getElementById('nl-text').focus()">再講一次</button>
-        <span style="align-self:center;font-size:12px;color:var(--muted)">
-          會用「${escapeHtml(p.mode_label || '')}」</span>
-      </div>
-    </div>`;
+  parsingPlan = true;
+  setLoading('btn-plan-parse', true);
+  document.getElementById('nl-result').setAttribute('aria-busy', 'true');
+  try {
+    const parsed = await planPost('/api/plan/parse', { text });
+    if (field.value.trim() !== text) {
+      inlineError('nl-notice', '內容已修改，請再按「下一步」整理最新需求。');
+      return;
+    }
+    if (!(parsed.understood || []).length) {
+      inlineError('nl-notice', '還無法辨識需求。試著補上目的地、日期或預算，也可以選「自己填條件」。');
+      field.focus();
+      return;
+    }
+    lastParse = parsed;
+    // The editable form is the confirmation step. No paid search starts here.
+    applyParse();
+    if (typeof syncDateRangePairs === 'function') syncDateRangePairs();
+    const id = planView === 'route' ? 'rt-notice' : planView === 'leave' ? 'lv-notice' : 'ds-notice';
+    const missing = parsed.missing?.length ? ` 還需補上：${parsed.missing.join('、')}。` : '';
+    const unclear = parsed.unclear?.length ? ` ${parsed.unclear.join('；')}` : '';
+    const budgetNote = planView === 'leave' && parsed.spec?.budget_twd
+      ? ' 此步驟先比較日期，尚未套用預算上限。' : '';
+    notice(id, escapeHtml((parsed.confirm || '已帶入需求，修改條件後就能開始搜尋。') + missing + unclear + budgetNote), 'ok');
+    const section = document.querySelector(`#tab-plan .plan-view[data-view="${planView}"]`);
+    const first = section?.querySelector('input:not([type="checkbox"]), select');
+    section?.scrollIntoView({ block: 'start' });
+    first?.focus({ preventScroll: true });
+  } catch (e) {
+    inlineError('nl-notice', `暫時無法整理需求：${e.message}。內容已保留，可以重試或自己填條件。`);
+  } finally {
+    parsingPlan = false;
+    setLoading('btn-plan-parse', false);
+    document.getElementById('nl-result').removeAttribute('aria-busy');
+  }
 }
 
 /* 解析結果只會填入條件，不會直接搜尋。使用者要先看到完整條件表單，確認日期、
@@ -281,10 +297,12 @@ function applyParse() {
   const s = lastParse.spec || {};
   const set = (id, value) => { const el = document.getElementById(id); if (el && value != null) el.value = value; };
 
-  if (lastParse.mode === 'leave' || lastParse.mode === 'leave_anywhere') {
+  const flexibleRoute = lastParse.mode === 'route' && !s.depart_date && s.from_date && s.to_date && s.from_date !== s.to_date;
+  if (lastParse.mode === 'leave' || lastParse.mode === 'leave_anywhere' || flexibleRoute) {
     set('lv-from', s.from_date); set('lv-to', s.to_date);
     set('lv-dest', s.destination || ''); set('lv-origin', s.origin);
     if (s.max_leave != null) set('lv-maxleave', s.max_leave);
+    else if (flexibleRoute) set('lv-maxleave', Math.max(1, (s.nights || s.nights_max || 6) + 1));
     if (s.adults != null) set('lv-adults', s.adults);
     if (s.nights != null) { set('lv-nmin', s.nights); set('lv-nmax', s.nights); }
     else if (s.nights_max != null) { set('lv-nmin', Math.max(1, s.nights_max - 2)); set('lv-nmax', s.nights_max); }
@@ -295,7 +313,7 @@ function applyParse() {
 
   if (lastParse.mode === 'route') {
     set('rt-origin', s.origin); set('rt-dest', s.destination);
-    set('rt-date', s.depart_date || s.from_date); set('rt-return', s.return_date || s.to_date);
+    set('rt-date', s.depart_date || s.from_date || ''); set('rt-return', s.return_date || s.to_date || '');
     set('rt-cabin', s.cabin); set('rt-stops', s.nonstop_only ? 'NON_STOP' : 'ANY');
     if (s.adults != null) set('rt-adults', s.adults);
     switchPlanView('route');

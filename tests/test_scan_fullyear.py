@@ -102,5 +102,38 @@ class VacationRankingTests(unittest.TestCase):
         self.assertEqual([item["dest"] for item in results], ["KIX", "NRT"])
 
 
+class ScanQuoteProvenanceTests(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, str(SCRIPT.parents[1] / "tests"))
+        from _dbfixture import TempDatabase
+        self.db = TempDatabase()
+        self.db.start()
+
+    def tearDown(self):
+        self.db.stop()
+
+    def test_scan_quotes_are_visible_to_watch_dashboard(self):
+        import watches
+        from datetime import timedelta, timezone
+        watches.save_watch(watches.WatchSpec(name="四國", countries=["韓國"]))
+        travel_date = (datetime.now(timezone.utc) + timedelta(days=30)).date().isoformat()
+        with database.get_session() as session:
+            for price in [4500, 4000]:
+                scan_fullyear.upsert_result(session, "TPE", "ICN", travel_date, price, None, "TWD")
+            row = session.query(database.PriceHistory).order_by(database.PriceHistory.id.desc()).first()
+            self.assertEqual((row.currency, row.price_twd, row.fx_rate, row.fx_source, row.source),
+                             ("TWD", 4000, 1, "identity", "rolling_scan"))
+        group = watches.dashboard()['watches'][0]
+        self.assertEqual(group['fresh_count'], 1)
+        self.assertEqual(group['cards'][0]['price_twd'], 4000)
+
+    def test_missing_currency_does_not_invent_twd_evidence(self):
+        with database.get_session() as session:
+            scan_fullyear.upsert_result(session, "TPE", "ICN", "2027-01-15", 4000, None, None)
+            row = session.query(database.PriceHistory).one()
+            self.assertIsNone(row.currency)
+            self.assertIsNone(row.price_twd)
+
+
 if __name__ == "__main__":
     unittest.main()

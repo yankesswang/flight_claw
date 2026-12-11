@@ -1,0 +1,304 @@
+/* Flight Claw product system
+ * 全站只保留一套語意 token、層級、操作回饋與工作區語言。
+ * 功能模組可以決定內容布局，但不再各自發明色彩、陰影與控制項樣式。 */
+
+:root {
+  --bg: #f4f7fb;
+  --surface: #ffffff;
+  --card: #ffffff;
+  --border: #dbe3ee;
+  --border2: #b9c6d8;
+  --text: #172033;
+  --muted: #64748b;
+  --faint: #eef3f9;
+  --gold: #e9662c;
+  --gold2: #173b70;
+  --blue: #2563eb;
+  --green: #15803d;
+  --red: #c93636;
+  --on-accent: #ffffff;
+  --radius: 12px;
+  --radius-sm: 8px;
+  --radius-lg: 16px;
+  --shadow: 0 18px 46px rgba(30, 58, 92, .12);
+  --shadow-soft: 0 7px 22px rgba(30, 58, 92, .08);
+  --focus-ring: 0 0 0 3px rgba(37, 99, 235, .18);
+  --control-height: 42px;
+}
+
+:root[data-theme="dark"] {
+  --bg: #0b111b;
+  --surface: #111a27;
+  --card: #151f2e;
+  --border: #2b384b;
+  --border2: #45566f;
+  --text: #edf2f8;
+  --muted: #9ba9bc;
+  --faint: #1b2738;
+  --gold: #f08a55;
+  --gold2: #91b7ed;
+  --blue: #79a9ed;
+  --green: #65c58a;
+  --red: #f07878;
+  --on-accent: #ffffff;
+  --shadow: 0 20px 52px rgba(0, 0, 0, .42);
+  --shadow-soft: 0 8px 24px rgba(0, 0, 0, .28);
+}
+
+html { scroll-padding-top: 88px; }
+
+body {
+  background: var(--bg);
+  font-feature-settings: "tnum" 1, "ss01" 1;
+}
+
+:root[data-theme="dark"] body { background: var(--bg); }
+
+button, input, select, textarea { font: inherit; }
+button { -webkit-tap-highlight-color: transparent; }
+button:active:not(:disabled) { transform: translateY(1px); }
+
+:where(button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+body > header {
+  height: 72px;
+  padding: 0 max(24px, calc((100vw - 1440px) / 2));
+  gap: 28px;
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  border-color: var(--border);
+  box-shadow: 0 1px 0 rgba(23, 32, 51, .03);
+}
+
+:root[data-theme="dark"] body > header {
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 168px;
+  color: var(--text);
+  letter-spacing: 0;
+}
+
+.brand::before { content: none; display: none; }
+
+.brand-symbol {
+  display: block;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  box-shadow: 0 7px 16px rgba(30, 58, 138, .18);
+}
+
+.brand-copy { display: flex; flex-direction: column; line-height: 1.1; }
+.brand-copy b { font-size: 16px; font-weight: 700; }
+.brand-copy small { margin-top: 4px; color: var(--muted); font-size: 10px; font-weight: 600; letter-spacing: .08em; }
+
+body > header > nav {
+  gap: 3px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--faint);
+}
+
+body > header nav button {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: none;
+}
+
+body > header nav button:hover { color: var(--text); background: color-mix(in srgb, var(--surface) 72%, transparent); }
+body > header nav button.active { color: var(--on-accent); background: #173b70; box-shadow: 0 5px 14px rgba(23, 59, 112, .18); }
+
+.header-utils { display: flex; gap: 5px; }
+.header-utils button {
+  min-height: 36px;
+  padding: 0 10px;
+  border-color: transparent;
+  border-radius: 8px;
+  background: transparent;
+}
+.header-utils button:hover, .header-utils button.active { color: var(--text); background: var(--faint); border-color: var(--border); }
+
+main { max-width: 1280px; padding: 32px 28px 72px; }
+
+.page-head { align-items: center; margin-bottom: 24px; }
+.page-title { font-size: clamp(30px, 4vw, 42px); line-height: 1.08; font-weight: 700; letter-spacing: -.025em; }
+.page-copy { max-width: 68ch; font-size: 14px; line-height: 1.65; }
+.eyebrow { margin-bottom: 5px; color: var(--gold); letter-spacing: .08em; }
+
+.panel, .head-stat, .flight-card, .tracked-row, .cmp-card {
+  background: var(--card);
+  border-color: var(--border);
+  box-shadow: var(--shadow-soft);
+}
+
+.panel { border-radius: var(--radius-lg); padding: 20px; }
+.head-stat { border-radius: var(--radius); box-shadow: none; }
+.head-stat-v { color: var(--text); }
+
+.group-subnav {
+  padding: 4px;
+  margin-bottom: 20px;
+  border-radius: 10px;
+  background: var(--faint);
+}
+.group-subnav button { min-height: 34px; padding: 0 15px; border-radius: 7px; }
+.group-subnav button.active { color: var(--text); background: var(--surface); box-shadow: 0 2px 7px rgba(30, 58, 92, .09); }
+
+input, select, textarea {
+  min-height: var(--control-height);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+}
+input:focus, select:focus, textarea:focus { border-color: var(--blue); box-shadow: var(--focus-ring); }
+
+.btn {
+  min-height: 40px;
+  border-radius: var(--radius-sm);
+  padding-inline: 14px;
+  box-shadow: none;
+}
+.btn-primary { color: #fff; background: #173b70; box-shadow: 0 7px 16px rgba(23, 59, 112, .16); }
+.btn-primary:hover { background: #102d59; }
+.btn-ghost { color: var(--text); background: var(--surface); border-color: var(--border2); }
+.btn-ghost:hover { color: var(--text); background: var(--faint); border-color: var(--gold2); }
+
+/* 旅程工作區固定以同一條列說明直接編輯與 Agent 協作，不讓使用者猜操作入口。 */
+.ts-workspace-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: -8px 0 20px;
+  padding: 12px 14px 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.ts-workspace-copy { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.ts-workspace-k { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .06em; }
+.ts-workspace-copy strong { color: var(--text); font-size: 14px; white-space: nowrap; }
+.ts-workspace-copy > span:last-child { overflow: hidden; color: var(--muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.ts-agent-btn { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 7px; color: #fff; background: var(--gold); border: 1px solid transparent; }
+.ts-agent-btn:hover { background: #d95720; }
+
+.ts-hero { margin-bottom: 16px; }
+.ts-tabs { top: 72px; margin-bottom: 16px; }
+.ts-tabs button { border-radius: 8px; }
+.ts-tabs button.active { background: var(--surface); box-shadow: inset 0 -2px 0 var(--gold), 0 2px 8px rgba(30, 58, 92, .06); }
+.ts-card { border-radius: var(--radius); box-shadow: 0 1px 0 rgba(30, 58, 92, .02); }
+
+/* Agent 是工作區的一部分，不再像與產品無關的聊天氣泡。 */
+#fcChatFab {
+  right: 22px;
+  bottom: 22px;
+  width: auto;
+  height: 46px;
+  padding: 0 16px;
+  gap: 8px;
+  border: 1px solid color-mix(in srgb, var(--gold) 65%, var(--border));
+  border-radius: 12px;
+  background: #173b70;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow: 0 12px 30px rgba(23, 59, 112, .24);
+}
+#fcChatFab:hover { transform: translateY(-1px); background: #102d59; }
+.fc-fab-mark { display: block; width: 18px; height: 18px; border-radius: 5px; }
+
+#fcChatPanel {
+  right: 22px;
+  bottom: 78px;
+  width: 440px;
+  height: min(76vh, 700px);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.fc-chat-head { min-height: 62px; padding: 9px 12px 9px 14px; background: var(--surface); }
+.fc-chat-identity { display: flex; align-items: center; gap: 9px; min-width: 0; margin-right: auto; }
+.fc-agent-mark { display: block; width: 30px; height: 30px; border-radius: 9px; box-shadow: 0 3px 10px rgba(23, 59, 112, .16); }
+.fc-chat-identity > span:last-child { display: flex; min-width: 0; flex-direction: column; }
+.fc-chat-context { overflow: hidden; max-width: 180px; color: var(--muted); font-size: 10.5px; text-overflow: ellipsis; white-space: nowrap; }
+.fc-chat-head .m { margin-right: 0; }
+.fc-chat-head button { min-height: 30px; padding: 4px 7px; font-size: 11px; white-space: nowrap; }
+#fcChatClose { font-size: 20px; }
+
+.fc-msg { border-radius: 12px; }
+.fc-msg.user { color: #fff; background: #173b70; }
+.fc-agent-empty { max-width: 330px; padding: 6px 2px 2px; }
+.fc-agent-empty strong { display: block; margin-bottom: 6px; color: var(--text); font-size: 18px; line-height: 1.3; letter-spacing: -.015em; }
+.fc-agent-empty p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.65; }
+#fcChatPanel.is-empty #fcChatMsgs { flex: 0 0 auto; overflow: visible; padding: 22px 18px 12px; }
+#fcChatPanel.is-empty #fcChatSugs { flex: 1; justify-content: flex-start; padding: 2px 18px 18px; }
+#fcChatSugs button { border-style: solid; border-radius: 9px; background: var(--surface); }
+#fcChatSugs button:hover { border-color: var(--gold); background: color-mix(in srgb, var(--gold) 7%, var(--surface)); }
+.fc-chat-input textarea { border-radius: 9px; }
+.fc-chat-input button { color: #fff; background: #173b70; border-radius: 8px; }
+
+@media (max-width: 1020px) {
+  body > header { gap: 12px; padding-inline: 16px; }
+  .brand { min-width: auto; }
+  .brand-copy small { display: none; }
+  .header-utils button:not(.theme-toggle) { display: none; }
+  body > header nav button { padding-inline: 11px; }
+}
+
+@media (max-width: 720px) {
+  html { scroll-padding-top: 122px; }
+  body > header {
+    height: auto;
+    min-height: 60px;
+    flex-wrap: wrap;
+    padding: 10px 12px 8px;
+  }
+  .brand-symbol { width: 30px; height: 30px; border-radius: 8px; }
+  .brand-copy b { font-size: 14px; }
+  body > header > nav {
+    order: 3;
+    width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  body > header > nav::-webkit-scrollbar { display: none; }
+  body > header nav button { flex: 1 0 auto; padding-inline: 10px; }
+  .header-utils { margin-left: auto; }
+  main { padding: 22px 16px 72px; }
+  .page-head { grid-template-columns: 1fr; }
+  .head-stat-row { min-width: 0; width: 100%; }
+  .ts-tabs { top: 108px; }
+  .ts-workspace-bar { align-items: stretch; flex-direction: column; }
+  .ts-workspace-copy { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; }
+  .ts-workspace-copy > span:last-child { grid-column: 1 / -1; white-space: normal; }
+  .ts-agent-btn { justify-content: center; width: 100%; }
+  #fcChatFab { right: 14px; bottom: 14px; width: 46px; height: 46px; padding: 0; border-radius: 12px; }
+  #fcChatFab > span:last-child { display: none; }
+  body.trip-workspace-open #fcChatFab { display: none; }
+  #fcChatPanel { right: 0; bottom: 0; left: 0; width: auto; max-width: none; height: 100dvh; border-radius: 0; }
+  .fc-chat-head { gap: 4px; padding-inline: 8px; }
+  .fc-chat-identity { flex: 1; }
+  .fc-chat-head .m { display: none; }
+  .fc-chat-context { max-width: 130px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
+}

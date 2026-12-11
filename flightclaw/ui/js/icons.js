@@ -12,6 +12,7 @@
  */
 
 const ICON_PATHS = {
+  messageCircle: '<path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l-3 3 1-7A8.5 8.5 0 1 1 21 11.5Z"/><path d="M7 10h8M7 14h5"/>',
   // signals
   target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/>',
   newLow: '<path d="M12 3v13"/><path d="m17 11-5 5-5-5"/><path d="M5 21h14"/>',

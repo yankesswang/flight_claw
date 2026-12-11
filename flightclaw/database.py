@@ -56,6 +56,15 @@ class Base(DeclarativeBase):
     pass
 
 
+class FlightWatch(Base):
+    """Instance-local targeted/discovery preferences, independent of scan rows."""
+
+    __tablename__ = "flight_watches"
+    id = Column(String, primary_key=True)
+    spec_json = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=_utcnow)
+
+
 class TrackedFlight(Base):
     __tablename__ = "tracked_flights"
 

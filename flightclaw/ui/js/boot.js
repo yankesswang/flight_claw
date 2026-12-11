@@ -14,12 +14,14 @@
 const TAB_SECTIONS = ['today', 'search', 'stays', 'trends', 'fx', 'status', 'calendar', 'assistant'];
 
 let _activeTab = null;
+let _navRequest = 0;
 
 function navButtons() {
   return document.querySelectorAll('header nav button, .header-utils button');
 }
 
 function activateTab(name, { scope = null, silent = false } = {}) {
+  if (!silent) _navRequest++;
   const target = TAB_SECTIONS.includes(name) ? name : 'today';
   navButtons().forEach(btn => {
     const key = btn.dataset.nav || btn.dataset.tab;
@@ -59,13 +61,20 @@ const _lastScopeByNav = { tracking: null, explore: null };
 async function activateNav(key) {
   if (key !== 'tracking' && key !== 'explore') { activateTab(key); return; }
 
+  const request = ++_navRequest;
   markNav(key);
   activateTab('trends', { silent: true });
+
+  if (key === 'explore' && !scopeOfKind('win')) {
+    await loadScanWindows().catch(() => {});
+    if (request !== _navRequest) return false;
+  }
 
   // Boards arrive from a separate request; on a cold start the click can beat
   // it, and falling through to "no boards" would be wrong rather than slow.
   if (key === 'tracking' && !scopeOfKind('board')) {
     await loadBoardCounts().catch(() => {});
+    if (request !== _navRequest) return false;
     renderScopeItems();
   }
 
@@ -75,7 +84,14 @@ async function activateNav(key) {
 
   if (!scope) {
     if (key === 'tracking') {
-      toast('目前沒有任何追蹤看板，可以在搜尋結果按「加入追蹤」開始。', 'info');
+      _trendScope = 'board:';
+      document.getElementById('scope-items').textContent = '還沒有機票追蹤清單';
+      document.getElementById('tracked-summary').innerHTML = '';
+      document.getElementById('tracked-list').innerHTML = '<div class="jp-empty"><h2>先追蹤一條想搭的航線</h2><p>加入日期與目標價格，之後就能在這裡比較變化。</p><button type="button" class="btn btn-primary" data-jp-add-track>新增機票追蹤</button></div>';
+      document.getElementById('trend-scan-controls').style.display = 'none';
+      document.getElementById('trend-custom-range').style.display = 'none';
+      updateBoardSelector();
+      return;
     }
     loadTrends();
     return;
@@ -120,7 +136,7 @@ function wireNav() {
         return;
       }
       if (btn.dataset.nav) activateNav(btn.dataset.nav).catch(e => toast(String(e.message || e), 'error'));
-      else activateTab(btn.dataset.tab);
+      else if (btn.dataset.tab) activateTab(btn.dataset.tab);
     });
   });
 }
@@ -134,8 +150,8 @@ async function bootTrends() {
     await loadScanWindows();
     renderScopeItems();
     const initial = firstAvailableScope();
-    if (initial) switchTrendScope(initial);
-    else inlineError('trends-notice', '目前沒有任何掃描窗口，按「管理 → ＋ 新增窗口」開一個。');
+    if (initial && !_trendScope) switchTrendScope(initial);
+    else if (!initial) inlineError('trends-notice', '目前沒有任何掃描窗口，按「管理 → ＋ 新增窗口」開一個。');
   } catch (e) {
     inlineError('trends-notice', `載入資料範圍失敗：${e.message}`);
   }

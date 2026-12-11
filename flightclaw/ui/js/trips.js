@@ -34,9 +34,8 @@ function renderTripList(list) {
   if (!list.length) {
     host.innerHTML = `<div class="trips-empty">
       <div class="trips-empty-t">還沒有旅程</div>
-      <div class="trips-empty-d">已經訂好了？直接新增一趟，倒數、行前清單與住宿提醒會自己長出來。
-        還在比價的話，到「行程規劃」找到喜歡的組合後按「建立旅程」。</div>
-      <button class="btn btn-primary" type="button" onclick="openNewTripModal()">＋ 新增旅程</button>
+      <div class="trips-empty-d">先整理想去哪裡、何時出發；已經訂好的旅行，也可以直接登記。</div>
+      <button class="btn btn-primary" type="button" onclick="activateTab('plan')">＋ 新增旅程</button>
     </div>`;
     return;
   }
@@ -159,6 +158,7 @@ async function openTrip(tripId, view, { push = true } = {}) {
   document.getElementById('trips-overview').style.display = 'none';
   const detail = document.getElementById('trips-detail');
   detail.style.display = '';
+  document.body.classList.add('trip-workspace-open');
   const sameTrip = !!(currentTrip && currentTrip.trip && currentTrip.trip.id === tripId);
   const keepScroll = sameTrip ? window.scrollY : 0;
   const nextView = view || (sameTrip && typeof _tripView !== 'undefined' ? _tripView : 'overview');
@@ -185,6 +185,7 @@ function closeTrip({ push = true } = {}) {
   document.getElementById('trips-detail').style.display = 'none';
   document.getElementById('trips-overview').style.display = '';
   currentTrip = null;
+  document.body.classList.remove('trip-workspace-open');
   if (push && typeof tripClearHash === 'function') tripClearHash();
   loadTrips();
 }
@@ -488,50 +489,74 @@ async function openNewTripModal() {
   const pending = openModal({
     title: '新增旅程',
     bodyHtml: `<form class="nt-form" onsubmit="event.preventDefault()">
+      ${field('nt-origin', '出發地', `<input id="nt-origin" list="nt-airports" value="${escapeHtml(CONFIG.home_origin)}" aria-describedby="nt-origin-err">`)}
       ${field('nt-dest', '目的地', `<input id="nt-dest" list="nt-airports" autocomplete="off"
-        placeholder="例：維也納、大阪、BKK" aria-describedby="nt-dest-err">
-        <datalist id="nt-airports">${options}</datalist>`, '打城市名稱會出現建議；也可以直接打三碼機場代碼。')}
+        placeholder="城市或機場代碼" aria-describedby="nt-dest-err">
+        <datalist id="nt-airports">${options}</datalist>`, '')}
       <div class="nt-row">
         ${field('nt-depart', '出發', '<input id="nt-depart" type="date" aria-describedby="nt-depart-err">')}
         ${field('nt-return', '回程', '<input id="nt-return" type="date" aria-describedby="nt-return-err">')}
       </div>
       <div class="nt-row">
         ${field('nt-adults', '幾個人', '<input id="nt-adults" type="number" min="1" max="12" value="2" inputmode="numeric">')}
+        ${field('nt-rooms', '幾間房', '<input id="nt-rooms" type="number" min="1" max="12" value="1" inputmode="numeric">')}
+      </div>
+      <div class="nt-row">
         ${field('nt-name', '名稱（選填）', '<input id="nt-name" maxlength="80" placeholder="例：關西賞櫻">')}
       </div>
-    </form>`,
+    </form><p id="nt-save-error" role="alert"></p><p id="nt-saving" role="status" hidden>正在建立旅程…</p>`,
     confirmLabel: '建立旅程',
-    onConfirm: () => {
+    onConfirm: async () => {
+      const origin = tripParseAirport(document.getElementById('nt-origin').value, labels);
+      const rooms = Number(document.getElementById('nt-rooms').value);
       const dest = tripParseAirport(document.getElementById('nt-dest').value, labels);
       const depart = document.getElementById('nt-depart').value;
       const back = document.getElementById('nt-return').value;
       const adults = Number(document.getElementById('nt-adults').value);
       const valid = [
+        tripFieldError('nt-origin', origin ? '' : '請選擇有效的出發地。'),
+        tripFieldError('nt-rooms', Number.isInteger(rooms) && rooms >= 1 && rooms <= 12 ? '' : '房間數請填 1 到 12 的整數。'),
         tripFieldError('nt-dest', dest ? '' : '找不到這個目的地。從建議清單選一個，或打三碼機場代碼。'),
         tripFieldError('nt-depart', depart ? '' : '要有出發日期。'),
         tripFieldError('nt-return', back && depart && back < depart ? '回程不能早於出發。' : ''),
-        tripFieldError('nt-adults', adults >= 1 && adults <= 12 ? '' : '人數要在 1 到 12 之間。'),
+        tripFieldError('nt-adults', Number.isInteger(adults) && adults >= 1 && adults <= 12 ? '' : '人數要在 1 到 12 之間。'),
       ].every(Boolean);
       if (!valid) {
         const first = document.querySelector('.nt-form [aria-invalid="true"]');
         if (first) first.focus();
         return;
       }
-      closeModal({
-        destination: dest, depart_date: depart, return_date: back || null, adults,
+      const confirm = document.querySelector('[data-modal="confirm"]');
+      const cancel = document.querySelector('[data-modal="cancel"]');
+      if (confirm.disabled) return;
+      const payload = {
+        origin, destination: dest, depart_date: depart, return_date: back || null, adults, rooms,
         name: document.getElementById('nt-name').value.trim() || null,
-      });
+      };
+      confirm.disabled = true; cancel.disabled = true;
+      modalHost().setAttribute('aria-busy','true');
+      document.getElementById('nt-save-error').textContent = '';
+      document.getElementById('nt-saving').hidden = false;
+      try {
+        const trip = await planPost('/api/trips', payload);
+        modalHost().removeAttribute('aria-busy');
+        closeModal({createdTrip:trip});
+      } catch (error) {
+        document.getElementById('nt-save-error').textContent = `建立失敗：${error.message}。資料已保留，可以再試一次。`;
+      } finally {
+        modalHost().removeAttribute('aria-busy');
+        confirm.disabled = false; cancel.disabled = false;
+        if (document.getElementById('nt-saving')) document.getElementById('nt-saving').hidden = true;
+      }
     },
   });
   // 跟其他日期區間同一個行為：回程不能早於出發，挪動出發日時回程跟著挪。
   setupDateRangePair('nt-depart', 'nt-return');
   const body = await pending;
   if (!body) return;
-  try {
-    const trip = await planPost('/api/trips', body);
-    toast(`「${trip.name}」建好了`, 'success');
-    openTrip(trip.id, 'overview');
-  } catch (e) { toast(`建立失敗：${e.message}`, 'error'); }
+  const trip = body.createdTrip;
+  toast(`「${trip.name}」已建立。`, 'success');
+  await openTrip(trip.id, 'overview');
 }
 
 /* 舊的頁尾表單已經拿掉；保留名字給可能還在呼叫它的地方。 */

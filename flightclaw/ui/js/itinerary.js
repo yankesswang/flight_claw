@@ -67,7 +67,7 @@ function renderItinerary() {
             <div class="panel-title">當地行程</div>
             <span class="itin-summary">${s.day_count} 天 · ${s.item_count} 個景點</span>
           </div>
-          <div class="panel-sub">先查看每天的路線；要調整單站或單日，直接使用行程卡片上的編輯按鈕。</div>
+
         </div>
         <div class="itv-actions itin-toolbar">
           <button class="btn btn-primary btn-sm" type="button"
@@ -75,7 +75,7 @@ function renderItinerary() {
             onclick="itinOpenWorkbench('itin-search-workbench','itin-q')">新增地點</button>
           <button class="btn btn-ghost btn-sm" type="button"
             data-itin-workbench="itin-agent-workbench" aria-expanded="false"
-            onclick="itinOpenWorkbench('itin-agent-workbench','itin-agent-text')">請 Agent 調整</button>
+            onclick="itinOpenWorkbench('itin-agent-workbench','itin-agent-text')">請助理調整</button>
           <details class="itin-more" ontoggle="itinToggleMore(this)">
             <summary class="btn btn-ghost btn-sm">更多</summary>
             <div class="itin-more-menu">
@@ -115,11 +115,11 @@ function renderItinerary() {
 
       ${_itin.candidates.length ? `
         <div class="itin-pool-wrap">
-          <div class="itin-pool-label">還沒排進哪一天</div>
+          <div class="itin-pool-label">待安排</div>
           <div class="itin-pool">
             ${_itin.candidates.map(itinChipHtml).join('')}
           </div>
-          <div class="itin-pool-hint">拖到下面任何一天，或在每天的「＋」手動加。</div>
+
         </div>` : ''}
 
       ${itineraryViewHtml(_itin)}
@@ -127,6 +127,7 @@ function renderItinerary() {
 
   itinSyncWorkbenchButtons();
   itinBindDrag();
+  if (typeof itvBindActiveDay === 'function') itvBindActiveDay();
   // 每一次 render 都會把地圖的 DOM 換掉，所以每一次都要重掛（舊的實例在
   // itlmapMountAll() 裡收掉）。每天那張是捲到才建，不會一次開十七張。
   if (typeof itlmapMountAll === 'function') itlmapMountAll();
@@ -649,11 +650,11 @@ function itinAgentBoxHtml() {
   const examples = ['第二天晚一點開始', '把最累的景點移到前面', '刪掉不順路的那一站'];
   return `<details class="itin-workbench" id="itin-agent-workbench"
       ontoggle="itinSyncWorkbenchButtons()">
-    <summary><strong>請 Agent 調整</strong><span>收起</span></summary>
+    <summary><strong>請助理調整</strong><span>收起</span></summary>
     <div class="itin-agent-box">
       <div class="itin-agent-copy">
-        <strong>用一句話描述要改什麼</strong>
-        <span>Agent 會讀取目前版本，只重算受影響的天數。</span>
+
+
       </div>
       <div class="itin-agent-compose">
         <input id="itin-agent-text" aria-label="告訴 Agent 如何調整行程"
@@ -881,11 +882,11 @@ function itinGenerateBoxHtml() {
           </select>
         </label>
         <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px">
-          <input id="itin-overwrite" type="checkbox"> 覆蓋已排好的（釘選的仍會保留）
+          <input id="itin-overwrite" type="checkbox"> 重排已有行程（保留釘選）
         </label>
         <button class="btn btn-primary btn-sm" onclick="itinGenerate()">開始規劃</button>
         <div style="flex:1 1 100%;font-size:11px;color:var(--muted)">
-          ${empty ? `目前有 ${empty} 天是空的，只會安排這些天。` : '每天都有安排；只有勾選覆蓋才會重新規劃。'}
+          ${empty ? `安排 ${empty} 個空白日` : '無空白日；需勾選重排'}
         </div>
         <div id="itin-gen-result" style="flex:1 1 100%"></div>
       </div>

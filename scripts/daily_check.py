@@ -22,6 +22,7 @@ Usage:
 
 import os
 import sys
+from html import escape
 from datetime import datetime, timezone
 
 # Resolve paths
@@ -48,6 +49,7 @@ from airports import label as _airport_label
 from database import PriceHistory, TrackedFlight, get_session, init_db
 
 import stay_check
+import watches
 from env_config import load_env
 
 # Shared loader: Arthur_App/.env then flight_claw/.env, real env vars win.
@@ -110,12 +112,12 @@ def _send_digest(items: list[dict], stays: list[dict] | None = None) -> None:
         origin, dest = item["route"].split(" → ")
         route = f"{_airport_label(origin)}→{_airport_label(dest)}"
         lines.append(
-            f'{item["tag"]} <b>{route}</b> {item["dates"]} '
+            f'{escape(item["tag"])} <b>{escape(route)}</b> {escape(item["dates"])} '
             f'{item["price"]:,.0f}{item["currency"]} '
             f'<a href="{item["url"]}">訂</a>'
         )
         if item.get("reason"):
-            lines.append(f'　<i>↳ {item["reason"]}</i>')
+            lines.append(f'　<i>↳ {escape(item["reason"])}</i>')
     hidden_flights = len(items) - len(shown_flights)
     if hidden_flights > 0:
         lines.append(f"…另 {hidden_flights} 則機票（詳見系統狀態頁）")
@@ -138,10 +140,10 @@ def _send_digest(items: list[dict], stays: list[dict] | None = None) -> None:
     delivered, error = notify.send("\n".join(lines))
     if not delivered:
         print(f"  [Telegram] 發送失敗: {error}")
-    for item in items:
+    for item in shown_flights:
         notify.record(item["flight_id"], item["tier"], item["tag"], item["price"],
-                      delivered=delivered, error=error)
-    for item in stays:
+                      delivered=delivered, error=error, kind=item.get("kind", "flight"))
+    for item in shown_stays:
         notify.record(item["subject_id"], item["tier"], item["tag"], item.get("price"),
                       delivered=delivered, error=error, kind="stay")
     for signal in trip_signals:
@@ -232,8 +234,6 @@ def run() -> dict:
 
     if not flights:
         print("No flights tracked.")
-        run_status.record_run("daily_check", "ok", started)
-        return {"ok": 0, "skipped": 0, "failed": 0}
 
     ok = skipped = failed = rate_limited = archived = 0
     failures: list[dict] = []
@@ -322,6 +322,10 @@ def run() -> dict:
     except Exception as exc:  # noqa: BLE001
         print(f"  [住宿] 提醒評估失敗，本次日報只含機票: {exc}")
 
+    try:
+        pending.extend(watches.pending_alerts())
+    except Exception as exc:  # preserve the rest of the digest if watch evaluation fails
+        print(f"  [彈性追蹤] 提醒評估失敗: {exc}")
     _send_digest(pending, stay_pending)
 
     outcome_status = "ok" if failed == 0 else ("failed" if ok == 0 else "partial")

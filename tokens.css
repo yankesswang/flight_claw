@@ -1,0 +1,2 @@
+/* Shared workspace design tokens; import the same source used by the application. */
+@import url('./flightclaw/ui/css/journey-tokens.css');

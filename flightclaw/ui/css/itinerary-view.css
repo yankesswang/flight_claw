@@ -924,6 +924,245 @@
 }
 .itmap-transit a:hover { text-decoration: underline; }
 
+/* ================= 閱讀優先的桌面工作區 =================
+   長行程最常做的兩件事是「跳到某一天」和「改這一站」。日期固定在左側，內容維持
+   一條時間軸；單站編輯按鈕直接放在站名旁，不再要求使用者猜雙擊或先展開細節。 */
+.itv { max-width: 1180px; }
+.itv-toolbar {
+  position: static; margin-bottom: 12px; pointer-events: none;
+}
+.itv-toolbar > * { pointer-events: auto; }
+.itv-layout {
+  display: grid; grid-template-columns: 176px minmax(0, 1fr); gap: 22px;
+  align-items: start;
+}
+.itv-content { min-width: 0; }
+.itv-side-nav {
+  position: sticky; top: 124px; z-index: 8; max-height: calc(100dvh - 144px);
+  overflow-y: auto; padding: 12px;
+  border: 1px solid var(--border); border-radius: 14px;
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  box-shadow: var(--shadow-soft); backdrop-filter: blur(14px);
+  scrollbar-width: thin; scrollbar-color: var(--border2) transparent;
+}
+.itv-side-nav-title {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin: 0 4px 9px; color: var(--muted); font-size: 11px; font-weight: 700;
+  letter-spacing: .04em;
+}
+.itv-side-nav-title b {
+  color: var(--text); font: 600 10px/1 'Fira Code', ui-monospace, monospace;
+}
+.itv-side-nav .itv-day-nav {
+  position: static; margin: 0; padding: 0; border: 0; border-radius: 0;
+  background: transparent; backdrop-filter: none;
+}
+.itv-side-nav .itv-day-nav-list { display: grid; gap: 4px; }
+.itv-side-nav .itv-day-jump {
+  display: grid; grid-template-columns: 30px minmax(0, 1fr); grid-template-rows: auto auto;
+  column-gap: 9px; row-gap: 1px; justify-items: start; min-width: 0; min-height: 46px;
+  padding: 7px 9px; border-radius: 9px; text-align: left;
+}
+.itv-side-nav .itv-day-jump b {
+  grid-row: 1 / 3; display: inline-grid; place-items: center; align-self: center;
+  width: 30px; height: 30px; border: 1px solid var(--border2); border-radius: 8px;
+}
+.itv-side-nav .itv-day-jump span { align-self: end; font-size: 10px; }
+.itv-side-nav .itv-day-jump span::before { content: '日期 '; color: var(--muted); }
+.itv-side-nav .itv-day-jump::before {
+  content: '第 ' attr(data-itv-day) ' 天'; grid-column: 2; grid-row: 1;
+  align-self: end; color: var(--text); font-size: 11px; font-weight: 650;
+}
+.itv-side-nav .itv-day-jump[aria-current="true"] {
+  border-color: color-mix(in srgb, var(--gold) 42%, var(--border));
+  background: color-mix(in srgb, var(--gold) 13%, var(--surface));
+  box-shadow: 0 7px 18px color-mix(in srgb, var(--gold) 12%, transparent);
+}
+.itv-side-nav .itv-day-jump[aria-current="true"] b {
+  border-color: var(--gold); color: var(--gold2); background: var(--surface);
+}
+
+.itv-day {
+  margin-bottom: 18px; scroll-margin-top: 142px;
+  border: 1px solid var(--border); border-radius: 16px;
+  background: var(--surface); overflow: clip;
+  transition: border-color .18s ease-out, box-shadow .18s ease-out;
+}
+.itv-day:focus { border-color: color-mix(in srgb, var(--gold) 58%, var(--border)); }
+.itv-day:focus-visible { border-radius: 16px; outline-offset: 3px; }
+.itv-day.has-problem .itv-day-head { border-left: 0; }
+.itv-day-head {
+  display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; grid-template-rows: auto auto;
+  gap: 8px 15px; align-items: center; margin: 0; padding: 17px 18px;
+  border: 0; border-bottom: 1px solid var(--border); border-radius: 0;
+  background: color-mix(in srgb, var(--faint) 64%, var(--surface));
+}
+.itv-day.has-problem .itv-day-head {
+  box-shadow: inset 3px 0 0 var(--red);
+}
+.itv-day-calendar {
+  grid-row: 1 / 3; align-self: stretch; display: grid; align-content: center; justify-items: center;
+  padding-right: 14px; border-right: 1px solid var(--border);
+}
+.itv-day-calendar span {
+  color: var(--red); font: 700 9px/1.2 'Fira Code', ui-monospace, monospace;
+  letter-spacing: .06em;
+}
+.itv-day-calendar strong {
+  color: var(--text); font: 650 27px/1.1 'Fira Code', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.itv-day-heading { min-width: 0; }
+.itv-day-place {
+  display: flex; align-items: baseline; gap: 8px; min-width: 0;
+  font-size: 18px; font-weight: 700; letter-spacing: -.015em;
+}
+.itv-day-place .ride {
+  color: var(--gold2); font-size: 10px; font-weight: 600; white-space: nowrap;
+}
+.itv-day-route {
+  display: flex; flex-wrap: wrap; gap: 3px 10px; margin-top: 3px;
+  color: var(--muted); font-size: 11.5px; line-height: 1.5;
+}
+.itv-day-route span + span::before { content: '·'; margin-right: 10px; color: var(--border2); }
+.itv-day-sum { grid-column: 3; grid-row: 1; justify-content: flex-end; }
+.itv-day-status {
+  grid-column: 2; grid-row: 2; justify-self: start; padding: 3px 8px;
+  border-radius: 6px; background: color-mix(in srgb, var(--red) 8%, transparent);
+}
+.itv-day-acts { grid-column: 3; grid-row: 2; justify-content: flex-end; }
+.itv-day-acts button {
+  min-height: 32px; padding: 5px 9px; border-radius: 8px; background: var(--surface);
+}
+.itv-day-content { min-width: 0; }
+.itv-day-content.has-side {
+  display: grid; grid-template-columns: minmax(0, 1fr) 240px; align-items: stretch;
+}
+.itv-day-main { min-width: 0; padding: 18px 20px 22px; }
+.itv-day-side {
+  min-width: 0; padding: 18px 16px; border-left: 1px solid var(--border);
+  background: color-mix(in srgb, var(--faint) 62%, var(--surface));
+}
+.itv-day-side-title {
+  margin-bottom: 9px; color: var(--text); font-size: 11px; font-weight: 700;
+  letter-spacing: .04em;
+}
+.itv-bookings { display: grid; gap: 0; }
+.itv-bk {
+  display: grid; grid-template-columns: 42px 18px minmax(0, 1fr); gap: 3px 6px;
+  padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 11px;
+}
+.itv-bk:last-child { border-bottom: 0; }
+.itv-bk-time {
+  color: var(--red); font: 650 10px/1.5 'Fira Code', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.itv-bk-ic { color: var(--gold2); }
+.itv-bk-t { min-width: 0; color: var(--text); font-weight: 650; line-height: 1.45; }
+.itv-bk-t .itv-tag { margin-left: 4px; }
+.itv-bk-d { grid-column: 3; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
+.itv-day-side .itv-day-memo { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+.itv-day-side .itv-day-memo summary { color: var(--muted); font-size: 11px; cursor: pointer; }
+.itv-day-side .itv-day-memo div { margin-top: 7px; font-size: 11.5px; line-height: 1.65; }
+
+.itv-stop-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.itv-quick-edit {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  min-width: 34px; min-height: 34px; padding: 6px 9px;
+  border: 1px solid var(--border2); border-radius: 8px; background: var(--surface);
+  color: var(--muted); font-family: inherit; font-size: 11px; font-weight: 600;
+  line-height: 1; cursor: pointer; opacity: .62; transform: none;
+  transition: opacity .15s ease-out, transform .15s ease-out, border-color .15s ease-out,
+              color .15s ease-out, background .15s ease-out;
+}
+.itv-stop:hover .itv-quick-edit, .itv-quick-edit:focus-visible { opacity: 1; transform: none; }
+.itv-quick-edit span { display: none; }
+.itv-quick-edit:hover { border-color: var(--gold); color: var(--gold2); background: var(--faint); }
+.itv-quick-edit:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+/* 精簡模式把「卡片裡再塞卡片」拿掉。每天的外框已經提供足夠層級；站點只需要
+   時間、軸線和一條安靜的分隔線，視線可以從上往下連續掃。 */
+.itv.is-compact .itv-stop .itv-body {
+  margin: 0; padding: 10px 4px 13px 19px; border: 0; border-radius: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+  background: transparent; box-shadow: none;
+}
+.itv.is-compact .itv-stop[data-item]:hover .itv-body {
+  border-color: color-mix(in srgb, var(--gold) 28%, var(--border));
+  background: color-mix(in srgb, var(--gold) 4%, transparent);
+}
+.itv.is-compact .itv-stop.kind-food .itv-body {
+  border-bottom-color: color-mix(in srgb, var(--itv-food) 30%, var(--border));
+  background: color-mix(in srgb, var(--itv-food) 4%, transparent); box-shadow: none;
+}
+.itv.is-compact .itv-stop.meal .itv-body {
+  margin: 4px 0 8px; padding: 12px 14px 12px 18px; border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--itv-food) 55%, var(--border));
+  background: color-mix(in srgb, var(--itv-food) 9%, var(--surface)); color: var(--text);
+}
+.itv.is-compact .itv-stop.meal .itv-stop-label,
+.itv.is-compact .itv-stop.meal .itv-stop-label .icon,
+.itv.is-compact .itv-stop.meal .itv-name,
+.itv.is-compact .itv-stop.meal .itv-meta { color: var(--text); }
+.itv.is-compact .itv-stop.meal .itv-tag {
+  border-color: var(--itv-food); background: transparent; color: var(--itv-food-deep);
+}
+.itv.is-compact .itv-undecided { color: var(--muted); }
+
+@media (max-width: 980px) {
+  .itv-layout { grid-template-columns: 148px minmax(0, 1fr); gap: 14px; }
+  .itv-side-nav { padding: 9px; }
+  .itv-side-nav-title { display: none; }
+  .itv-side-nav .itv-day-jump { grid-template-columns: 28px minmax(0,1fr); padding-inline: 7px; }
+  .itv-day-content.has-side { grid-template-columns: minmax(0, 1fr) 210px; }
+  .itv-day-head { grid-template-columns: 58px minmax(0, 1fr); }
+  .itv-day-sum { grid-column: 2; grid-row: 2; justify-content: flex-start; }
+  .itv-day-status { grid-column: 2; grid-row: 3; }
+  .itv-day-acts { grid-column: 1 / -1; grid-row: 4; justify-content: flex-start; }
+}
+
+@media (max-width: 760px) {
+  .itv-layout { display: block; }
+  .itv-side-nav {
+    position: sticky; top: calc(var(--ts-sticky-top, 50px) + 58px); z-index: 8;
+    max-height: none; margin: 0 0 14px; padding: 5px; overflow: hidden;
+    border-radius: 12px;
+  }
+  .itv-side-nav-title { display: none; }
+  .itv-side-nav .itv-day-nav-list {
+    display: flex; flex-wrap: nowrap; gap: 3px; overflow-x: auto; scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+    mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+  }
+  .itv-side-nav .itv-day-nav-list::-webkit-scrollbar { display: none; }
+  .itv-side-nav .itv-day-jump {
+    display: inline-flex; flex: 0 0 auto; min-width: 52px; min-height: 44px; padding: 5px 8px;
+  }
+  .itv-side-nav .itv-day-jump b {
+    display: block; width: auto; height: auto; border: 0; background: transparent;
+  }
+  .itv-side-nav .itv-day-jump span { display: block; }
+  .itv-side-nav .itv-day-jump span::before,
+  .itv-side-nav .itv-day-jump::before { content: none; }
+  .itv-day-content.has-side { grid-template-columns: 1fr; }
+  .itv-day-side { border-left: 0; border-top: 1px solid var(--border); }
+}
+
+@media (max-width: 600px) {
+  .itv-day { margin-inline: -3px; border-radius: 13px; }
+  .itv-day-head { grid-template-columns: 52px minmax(0, 1fr); padding: 14px 12px; gap: 7px 11px; }
+  .itv-day-calendar { padding-right: 10px; }
+  .itv-day-calendar strong { font-size: 23px; }
+  .itv-day-place { font-size: 17px; }
+  .itv-day-route span + span::before { content: none; }
+  .itv-day-route { display: grid; gap: 1px; }
+  .itv-day-main { padding: 14px 12px 18px; }
+  .itv-day-sum { width: auto; }
+  .itv-day-acts button { min-height: 40px; }
+  .itv-quick-edit { opacity: 1; transform: none; min-width: 40px; min-height: 40px; }
+  .itv-quick-edit span { display: none; }
+}
+
 @media print {
   body { background: #fff; color: #111; }
   .nav, .page-head, #fcChatFab, #fcChatPanel, .itv-actions,
@@ -932,7 +1171,9 @@
      app 介面，不是行程本身 —— 跟 .itv-links 同一個道理，印出來的那份不該
      看到它們。 */
   .itin-agent-box, .itin-add, .itin-workbench, .itin-secondary-disclosure,
-  .itin-pool-wrap, .itv-day-acts, .itv-audit-edit, #itin-stay-fit { display: none !important; }
+  .itin-pool-wrap, .itv-day-acts, .itv-audit-edit, .itv-side-nav, .itv-quick-edit,
+  #itin-stay-fit { display: none !important; }
+  .itv-layout { display: block; }
   .panel { border: none; box-shadow: none; padding: 0; }
   .itv-day { break-inside: avoid; margin-bottom: 22px; }
   .itv-stop, .itv-leg { break-inside: avoid; }
