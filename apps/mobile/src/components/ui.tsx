@@ -222,22 +222,22 @@ const s = StyleSheet.create({
   card: {
     backgroundColor: color.surface,
     borderRadius: radius.card,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: 1,
     borderColor: color.line,
     padding: space(4),
-    marginHorizontal: space(5),
+    marginHorizontal: space(4),
     marginBottom: space(3),
     ...shadow.card,
   },
   headWrap: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    paddingHorizontal: space(5),
+    paddingHorizontal: space(4),
     paddingTop: space(3),
-    paddingBottom: space(4),
+    paddingBottom: space(3.5),
   },
   eyebrow: {
-    color: color.muted,
+    color: color.primary,
     ...type.eyebrow,
   },
   pageTitle: {
@@ -255,7 +255,7 @@ const s = StyleSheet.create({
     marginBottom: space(2.5),
   },
   sectionRowLeft: { flexDirection: 'row', alignItems: 'center', gap: 7 },
-  sectionTick: { width: 4, height: 14, borderRadius: 2, backgroundColor: color.accent },
+  sectionTick: { width: 3, height: 14, borderRadius: 2, backgroundColor: color.primary },
   sectionTitle: { color: color.ink, ...type.h2 },
   badge: {
     borderRadius: radius.chip,
@@ -303,5 +303,5 @@ const s = StyleSheet.create({
     borderBottomColor: color.line,
   },
   kvKey: { color: color.muted, fontSize: 13.5 },
-  kvVal: { color: color.inkSoft, fontSize: 13.5, fontWeight: '600' },
+  kvVal: { color: color.inkSoft, fontSize: 13.5, fontWeight: '600', fontVariant: ['tabular-nums'] },
 });

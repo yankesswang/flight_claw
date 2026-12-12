@@ -349,8 +349,11 @@ async function finishRenameTrip(input) {
       `/api/trips/${encodeURIComponent(currentTrip.trip.id)}`, { name });
     currentTrip.trip.name = updated.name || name;
     if (host) host.textContent = currentTrip.trip.name;
+    const navTitle = document.querySelector('.fc-active-trip-title');
+    if (navTitle) navTitle.textContent = currentTrip.trip.name;
     toast('名稱改好了', 'success');
     loadTrips();                                         // 清單上的卡片也要跟著換
+    if (window.Workbench && typeof Workbench.reloadHome === 'function') Workbench.reloadHome();
   } catch (e) {
     // 存不進去就把畫面改回去。留著新名字會讓使用者以為存好了，
     // 然後在下一次重新整理的時候發現它變回來了。
@@ -381,6 +384,7 @@ async function deleteTripFromList(event, tripId) {
     await fetch(`${API}/api/trips/${encodeURIComponent(tripId)}`, { method: 'DELETE' });
     toast('已刪除', 'success');
     loadTrips();
+    if (window.Workbench && typeof Workbench.reloadHome === 'function') Workbench.reloadHome();
   } catch (e) { toast(`刪除失敗：${e.message}`, 'error'); }
 }
 

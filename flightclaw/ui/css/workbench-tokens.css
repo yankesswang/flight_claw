@@ -1,0 +1,150 @@
+/* ==========================================================================
+   Flight Claw — Ultra-Clean Minimalist Design Tokens
+   Calm monochrome canvas, crisp 1px hairlines, refined ink primary,
+   quiet semantic accents only where meaning demands it.
+   ========================================================================== */
+
+:root {
+  --fc-bg:           #FFFFFF;
+  --fc-surface:      #FFFFFF;
+  --fc-surface-2:    #F7F7F8;
+  --fc-surface-3:    #F0F0F2;
+
+  --fc-ink:          #111111;
+  --fc-body:         #374151;
+  --fc-muted:        #6B7280;
+  --fc-faint-text:   #9CA3AF;
+
+  --fc-border:       #EAECEF;
+  --fc-border-strong:#D4D7DD;
+  --fc-border-subtle:#F3F4F6;
+
+  /* Refined Monochrome Primary — calm black ink, never screaming neon blue */
+  --fc-primary:      #111111;
+  --fc-primary-hover:#2B2B2B;
+  --fc-primary-soft: #F3F4F6;
+  --fc-primary-ring: rgba(17, 17, 17, 0.14);
+  --fc-on-primary:   #FFFFFF;
+
+  /* Quiet Semantic Accents */
+  --fc-brand:        #C2410C;
+  --fc-brand-soft:   #FFF4ED;
+  --fc-good:         #0D8A5E;
+  --fc-good-soft:    #ECFDF5;
+  --fc-warn:         #B45309;
+  --fc-warn-soft:    #FEF3C7;
+  --fc-danger:       #C53030;
+  --fc-danger-soft:  #FEF2F2;
+  --fc-navy:         #111111;
+
+  --fc-font: 'Inter', 'Noto Sans TC', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang TC', system-ui, sans-serif;
+  --fc-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+
+  --fc-topbar-h:     58px;
+  --fc-dock-w:       380px;
+  --fc-max-w:        1040px;
+  --fc-radius-xs:    6px;
+  --fc-radius-sm:    8px;
+  --fc-radius-md:    12px;
+  --fc-radius-lg:    16px;
+  --fc-radius-pill:  999px;
+
+  --fc-shadow-xs:    0 1px 2px rgba(0, 0, 0, 0.03);
+  --fc-shadow-sm:    0 2px 8px rgba(0, 0, 0, 0.04);
+  --fc-shadow-md:    0 8px 24px rgba(0, 0, 0, 0.06);
+  --fc-shadow-lg:    0 20px 48px rgba(0, 0, 0, 0.12);
+
+  /* Legacy CSS token bridge so all sub-pages inherit the exact calm look */
+  --bg:              var(--fc-bg);
+  --surface:         var(--fc-surface);
+  --card:            var(--fc-surface);
+  --border:          var(--fc-border);
+  --border2:         var(--fc-border-strong);
+  --text:            var(--fc-ink);
+  --muted:           var(--fc-muted);
+  --faint:           var(--fc-surface-2);
+  --gold:            var(--fc-brand);
+  --gold2:           var(--fc-ink);
+  --red:             var(--fc-danger);
+  --green:           var(--fc-good);
+  --blue:            var(--fc-ink);
+  --on-accent:       var(--fc-on-primary);
+  --radius:          var(--fc-radius-md);
+  --shadow:          var(--fc-shadow-md);
+  --shadow-soft:     var(--fc-shadow-sm);
+
+  --jp-bg:           var(--fc-bg);
+  --jp-paper:        var(--fc-surface);
+  --jp-ink:          var(--fc-ink);
+  --jp-body:         var(--fc-body);
+  --jp-muted:        var(--fc-muted);
+  --jp-line:         var(--fc-border);
+  --jp-soft:         var(--fc-surface-2);
+  --jp-primary:      var(--fc-primary);
+  --jp-on-primary:   var(--fc-on-primary);
+  --jp-accent-soft:  var(--fc-primary-soft);
+  --jp-focus:        var(--fc-primary);
+  --jp-font:         var(--fc-font);
+  --jp-display:      var(--fc-font);
+  --jp-header:       var(--fc-topbar-h);
+  --jp-dock-width:   var(--fc-dock-w);
+  --ja-mono:         var(--fc-mono);
+  --ja-radius:       var(--fc-radius-md);
+  --ja-small-radius: var(--fc-radius-sm);
+  --ja-warn-bg:      var(--fc-warn-soft);
+  --ja-hover:        var(--fc-surface-2);
+}
+
+:root[data-theme="dark"] {
+  --fc-bg:           #0A0A0B;
+  --fc-surface:      #111113;
+  --fc-surface-2:    #18181B;
+  --fc-surface-3:    #222226;
+
+  --fc-ink:          #F4F4F5;
+  --fc-body:         #D4D4D8;
+  --fc-muted:        #8E8E98;
+  --fc-faint-text:   #63636E;
+
+  --fc-border:       #232329;
+  --fc-border-strong:#34343D;
+  --fc-border-subtle:#1A1A1F;
+
+  --fc-primary:      #F4F4F5;
+  --fc-primary-hover:#FFFFFF;
+  --fc-primary-soft: #222226;
+  --fc-primary-ring: rgba(244, 244, 245, 0.2);
+  --fc-on-primary:   #0A0A0B;
+
+  --fc-brand:        #FB923C;
+  --fc-brand-soft:   rgba(251, 146, 60, 0.14);
+  --fc-good:         #34D399;
+  --fc-good-soft:    rgba(52, 211, 153, 0.12);
+  --fc-warn:         #FBBF24;
+  --fc-warn-soft:    rgba(251, 191, 36, 0.12);
+  --fc-danger:       #F87171;
+  --fc-danger-soft:  rgba(248, 113, 113, 0.12);
+  --fc-navy:         #18181B;
+
+  --fc-shadow-xs:    0 1px 2px rgba(0, 0, 0, 0.35);
+  --fc-shadow-sm:    0 2px 10px rgba(0, 0, 0, 0.45);
+  --fc-shadow-md:    0 10px 28px rgba(0, 0, 0, 0.55);
+  --fc-shadow-lg:    0 24px 56px rgba(0, 0, 0, 0.7);
+
+  --bg:              var(--fc-bg);
+  --surface:         var(--fc-surface);
+  --card:            var(--fc-surface);
+  --border:          var(--fc-border);
+  --border2:         var(--fc-border-strong);
+  --text:            var(--fc-ink);
+  --muted:           var(--fc-muted);
+  --faint:           var(--fc-surface-2);
+  --gold:            var(--fc-brand);
+  --gold2:           var(--fc-ink);
+  --red:             var(--fc-danger);
+  --green:           var(--fc-good);
+  --blue:            var(--fc-ink);
+  --on-accent:       var(--fc-on-primary);
+  --shadow:          var(--fc-shadow-md);
+  --shadow-soft:     var(--fc-shadow-sm);
+}

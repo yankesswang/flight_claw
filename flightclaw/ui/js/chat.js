@@ -10,38 +10,52 @@
   const modelBadge = document.getElementById('fcChatModel');
 
   const CONTEXT_SUGGESTIONS = {
-    overview: ['檢查這趟旅程還缺什麼', '依優先順序安排下一步', '整理目前的機票、住宿與預算狀態'],
-    itinerary: ['檢查每天的動線是否順路', '把太擁擠的日期排得輕鬆一點', '依照住宿位置重新安排景點'],
-    bookings: ['檢查還沒完成的訂位', '找出住宿空缺的晚上', '整理航班與住宿資訊'],
-    money: ['整理目前預算與實際花費', '找出尚未估價的項目', '幫我規劃同行分帳方式'],
-    prep: ['補齊行前準備清單', '依出發日期安排待辦期限', '檢查報到、保險與交通準備'],
-    search: ['找一組適合的機票', '比較機票與住宿的總成本', '把合適的結果加入追蹤'],
-    tracking: ['哪些追蹤現在值得行動', '整理最近明顯降價的項目', '檢查目標價是否合理'],
-    default: ['幫我規劃下一趟旅行', '找適合的機票與住宿', '檢查我目前追蹤中的機會'],
+    overview: ['檢查這趟旅程還缺什麼', '幫我找這趟缺餐的高分餐廳', '幫我記一筆拉麵 2,400 日幣', '行前清單加一項買日本 eSIM'],
+    itinerary: ['檢查每天的動線是否順路', '依景點分布推薦適合住哪區', '幫我找 Day 2 晚餐的高分餐廳'],
+    bookings: ['檢查還沒完成的訂位與缺房晚上', '登記一間已訂好的飯店', '整理航班與住宿資訊'],
+    money: ['這趟目前總共花了多少？', '幫我記一筆機場快線 1,500 日幣', '整理同行分帳結算'],
+    prep: ['查看未完成的行前待辦與天氣', '幫我新增一項辦旅平險待辦', '檢查出發前最急迫的準備'],
+    search: ['這週有什麼最划算的機票提案？', '十月請兩天假去日本哪幾天最划算？', '把合適的航線加入追蹤'],
+    tracking: ['我追蹤中的機票與住宿現在有降價嗎？', '日幣現在值得換嗎？十萬日幣多少台幣？', '檢查目標價是否合理'],
+    default: ['這週有什麼便宜日本機票提案？', '日幣現在值得換嗎？十萬日幣多少台幣？', '十月請兩天假去日本哪幾天最划算？'],
   };
 
   const CONTEXT_INTROS = {
-    overview: ['先掌握整趟旅程', '我會以目前旅程為範圍，協助檢查缺口、整理優先順序或修改內容。'],
-    itinerary: ['從每天的動線開始', '告訴我想保留的地點或旅行節奏，我可以協助重排行程。'],
-    bookings: ['把訂位資訊整理清楚', '我可以找出住宿空缺、未完成訂位，或整理航班與住宿資料。'],
-    money: ['先看清楚這趟要花多少', '我可以整理預算、實際花費與尚未估價的項目。'],
-    prep: ['讓行前準備有順序', '我可以依出發日期整理待辦、期限與容易遺漏的準備。'],
-    search: ['從條件開始比較', '說明日期、目的地或預算，我可以協助比較機票與住宿。'],
-    tracking: ['把追蹤轉成下一步', '我可以整理價格變化，並找出目前值得處理的項目。'],
-    default: ['從一個明確目標開始', '告訴我想去哪裡、何時出發，或目前最需要解決的旅行問題。'],
+    overview: ['用說的完成這趟旅程所有事', '可直接請我排行程、推薦住宿區、找高分餐廳、登記飯店、記外幣花費或勾選待辦。'],
+    itinerary: ['用說的調整每日行程', '告訴我想加的地點、調整節奏，或直接請我依景點推薦住宿區與高分餐廳。'],
+    bookings: ['用說的管理航班與住宿', '直接說「我訂了 XX 飯店 1/29–2/2 一晚 4,200」我就會幫你寫入住宿覆蓋條。'],
+    money: ['用說的隨時記帳與對帳', '直接說「剛吃拉麵 2,400 日幣」我就會自動換算台幣寫進這趟帳本。'],
+    prep: ['用說的管理行前待辦', '直接說要加什麼待辦或哪項完成了，我會即時更新清單並同步畫面。'],
+    search: ['用說的找好價與比較', '說明月份、預算或請幾天假，我會直接比價、算總預算或幫你盯價。'],
+    tracking: ['用說的管追蹤與匯率', '可隨時問目前追蹤降價、換匯時機，或一句話新增機票／外幣追蹤。'],
+    default: ['用說的就能完成所有旅行事', '查本週便宜提案、請假試算、建旅程、AI 排行程、找餐廳、記帳、查匯率都直接交給我。'],
   };
 
   function contextState() {
     if (typeof currentTrip !== 'undefined' && currentTrip && currentTrip.trip) {
       const view = (typeof _tripView !== 'undefined' && _tripView) || 'overview';
       const def = (typeof TRIP_VIEW_GUIDANCE !== 'undefined' && TRIP_VIEW_GUIDANCE[view]) || {};
-      return { key: view, label: `${currentTrip.trip.name} / ${def.label || '旅程'}` };
+      return {
+        key: view,
+        label: `${currentTrip.trip.name} / ${def.label || '旅程'}`,
+        payload: {
+          trip_id: currentTrip.trip.id,
+          trip_name: currentTrip.trip.name,
+          view,
+          tab: 'trips',
+        },
+      };
     }
-    if (typeof _activeTab !== 'undefined') {
-      if (_activeTab === 'search' || _activeTab === 'stays') return { key: 'search', label: '搜尋與比較' };
-      if (_activeTab === 'trends') return { key: 'tracking', label: '探索與追蹤' };
+    const activeTab = (typeof _activeTab !== 'undefined' && _activeTab)
+      || document.querySelector('main > section.visible')?.id.replace('tab-', '')
+      || 'radar';
+    if (activeTab === 'search' || activeTab === 'stays') {
+      return { key: 'search', label: '搜尋與比較', payload: { tab: activeTab } };
     }
-    return { key: 'default', label: '全站協助' };
+    if (activeTab === 'trends' || activeTab === 'fx' || activeTab === 'deals') {
+      return { key: 'tracking', label: '追蹤與匯率', payload: { tab: activeTab } };
+    }
+    return { key: 'default', label: '全能旅行助理', payload: { tab: activeTab } };
   }
 
   function refreshContext() {
@@ -150,9 +164,13 @@
 
   function refsHtml(m) {
     const refs = collectRefs(m);
-    if (!refs.length) return '';
-    return '<div class="fc-refs">' + refs.map(r =>
-      `<a href="${escHtml(r.url)}" target="_blank" rel="noopener">✈️ ${escHtml(r.label || '查看航班')}</a>`
+    const navTrip = m.navigate_trip_id;
+    if (!refs.length && !navTrip) return '';
+    const tripBtn = navTrip
+      ? `<button type="button" class="fc-ref-jump" onclick="Workbench.openJourney('${escHtml(navTrip)}')">開啟旅程畫布 →</button>`
+      : '';
+    return '<div class="fc-refs">' + tripBtn + refs.map(r =>
+      `<a href="${escHtml(r.url)}" target="_blank" rel="noopener">${escHtml(r.label || '查看詳情')} ↗</a>`
     ).join('') + '</div>';
   }
 
@@ -226,12 +244,22 @@
     msgs.scrollTop = msgs.scrollHeight;
   }
 
+  const PROVIDER_LABELS = {
+    claude_cli: 'Claude CLI (claude -p)',
+    codex_cli: 'Codex CLI (codex)',
+    local: '地端 LLM',
+    openai: 'OpenAI / 相容 API',
+  };
+  let selectedProvider = 'openai';
+
   function applyCfg() {
     if (!cfg) return;
-    modelBadge.textContent = (cfg.model || 'gpt-4o-mini') + (cfg.api_key_set ? '' : ' ⚠');
-    modelBadge.title = cfg.api_key_set
-      ? `API key：${cfg.api_key_masked}${cfg.api_key_overridden ? '（UI 設定）' : '（.env）'}`
-      : '尚未設定 API key —— 到「AI 助理」分頁設定';
+    const ready = cfg.ready !== undefined ? cfg.ready : cfg.api_key_set;
+    const label = cfg.display_model || cfg.model || 'gpt-4o-mini';
+    modelBadge.textContent = label + (ready ? '' : ' ⚠');
+    modelBadge.title = ready
+      ? `後端：${PROVIDER_LABELS[cfg.provider] || cfg.provider || 'openai'}`
+      : (cfg.ready_reason || '尚未設定助理後端 —— 到「助理設定」選擇 claude -p、codex、地端 LLM 或填入 API Key');
   }
 
   async function fetchState() {
@@ -252,9 +280,10 @@
     loaded = true;
     try {
       await fetchState();
-      if (cfg && !cfg.api_key_set) {
+      const ready = cfg && (cfg.ready !== undefined ? cfg.ready : cfg.api_key_set);
+      if (cfg && !ready) {
         hist.push({ role: 'assistant', error: true, transient: true,
-          content: '尚未設定 API key —— 點右上 ⚙️ 到「AI 助理」分頁完成設定。' });
+          content: cfg.ready_reason || '尚未設定助理後端 —— 到「助理設定」切換為 claude -p、codex、地端 LLM 或填入 API Key。' });
       }
     } catch (e) { /* 服務沒起也別讓面板掛掉 */ }
     renderAll();
@@ -268,40 +297,98 @@
     hist.push({ role: 'user', content: text });
     busy = true; send.disabled = true;
     renderAll();
+    const ctx = contextState().payload || null;
     try {
       const res = await fetch(`${apiBase}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: text }),  // 上下文由伺服器讀 DB，前端不用帶
+        body: JSON.stringify({ message: text, context: ctx }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || res.statusText);
-      hist.push({ role: 'assistant', content: data.reply, actions: data.actions || [],
-                  session_id: data.session_id });
+      hist.push({
+        role: 'assistant',
+        content: data.reply,
+        actions: data.actions || [],
+        navigate_trip_id: data.navigate_trip_id || null,
+        session_id: data.session_id,
+      });
       if (data.session_id) {
-        // 剛剛推進去的 user 訊息補上 session，讓面板過濾規則一致
         const mine = hist.filter(x => x.role === 'user' && !x.session_id);
         for (const x of mine) x.session_id = data.session_id;
         if (cfg) cfg.session_id = data.session_id;
       }
       if (data.model && cfg) { cfg.model = data.model; applyCfg(); }
-      // 聊天裡新增／移除了追蹤 → 背後的追蹤清單跟著刷新
-      if (data.mutated && typeof loadTracked === 'function') {
-        try { loadTracked(); } catch (e) {}
-      }
-      // 行程工具與 UI 編輯器共用同一份資料。聊天改完目前打開的旅程後，
-      // 直接重抓後端結果，使用者不用關掉面板或手動重新整理才看得到。
-      if (data.mutated && typeof loadItinerary === 'function'
-          && typeof _itinTrip !== 'undefined' && _itinTrip) {
-        try { await loadItinerary(_itinTrip); } catch (e) {}
+      if (data.mutated) {
+        // 全站即時同步：追蹤清單、提案首頁、旅程清單、以及正在檢視的旅程畫布
+        if (typeof loadTracked === 'function') { try { loadTracked(); } catch (e) {} }
+        if (typeof Workbench !== 'undefined') {
+          try { Workbench.reloadRadar(); } catch (e) {}
+          try { Workbench.reloadHome(); } catch (e) {}
+        }
+        if (typeof currentTrip !== 'undefined' && currentTrip && currentTrip.trip && typeof openTrip === 'function') {
+          const activeId = currentTrip.trip.id;
+          const activeView = (typeof _tripView !== 'undefined' && _tripView) || 'overview';
+          try { await openTrip(activeId, activeView, { push: false }); } catch (e) {}
+        } else if (typeof loadItinerary === 'function' && typeof _itinTrip !== 'undefined' && _itinTrip) {
+          try { await loadItinerary(_itinTrip); } catch (e) {}
+        }
       }
     } catch (e) {
-      hist.push({ role: 'assistant', content: '⚠️ ' + (e.message || '連線失敗'), error: true });
+      hist.push({ role: 'assistant', content: '連線或執行失敗：' + (e.message || '請稍後再試'), error: true });
     }
     busy = false; send.disabled = false;
     renderAll();
     input.focus();
   }
+
+  // 原生語音輸入（Web Speech API, zh-TW）：讓使用者真的能「用講的完成所有事」
+  function wireVoiceButton(btn, targetInput, onFinal) {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!btn || !targetInput || !SpeechRec) return;
+    btn.hidden = false;
+    let rec = null;
+    let listening = false;
+    btn.addEventListener('click', () => {
+      if (listening && rec) {
+        try { rec.stop(); } catch (_) {}
+        return;
+      }
+      rec = new SpeechRec();
+      rec.lang = 'zh-TW';
+      rec.interimResults = true;
+      rec.continuous = false;
+      listening = true;
+      btn.classList.add('is-listening');
+      let finalText = '';
+      rec.onresult = (ev) => {
+        let interim = '';
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          const chunk = ev.results[i][0]?.transcript || '';
+          if (ev.results[i].isFinal) finalText += chunk;
+          else interim += chunk;
+        }
+        targetInput.value = (finalText + interim).trim();
+        targetInput.dispatchEvent(new Event('input'));
+      };
+      rec.onerror = () => {
+        listening = false;
+        btn.classList.remove('is-listening');
+      };
+      rec.onend = () => {
+        listening = false;
+        btn.classList.remove('is-listening');
+        const spoken = (finalText || targetInput.value || '').trim();
+        if (spoken && typeof onFinal === 'function') onFinal(spoken);
+      };
+      try { rec.start(); } catch (_) {
+        listening = false;
+        btn.classList.remove('is-listening');
+      }
+    });
+  }
+  wireVoiceButton(document.getElementById('fcChatMic'), input, (spoken) => submit(spoken));
+  window.fcWireVoiceButton = wireVoiceButton;
 
   async function clearHistoryConfirm() {
     const ok = await confirmModal(
@@ -388,20 +475,86 @@
     const elKey = document.getElementById('ai-stat-key');
     const elCount = document.getElementById('ai-stat-count');
     if (cfg) {
-      elModel.textContent = cfg.model || '—';
-      elKey.textContent = cfg.api_key_set ? (cfg.api_key_overridden ? 'UI ✓' : '.env ✓') : '未設定';
-      // 收合狀態下的一行摘要：不展開也看得到目前用什麼
+      const prov = cfg.provider || 'openai';
+      const ready = cfg.ready !== undefined ? cfg.ready : cfg.api_key_set;
+      elModel.textContent = cfg.display_model || cfg.model || '—';
+      if (prov === 'claude_cli') elKey.textContent = ready ? 'claude -p ✓' : '未安裝';
+      else if (prov === 'codex_cli') elKey.textContent = ready ? 'codex ✓' : '未安裝';
+      else if (prov === 'local') elKey.textContent = '地端免 Key';
+      else elKey.textContent = cfg.api_key_set ? (cfg.api_key_overridden ? 'UI ✓' : '.env ✓') : '未設定';
       const hint = document.getElementById('ai-set-summary');
-      if (hint) hint.textContent =
-        `${cfg.model || 'gpt-4o-mini'}｜key ${cfg.api_key_set ? '✓' : '未設定'}`;
+      if (hint) hint.textContent = `${cfg.display_model || cfg.model || 'gpt-4o-mini'}｜${ready ? '已就緒' : '未設定'}`;
     }
     elCount.textContent = String(hist.filter(m => !m.transient).length);
   }
 
+  function syncProviderFormUI(prov) {
+    selectedProvider = prov || 'openai';
+    const grid = document.getElementById('ai-provider-grid');
+    if (grid) {
+      grid.querySelectorAll('[data-ai-provider]').forEach(btn => {
+        const active = btn.dataset.aiProvider === selectedProvider;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-checked', String(active));
+      });
+    }
+    const isCli = selectedProvider === 'claude_cli' || selectedProvider === 'codex_cli';
+    const isLocal = selectedProvider === 'local';
+    const fieldBase = document.getElementById('ai-field-base');
+    const fieldKey = document.getElementById('ai-field-key');
+    const presets = document.getElementById('ai-local-presets');
+    const lblModel = document.getElementById('ai-lbl-model');
+    const lblKey = document.getElementById('ai-lbl-key');
+    const modelInput = document.getElementById('ai-set-model');
+    const baseInput = document.getElementById('ai-set-base');
+
+    if (fieldBase) fieldBase.hidden = isCli;
+    if (fieldKey) fieldKey.hidden = isCli;
+    if (presets) presets.hidden = !isLocal;
+    if (lblModel) {
+      lblModel.textContent = isCli ? '模型（選填，留空使用 CLI 預設）'
+        : isLocal ? '地端模型名稱（例如 qwen2.5:14b）' : '模型';
+    }
+    if (lblKey) lblKey.textContent = isLocal ? 'API Key（地端通常免填）' : 'API Key';
+    if (modelInput) {
+      modelInput.placeholder = selectedProvider === 'claude_cli' ? '留空＝預設（或 sonnet / haiku）'
+        : selectedProvider === 'codex_cli' ? '留空＝預設（或 gpt-5.4 / o4-mini）'
+        : isLocal ? 'qwen2.5:14b' : 'gpt-4o-mini';
+    }
+    if (baseInput && isLocal && (!baseInput.value || baseInput.value.includes('api.openai.com'))) {
+      baseInput.placeholder = 'http://127.0.0.1:11434/v1';
+    }
+    // 更新模型建議清單
+    const det = cfg?.detected || {};
+    const localModels = [...(det.ollama?.models || []), ...(det.lmstudio?.models || [])];
+    const sugMap = {
+      claude_cli: ['sonnet', 'haiku', 'opus'],
+      codex_cli: ['gpt-5.4', 'o4-mini'],
+      local: localModels.length ? localModels : ['qwen2.5:14b', 'qwen2.5:7b', 'llama3.1:8b', 'gemma3:12b'],
+      openai: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini', 'gpt-4.1'],
+    };
+    const dl = document.getElementById('ai-model-list');
+    if (dl) dl.innerHTML = (sugMap[selectedProvider] || []).map(m => `<option value="${escHtml(m)}">`).join('');
+  }
+
   function fillAssistantSettings() {
     if (!cfg) return;
-    document.getElementById('ai-model-list').innerHTML =
-      (cfg.model_suggestions || []).map(m => `<option value="${escHtml(m)}">`).join('');
+    const det = cfg.detected || {};
+    const setSt = (id, text, ok) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.textContent = text;
+      el.classList.toggle('is-ok', Boolean(ok));
+    };
+    setSt('ai-st-claude', det.claude_cli?.available ? '已偵測 ✓' : '未安裝', det.claude_cli?.available);
+    setSt('ai-st-codex', det.codex_cli?.available ? '已偵測 ✓' : '未安裝', det.codex_cli?.available);
+    const localRunning = Boolean(det.ollama?.running || det.lmstudio?.running);
+    const localCount = (det.ollama?.models?.length || 0) + (det.lmstudio?.models?.length || 0);
+    setSt('ai-st-local',
+      localRunning ? `運行中（${localCount} 模型）` : (det.ollama?.installed ? '已裝 Ollama（未啟動）' : '支援相容端點'),
+      localRunning);
+    setSt('ai-st-openai', cfg.api_key_set ? '已填 Key' : '需 API Key', cfg.api_key_set);
+
     const model = document.getElementById('ai-set-model');
     const key = document.getElementById('ai-set-key');
     const base = document.getElementById('ai-set-base');
@@ -409,10 +562,48 @@
     key.value = '';
     key.placeholder = cfg.api_key_set
       ? `已設定 ${cfg.api_key_masked}${cfg.api_key_overridden ? '（UI）' : '（.env）'}，留空＝不變`
-      : '未設定，貼上 sk- 開頭的 key';
-    base.value = cfg.base_url_overridden ? cfg.base_url : '';
+      : '未設定';
+    base.value = cfg.base_url_overridden ? cfg.base_url : (cfg.provider === 'local' ? cfg.base_url : '');
     base.placeholder = cfg.base_url || 'https://api.openai.com/v1';
+
+    syncProviderFormUI(cfg.provider || 'openai');
   }
+
+  document.getElementById('ai-provider-grid')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-ai-provider]');
+    if (!btn) return;
+    const prov = btn.dataset.aiProvider;
+    const model = document.getElementById('ai-set-model');
+    const base = document.getElementById('ai-set-base');
+    if (prov === 'claude_cli' || prov === 'codex_cli') {
+      if (model && /^(gpt-|o1|o3|o4|qwen|llama|gemma)/i.test(model.value.trim()) && prov === 'claude_cli') model.value = '';
+      if (model && /^(claude|sonnet|opus|haiku|qwen|llama)/i.test(model.value.trim()) && prov === 'codex_cli') model.value = '';
+    } else if (prov === 'local') {
+      const det = cfg?.detected || {};
+      if (base && (!base.value.trim() || base.value.includes('api.openai.com'))) {
+        base.value = det.lmstudio?.running && !det.ollama?.running
+          ? 'http://127.0.0.1:1234/v1' : 'http://127.0.0.1:11434/v1';
+      }
+      const firstLocal = det.ollama?.models?.[0] || det.lmstudio?.models?.[0];
+      if (model && (!model.value.trim() || model.value.startsWith('gpt-'))) {
+        model.value = firstLocal || 'qwen2.5:14b';
+      }
+    }
+    syncProviderFormUI(prov);
+  });
+
+  window.applyLocalPreset = function (kind) {
+    const base = document.getElementById('ai-set-base');
+    const model = document.getElementById('ai-set-model');
+    const det = cfg?.detected || {};
+    if (kind === 'ollama') {
+      if (base) base.value = 'http://127.0.0.1:11434/v1';
+      if (model && det.ollama?.models?.[0]) model.value = det.ollama.models[0];
+    } else if (kind === 'lmstudio') {
+      if (base) base.value = 'http://127.0.0.1:1234/v1';
+      if (model && det.lmstudio?.models?.[0]) model.value = det.lmstudio.models[0];
+    }
+  };
 
   function renderAssistantLog() {
     const log = document.getElementById('ai-log');
@@ -510,7 +701,7 @@
     renderAssistantLog();
     // 設定不常改 → 每次進分頁預設收起；沒設 key 時才自動展開引導
     const fold = document.getElementById('ai-settings-fold');
-    if (fold) fold.open = !(cfg && cfg.api_key_set);
+    if (fold) fold.open = true;
   };
 
   window.openChatPanel = async function (prefill = '', sendNow = false) {
@@ -549,8 +740,12 @@
     const key = document.getElementById('ai-set-key');
     const base = document.getElementById('ai-set-base');
     const body = reset
-      ? { model: '', api_key: '', base_url: '' }
-      : { model: model.value.trim(), base_url: base.value.trim() };
+      ? { provider: '', model: '', api_key: '', base_url: '' }
+      : {
+          provider: selectedProvider,
+          model: model.value.trim(),
+          base_url: (selectedProvider === 'claude_cli' || selectedProvider === 'codex_cli') ? '' : base.value.trim(),
+        };
     if (!reset && key.value.trim()) body.api_key = key.value.trim();
     if (typeof setLoading === 'function') setLoading(reset ? 'ai-set-reset' : 'ai-set-save', true);
     try {
@@ -566,7 +761,7 @@
       renderAssistantStats();
       fillAssistantSettings();
       if (typeof notice === 'function')
-        notice('ai-set-notice', reset ? '✅ 已還原為 .env 設定' : '✅ 設定已儲存', 'ok');
+        notice('ai-set-notice', reset ? '已還原為預設設定' : `已切換至 ${PROVIDER_LABELS[cfg.provider] || cfg.provider}`, 'ok');
     } catch (e) {
       if (typeof notice === 'function') notice('ai-set-notice', '儲存失敗：' + (e.message || ''));
     } finally {

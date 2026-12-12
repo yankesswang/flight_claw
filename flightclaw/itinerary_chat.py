@@ -235,7 +235,12 @@ def add_itinerary_place(
         return {"error": "找不到這趟旅程"}
     if int(day_index) not in {day["day_index"] for day in plan["days"]}:
         return {"error": f"沒有 Day {day_index}"}
-    destination = plan["trip"].get("name") or plan["trip"].get("destination") or ""
+    destination = (
+        plan["trip"].get("destination_label")
+        or plan["trip"].get("destination")
+        or plan["trip"].get("name")
+        or ""
+    )
     result = maps_places.search(
         f"{destination} {place_name}", limit=5, expected_name=place_name, trip_id=trip_id)
     wanted = place_name.strip().casefold()

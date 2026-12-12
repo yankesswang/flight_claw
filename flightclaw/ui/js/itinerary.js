@@ -71,6 +71,13 @@ function renderItinerary() {
         </div>
         <div class="itv-actions itin-toolbar">
           <button class="btn btn-primary btn-sm" type="button"
+            data-itin-workbench="itin-generate-workbench" aria-expanded="false"
+            onclick="itinOpenWorkbench('itin-generate-workbench','itin-pref')">AI 排行程</button>
+          <button class="btn btn-ghost btn-sm" type="button"
+            onclick="itinMealOptions()">找高分餐廳</button>
+          <button class="btn btn-ghost btn-sm" type="button"
+            onclick="const d=document.querySelector('.itin-secondary-disclosure');if(d){d.open=true;itinLoadStayAdvice();d.scrollIntoView({behavior:'smooth',block:'start'});}">推薦住哪區</button>
+          <button class="btn btn-ghost btn-sm" type="button"
             data-itin-workbench="itin-search-workbench" aria-expanded="false"
             onclick="itinOpenWorkbench('itin-search-workbench','itin-q')">新增地點</button>
           <button class="btn btn-ghost btn-sm" type="button"
@@ -80,9 +87,6 @@ function renderItinerary() {
             <summary class="btn btn-ghost btn-sm">更多</summary>
             <div class="itin-more-menu">
               <button type="button" onclick="window.print()">列印行程</button>
-              <button type="button" onclick="itinMealOptions()">尋找餐廳</button>
-              <button type="button" data-itin-workbench="itin-generate-workbench" aria-expanded="false"
-                onclick="itinOpenWorkbench('itin-generate-workbench','itin-pref')">用偏好重新規劃</button>
               <button type="button" onclick="itinConfirmScheduleAll()">重新安排全部順序</button>
               <button type="button" onclick="itinConfirmRebuildDays()">同步旅程天數</button>
               <button type="button" onclick="itinUndoLastChange()">復原上次修改</button>

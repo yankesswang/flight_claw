@@ -11,7 +11,7 @@
  * starting scope inside it (`data-scope`). 我的追蹤 and 假期探索 are the same
  * section viewed through different data ranges — separating them in the nav
  * is the whole point of the restructure, but they share the machinery. */
-const TAB_SECTIONS = ['today', 'search', 'stays', 'trends', 'fx', 'status', 'calendar', 'assistant'];
+const TAB_SECTIONS = ['radar', 'today', 'deals', 'search', 'stays', 'trends', 'fx', 'status', 'calendar', 'assistant'];
 
 let _activeTab = null;
 let _navRequest = 0;
@@ -37,7 +37,7 @@ function activateTab(name, { scope = null, silent = false } = {}) {
   _activeTab = target;
 
   if (silent) return;
-  if (target === 'today') loadToday();
+  if (target === 'today' || target === 'deals') loadToday();
   if (target === 'status') { loadStatus(); startStatusPolling(); }
   if (target === 'trends') {
     if (scope) switchTrendScope(scope);

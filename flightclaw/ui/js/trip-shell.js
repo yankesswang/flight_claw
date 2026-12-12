@@ -17,20 +17,19 @@
  */
 
 const TRIP_VIEWS = [
-  { key: 'overview',  label: '總覽', icon: 'layout' },
-  { key: 'bookings',  label: '機票住宿', icon: 'hotel' },
-  { key: 'itinerary', label: '每日行程', icon: 'route' },
-  { key: 'money',     label: '旅費', icon: 'wallet' },
+  { key: 'overview',  label: '旅程畫布', icon: 'layout' },
+  { key: 'bookings',  label: '機票與訂位', icon: 'hotel' },
+  { key: 'money',     label: '旅費帳本', icon: 'wallet' },
   { key: 'prep',      label: '行前準備', icon: 'listCheck' },
 ];
-const TRIP_VIEW_KEYS = TRIP_VIEWS.map(v => v.key);
+const TRIP_VIEW_KEYS = ['overview', 'itinerary', 'bookings', 'money', 'prep'];
 
 const TRIP_VIEW_GUIDANCE = {
-  overview:  { label: '旅程總覽', direct: '查看缺口與下一步', agent: '幫我檢查這趟旅程還缺什麼，依優先順序列出下一步。' },
-  itinerary: { label: '每日行程', direct: '點鉛筆、拖曳或新增地點', agent: '請檢查這趟旅程的每日動線，提出可以直接套用的調整建議。' },
-  bookings:  { label: '機票與住宿', direct: '直接新增或編輯訂位', agent: '請檢查這趟旅程的機票、住宿與訂位是否有缺漏。' },
-  money:     { label: '旅費管理', direct: '記帳、調整預算與分帳', agent: '請整理這趟旅程的預算與花費，指出超支或尚未估價的項目。' },
-  prep:      { label: '行前準備', direct: '勾選、補充或刪除待辦', agent: '請依照目的地與出發日期，補齊這趟旅程的行前準備清單。' },
+  overview:  { label: '旅程畫布', direct: '左排每日行程，右側同步看住宿、旅費與待辦', agent: '幫我檢查這趟旅程的行程、住宿與缺口，提出可以直接套用的調整建議。' },
+  itinerary: { label: '旅程畫布', direct: '左排每日行程，右側同步看住宿、旅費與待辦', agent: '請檢查這趟旅程的每日動線，提出可以直接套用的調整建議。' },
+  bookings:  { label: '機票與訂位', direct: '直接新增或編輯航班、住宿與其他訂位', agent: '請檢查這趟旅程的機票、住宿與訂位是否有缺漏。' },
+  money:     { label: '旅費帳本', direct: '記帳、調整預算與同行分帳', agent: '請整理這趟旅程的預算與花費，指出超支或尚未估價的項目。' },
+  prep:      { label: '行前準備', direct: '勾選待辦、歷史氣候與機場交通', agent: '請依照目的地與出發日期，補齊這趟旅程的行前準備清單。' },
 };
 
 let _tripView = 'overview';
@@ -208,12 +207,14 @@ document.addEventListener('keydown', (e) => {
   const keys = { ArrowDown: 1, ArrowUp: -1, ArrowRight: 1, ArrowLeft: -1, Home: 'first', End: 'last' };
   if (!(e.key in keys)) return;
   e.preventDefault();
-  const i = TRIP_VIEW_KEYS.indexOf(_tripView);
+  const tabKeys = TRIP_VIEWS.map(v => v.key);
+  const curTab = _tripView === 'itinerary' ? 'overview' : _tripView;
+  const i = tabKeys.indexOf(curTab);
   const step = keys[e.key];
-  const next = step === 'first' ? 0 : step === 'last' ? TRIP_VIEW_KEYS.length - 1
-    : (i + step + TRIP_VIEW_KEYS.length) % TRIP_VIEW_KEYS.length;
-  switchTripView(TRIP_VIEW_KEYS[next]);
-  const el = document.getElementById(`ts-tab-${TRIP_VIEW_KEYS[next]}`);
+  const next = step === 'first' ? 0 : step === 'last' ? tabKeys.length - 1
+    : (i + step + tabKeys.length) % tabKeys.length;
+  switchTripView(tabKeys[next]);
+  const el = document.getElementById(`ts-tab-${tabKeys[next]}`);
   if (el) el.focus();
 });
 
@@ -227,8 +228,9 @@ document.addEventListener('click', (e) => {
 function tsTabsHtml(data) {
   const l = data.ledger || {};
   const s = data.checklist_summary || {};
+  const curTab = _tripView === 'itinerary' ? 'overview' : _tripView;
   const badge = {
-    itinerary: data.trip.nights != null ? `${data.trip.nights + 1} 天` : '',
+    overview: data.trip.nights != null ? `${data.trip.nights + 1} 天` : '',
     bookings: `${(data.stays || []).length + (data.reservations || []).length}`,
     money: l.total_twd ? tsCompactMoney(l.total_twd) : '',
     prep: s.total ? `${s.done}/${s.total}` : '',
@@ -236,10 +238,10 @@ function tsTabsHtml(data) {
   return `<nav class="ts-tabs" role="tablist" aria-label="旅程內容">
     ${TRIP_VIEWS.map(v => `
       <button type="button" role="tab" id="ts-tab-${v.key}" aria-controls="ts-view-${v.key}"
-        aria-selected="${v.key === _tripView}" tabindex="${v.key === _tripView ? 0 : -1}"
-        class="${v.key === _tripView ? 'active' : ''}"
+        aria-selected="${v.key === curTab}" tabindex="${v.key === curTab ? 0 : -1}"
+        class="${v.key === curTab ? 'active' : ''}"
         onclick="switchTripView('${v.key}')">
-        ${icon(v.icon, { size: 16 })}<span>${v.label}</span>
+        ${icon(v.icon, { size: 15 })}<span>${v.label}</span>
         ${badge[v.key] ? `<small>${escapeHtml(badge[v.key])}</small>` : ''}
         ${v.key === 'prep' && s.overdue ? '<i class="ts-dot" aria-label="有逾期"></i>' : ''}
       </button>`).join('')}
@@ -340,61 +342,150 @@ function tsFlightsHtml(t) {
 
 function tsOverviewHtml(data) {
   const t = data.trip;
-  const next = JourneyModel.nextAction(data);
   const cov = data.stay_coverage || {};
   const ledger = data.ledger || {};
   const checks = data.checklist_summary || {};
-  const rows = [
-    { view: 'bookings', icon: 'plane', title: '機票與住宿', status: t.outbound_dep ? '航班已登記' : '航班尚未登記', detail: `${t.flight_id ? '機票已追蹤' : '機票尚未追蹤'} · ${t.stay_track_id ? '住宿已追蹤' : '住宿尚未追蹤'}` },
-    { view: 'itinerary', icon: 'route', title: '每日行程', status: t.nights != null ? `${t.nights + 1} 天的安排` : '查看與調整', detail: '' },
-    { view: 'money', icon: 'wallet', title: '旅行花費', status: `已記錄 ${planMoney(ledger.total_twd || 0)}`, detail: '' },
-    { view: 'prep', icon: 'listCheck', title: '行前準備', status: `${checks.done || 0} / ${checks.total || 0} 項已完成`, detail: checks.overdue ? `${checks.overdue} 項逾期` : '' },
+  const todoItems = (data.checklist || []).filter(c => !c.done).slice(0, 4);
+  const nightStrip = tsNightStripHtml(t, data.stays || [], { compact: true });
+  const wx = data.weather;
+
+  const flightDone = Boolean(t.status === 'booked' || t.outbound_dep);
+  const stayDone = Boolean(cov.nights > 0 && cov.covered >= cov.nights);
+  const missingNights = cov.nights > 0 ? Math.max(0, cov.nights - (cov.covered || 0)) : 0;
+
+  const steps = [
+    {
+      num: 1,
+      done: flightDone,
+      title: '機票',
+      meta: t.outbound_dep ? `${tsShortDate(t.outbound_dep)} ${tsTime(t.outbound_dep)}` : (t.status === 'booked' ? '已訂妥' : '待補時間'),
+      onclick: "Workbench.painlessAction('flight')",
+    },
+    {
+      num: 2,
+      done: false,
+      id: 'fc-step-itin',
+      title: '每日景點',
+      meta: 'AI 排行程',
+      onclick: "Workbench.painlessAction('generate')",
+    },
+    {
+      num: 3,
+      done: stayDone,
+      title: '住宿',
+      meta: stayDone ? `${cov.covered}/${cov.nights} 晚齊全` : (missingNights ? `缺 ${missingNights} 晚 · 推薦住哪區` : '推薦住哪區'),
+      onclick: stayDone ? "switchTripView('bookings')" : "Workbench.painlessAction('stay-fit')",
+    },
+    {
+      num: 4,
+      done: false,
+      title: '餐廳',
+      meta: '掃描缺餐',
+      onclick: "Workbench.painlessAction('meals')",
+    },
   ];
-  return `<section class="jp-next-step"><div><h2>${escapeHtml(next.title)}</h2></div><div class="jp-next-actions"><button type="button" class="btn btn-primary" onclick="${next.track ? `TripWatches.add('${next.track}')` : `switchTripView('${next.view}')`}">${escapeHtml(next.label)} ${icon('chevronRight', { size: 16 })}</button><button type="button" class="jp-text-button" onclick="openTripAgent()">問助理</button></div></section>
-    <div class="jp-trip-overview"><section><div class="jp-section-heading"><h2>旅程內容</h2></div><div class="jp-task-list">${rows.map(row => `<button type="button" class="jp-task-row" onclick="switchTripView('${row.view}')">${icon(row.icon, { size: 21 })}<span><strong>${escapeHtml(row.title)}</strong>${row.detail ? `<small>${escapeHtml(row.detail)}</small>` : ''}</span><span class="jp-task-status">${escapeHtml(row.status)}</span>${icon('chevronRight', { size: 15 })}</button>`).join('')}</div></section>
-    <section class="jp-itinerary-preview"><div class="jp-section-heading"><h2>每天去哪裡</h2><button type="button" class="jp-text-button" onclick="switchTripView('itinerary')">完整行程 →</button></div><div id="ts-days" class="ts-days"><div class="jp-loading">正在整理每日安排…</div></div></section></div>`;
+
+  // Contextual gap-filler banner (only when something important is still open)
+  let gapBanner = '';
+  if (missingNights > 0) {
+    gapBanner = `<div class="fc-canvas-gap">
+      <span>這趟尚缺 <strong>${missingNights} 晚住宿</strong>，可直接依每日景點分布反推最省交通的住宿區。</span>
+      <button type="button" class="btn btn-ghost btn-sm" onclick="Workbench.painlessAction('stay-fit')">推薦住哪區 →</button>
+    </div>`;
+  } else if (!flightDone) {
+    gapBanner = `<div class="fc-canvas-gap">
+      <span>尚未補上航班起降時間，填好後首尾天動線與機場交通會自動對齊。</span>
+      <button type="button" class="btn btn-ghost btn-sm" onclick="Workbench.painlessAction('flight')">補上航班時間 →</button>
+    </div>`;
+  }
+
+  return `
+    <div class="fc-canvas-steps" aria-label="無痛完成旅程四步驟">
+      ${steps.map(st => `
+        <button type="button" class="fc-cstep ${st.done ? 'is-done' : ''}" ${st.id ? `id="${st.id}"` : ''} onclick="${st.onclick}">
+          <span class="fc-cstep-num">${st.done ? icon('check', { size: 12 }) : st.num}</span>
+          <span class="fc-cstep-text">
+            <strong>${escapeHtml(st.title)}</strong>
+            <small class="fc-cstep-meta">${escapeHtml(st.meta)}</small>
+          </span>
+        </button>
+      `).join('')}
+    </div>
+
+    <div class="fc-trip-canvas">
+      <div class="fc-canvas-main">
+        ${gapBanner}
+        <div id="trip-itinerary"></div>
+      </div>
+
+      <aside class="fc-canvas-rail" aria-label="旅程同步資訊">
+        <section class="fc-rail-card">
+          <div class="fc-rail-head">
+            <h3>航班與住宿</h3>
+            <button type="button" class="fc-link-btn" onclick="switchTripView('bookings')">管理訂位 →</button>
+          </div>
+          <div class="fc-rail-flights">${tsFlightsHtml(t)}</div>
+          ${nightStrip ? `<div class="fc-rail-nights">${nightStrip}</div>` : ''}
+        </section>
+
+        <section class="fc-rail-card">
+          <div class="fc-rail-head">
+            <h3>旅費快覽</h3>
+            <button type="button" class="fc-link-btn" onclick="switchTripView('money')">明細與分帳 →</button>
+          </div>
+          <div class="fc-rail-spend">
+            <div>
+              <span class="fc-rail-k">目前實花</span>
+              <strong class="fc-rail-v fc-num">${planMoney(ledger.total_twd || 0)}</strong>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="tsQuickExpense()">${icon('plus', { size: 14 })}記一筆</button>
+          </div>
+          <div class="fc-rail-sub fc-num">${ledger.planned_twd ? `出發前預估 ${planMoney(ledger.planned_twd)}` : '已訂項目自動帶入，旅途中隨時記一筆'}</div>
+        </section>
+
+        <section class="fc-rail-card">
+          <div class="fc-rail-head">
+            <h3>行前待辦 <span class="fc-muted fc-num">${checks.done || 0}/${checks.total || 0}</span></h3>
+            <button type="button" class="fc-link-btn" onclick="switchTripView('prep')">完整清單 →</button>
+          </div>
+          ${todoItems.length ? `<ul class="fc-rail-checks">
+            ${todoItems.map(c => `<li class="${c.overdue ? 'is-overdue' : ''}">
+              <label>
+                <input type="checkbox" ${c.done ? 'checked' : ''} onchange="tsToggleCheck(${c.id}, this.checked)">
+                <span>${escapeHtml(c.label)}</span>
+              </label>
+              ${c.due_date ? `<small class="fc-num">${c.overdue ? `逾期` : tsShortDate(c.due_date)}</small>` : ''}
+            </li>`).join('')}
+          </ul>` : `<div class="fc-rail-sub">目前沒有未完成的待辦項目。</div>`}
+        </section>
+
+        <section class="fc-rail-card fc-rail-assist">
+          ${wx && wx.available ? `<div class="fc-rail-wx">
+            <span>歷史氣溫 <strong class="fc-num">${wx.temp_min}–${wx.temp_max}°C</strong></span>
+            <span>降雨日 <strong class="fc-num">${wx.rain_day_pct}%</strong></span>
+          </div>` : ''}
+          <button type="button" class="btn btn-ghost btn-sm" style="width:100%" onclick="openTripAgent()">${icon('sparkles', { size: 14 })}請旅行助理協助這趟規劃</button>
+        </section>
+      </aside>
+    </div>`;
 }
 
 async function tsLoadOverviewDays(tripId) {
-  const host = document.getElementById('ts-days');
-  if (!host) return;
   try {
     _tripOverviewPlan = await planGet(`/api/trips/${encodeURIComponent(tripId)}/itinerary`);
-  } catch (e) {
-    host.innerHTML = `<div class="ts-muted">${escapeHtml(e.message)}</div>`;
+  } catch (_) {
     return;
   }
   if (!currentTrip || currentTrip.trip.id !== tripId) return;
   const days = _tripOverviewPlan.days || [];
-  const planned = days.some(d => d.items.length);
-  if (!planned) {
-    host.innerHTML = `<div class="ts-empty-cta">
-      <div>尚無行程</div>
-      <button class="btn btn-primary btn-sm" onclick="switchTripView('itinerary')">規劃行程</button></div>`;
-    return;
-  }
-  const today = tsTodayIso();
-  const upcoming = days.filter(d => d.date >= today);
-  const preview = upcoming.length ? upcoming.slice(0, 3) : days.slice(-3);
-  host.innerHTML = preview.map(d => {
-    const area = d.area && d.area.name ? d.area.name : '';
-    const first = d.items.find(i => i.planned_start);
-    const names = d.items.slice(0, 3).map(i => i.name.split(/[｜|]/)[0]).join('、');
-    return `<button type="button" class="ts-day ${d.date === today ? 'today' : ''}"
-      onclick="tsOpenDay(${d.day_index})">
-      <span class="ts-day-n">${d.day_index}</span>
-      <span class="ts-day-date">${tsShortDate(d.date)}<small>${d.weekday_zh ? `週${escapeHtml(d.weekday_zh)}` : ''}</small></span>
-      <span class="ts-day-main"><b>${escapeHtml(area || '—')}</b>
-        <span>${escapeHtml(names)}${d.items.length > 3 ? ` 等 ${d.items.length} 個` : ''}</span></span>
-      <span class="ts-day-time">${first ? escapeHtml(first.planned_start) : ''}</span>
-    </button>`;
-  }).join('');
-  const line = document.getElementById('ts-today-line');
-  if (line) {
-    const d = days.find(x => x.date === today);
-    line.textContent = d
-      ? `今天第 ${d.day_index} 天${d.area && d.area.name ? `・${d.area.name}` : ''}，排了 ${d.items.length} 個點`
-      : '今天沒有排行程';
+  const totalStops = days.reduce((n, d) => n + (d.items || []).length, 0);
+  const stepItin = document.getElementById('fc-step-itin');
+  if (stepItin && totalStops > 0) {
+    stepItin.classList.add('is-done');
+    const num = stepItin.querySelector('.fc-cstep-num');
+    const meta = stepItin.querySelector('.fc-cstep-meta');
+    if (num) num.innerHTML = icon('check', { size: 12 });
+    if (meta) meta.textContent = `${days.length} 天 · ${totalStops} 個點`;
   }
 }
 
@@ -563,30 +654,41 @@ function tripShellRender(data, view) {
   _tripView = TRIP_VIEW_KEYS.includes(view) ? view : 'overview';
   const detail = document.getElementById('trips-detail');
   const navHost = document.getElementById('jp-trip-navigation');
-  if (navHost) navHost.innerHTML = `<div class="jc-nav-trip"><small>目前旅程</small><strong>${escapeHtml(data.trip.name)}</strong></div>${tsTabsHtml(data)}`;
+  if (navHost) {
+    navHost.innerHTML = `<div class="fc-active-trip-head">
+      <button type="button" class="fc-active-trip-back" onclick="closeTrip()">${icon('arrowLeft', { size: 13 })}返回我的旅程</button>
+      <div class="fc-active-trip-title">${escapeHtml(data.trip.name)}</div>
+    </div>${tsTabsHtml(data)}`;
+  }
+  const bookedFirst = data.trip.status === 'booked' || (data.stays && data.stays.length > 0);
+  const watchesBlock = TripWatches.panel(data);
+  const bookingsBlock = `<section class="fc-booked-section"><h2>已訂航班、住宿與訂位</h2>${typeof bookingsViewHtml === 'function' ? bookingsViewHtml(data) : ''}</section>`;
   detail.innerHTML = `
     <div class="ts">
       ${tsHeroHtml(data)}
       ${navHost ? '' : tsTabsHtml(data)}
-      ${tsWorkspaceBarHtml(_tripView)}
       <div id="trip-notice"></div>
       <div class="ts-view" id="ts-view-overview" role="tabpanel" aria-labelledby="ts-tab-overview">${tsOverviewHtml(data)}</div>
-      <div class="ts-view" id="ts-view-itinerary" role="tabpanel" aria-labelledby="ts-tab-itinerary"><div id="trip-itinerary"></div></div>
-      <div class="ts-view" id="ts-view-bookings" role="tabpanel" aria-labelledby="ts-tab-bookings">${
-        TripWatches.panel(data)}<details class="jw-booked"${data.trip.status === 'booked' || data.stays?.length ? ' open' : ''}><summary>已訂項目</summary>${typeof bookingsViewHtml === 'function' ? bookingsViewHtml(data) : ''}</details></div>
+      <div class="ts-view" id="ts-view-bookings" role="tabpanel" aria-labelledby="ts-tab-bookings">${bookedFirst ? bookingsBlock + watchesBlock : watchesBlock + bookingsBlock}</div>
       <div class="ts-view" id="ts-view-money" role="tabpanel" aria-labelledby="ts-tab-money">${tsMoneyHtml(data)}</div>
       <div class="ts-view" id="ts-view-prep" role="tabpanel" aria-labelledby="ts-tab-prep">${tsPrepHtml(data)}</div>
     </div>`;
   _tripItinLoadedFor = null;
   tsShowView(_tripView);
-  tsLoadOverviewDays(data.trip.id);
+  if ((_tripView === 'overview' || _tripView === 'itinerary') && typeof loadItinerary === 'function') {
+    _tripItinLoadedFor = data.trip.id;
+    loadItinerary(data.trip.id).then(() => tsLoadOverviewDays(data.trip.id)).catch(() => {});
+  } else {
+    tsLoadOverviewDays(data.trip.id);
+  }
   TripWatches.load(data.trip);
 }
 
 function tsShowView(view) {
-  document.querySelectorAll('.ts-view').forEach(el => { el.hidden = el.id !== `ts-view-${view}`; });
+  const panelKey = view === 'itinerary' ? 'overview' : view;
+  document.querySelectorAll('.ts-view').forEach(el => { el.hidden = el.id !== `ts-view-${panelKey}`; });
   document.querySelectorAll('.ts-tabs [role="tab"]').forEach(btn => {
-    const on = btn.id === `ts-tab-${view}`;
+    const on = btn.id === `ts-tab-${panelKey}`;
     btn.classList.toggle('active', on);
     btn.setAttribute('aria-selected', String(on));
     btn.tabIndex = on ? 0 : -1;
@@ -601,11 +703,13 @@ async function switchTripView(view, { push = true } = {}) {
   document.body.dataset.jpTripView = view;
   tsUpdateWorkspaceBar(view);
   tripSetHash(currentTrip.trip.id, view, push && changed);
-  // 切換視圖時把分頁列帶回視野：從長長的行程切到花費，不該停在一片空白中間。
-  if (changed) window.scrollTo({ top: 0, behavior: 'instant' });
-  if (view === 'itinerary' && _tripItinLoadedFor !== currentTrip.trip.id
+  if (changed && !(view === 'itinerary' && _tripItinLoadedFor === currentTrip.trip.id)) {
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+  if ((view === 'overview' || view === 'itinerary') && _tripItinLoadedFor !== currentTrip.trip.id
       && typeof loadItinerary === 'function') {
     _tripItinLoadedFor = currentTrip.trip.id;
     await loadItinerary(currentTrip.trip.id);
+    tsLoadOverviewDays(currentTrip.trip.id);
   }
 }

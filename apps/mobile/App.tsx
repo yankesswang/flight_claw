@@ -4,17 +4,16 @@ import React, { useState } from 'react';
 import { Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import ChatScreen from './src/screens/ChatScreen';
-import ExploreScreen from './src/screens/ExploreScreen';
 import TodayScreen from './src/screens/TodayScreen';
 import TrackScreen from './src/screens/TrackScreen';
 import TripsScreen from './src/screens/TripsScreen';
 import { color, space } from './src/theme';
 
+// 與 Web 雙世界＋追蹤＋助理對齊：提案（出發前） / 旅程（下單後） / 追蹤 / 助理
 const TABS = [
-  { key: 'today', label: '今日', icon: 'flash', screen: TodayScreen },
-  { key: 'explore', label: '探索', icon: 'compass', screen: ExploreScreen },
-  { key: 'track', label: '追蹤', icon: 'trending-up', screen: TrackScreen },
+  { key: 'today', label: '提案', icon: 'flash', screen: TodayScreen },
   { key: 'trips', label: '旅程', icon: 'briefcase', screen: TripsScreen },
+  { key: 'track', label: '追蹤', icon: 'notifications', screen: TrackScreen },
   { key: 'chat', label: '助理', icon: 'sparkles', screen: ChatScreen },
 ] as const;
 
@@ -49,7 +48,7 @@ function Shell() {
                 <Ionicons
                   name={active ? (t.icon as any) : (`${t.icon}-outline` as any)}
                   size={21}
-                  color={active ? color.accent : color.faint}
+                  color={active ? color.primary : color.muted}
                 />
               </View>
               <Text style={[styles.tabLabel, active && styles.tabLabelActive]}>{t.label}</Text>
@@ -81,8 +80,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: space(2),
   },
   tabBtn: { flex: 1, alignItems: 'center', gap: 3 },
-  iconWrap: { width: 34, height: 26, alignItems: 'center', justifyContent: 'center', borderRadius: 10 },
-  iconWrapActive: { backgroundColor: color.accentSoft },
-  tabLabel: { fontSize: 10.5, fontWeight: '600', color: color.faint },
-  tabLabelActive: { color: color.ink, fontWeight: '800' },
+  iconWrap: { width: 42, height: 28, alignItems: 'center', justifyContent: 'center', borderRadius: 9 },
+  iconWrapActive: { backgroundColor: color.primarySoft },
+  tabLabel: { fontSize: 10.5, fontWeight: '600', color: color.muted },
+  tabLabelActive: { color: color.primary, fontWeight: '700' },
 });

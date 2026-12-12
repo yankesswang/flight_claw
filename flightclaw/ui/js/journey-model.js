@@ -43,8 +43,9 @@
     route(hash) {
       const parts = String(hash || '').replace(/^#\/?/, '').split('/');
       if (parts[0] === 'trip' && parts[1]) return { page: 'trip' };
-      const map = { journeys: 'today', explore: 'explore', new: 'plan', trips: 'trips', search: 'search', stays: 'stays', calendar: 'calendar', assistant: 'assistant', status: 'status', usage: 'usage' };
-      if (parts[0] === 'tracking') return { page: 'tracking', kind: ['flight', 'stay', 'fx'].includes(parts[1]) ? parts[1] : 'flight' };
+      const map = { radar: 'radar', journeys: 'today', explore: 'explore', new: 'plan', plan: 'plan', trips: 'trips', search: 'search', stays: 'stays', calendar: 'calendar', assistant: 'assistant', status: 'status', usage: 'usage', deals: 'deals' };
+      if (parts[0] === 'tracking') return { page: 'tracking', kind: ['deals', 'flight', 'stay', 'fx'].includes(parts[1]) ? parts[1] : 'flight' };
+      if (parts[0] === 'explore' && parts[1] === 'dates') return { page: 'explore', view: 'dates' };
       return map[parts[0]] ? { page: map[parts[0]] } : { page: 'today' };
     },
   };

@@ -136,50 +136,11 @@ def _abort_if_searches_broken(calls: "_Budget") -> None:
 
 
 def _llm_json(system: str, user: str, *, operation: str = "itinerary.json") -> dict:
-    """一次 LLM 呼叫，強制回 JSON。
-
-    不用 `agent._chat_completion`：那個一定會帶上 14 個機票工具的 schema 與
-    `tool_choice: auto`，這裡不需要工具，帶著只是每次都多付一份 prompt token。
-    """
-    api_key = agent.api_key_value()
-    if not api_key:
-        raise GenerateError(
-            "還沒設定 LLM API key —— 到「AI 助理」分頁填，或在 .env 設 OPENAI_API_KEY。")
-    payload = {
-        "model": agent.model_name(),
-        "messages": [{"role": "system", "content": system},
-                     {"role": "user", "content": user}],
-        "temperature": 0.4,
-        "response_format": {"type": "json_object"},
-    }
-    req = urllib.request.Request(
-        f"{agent.base_url_value()}/chat/completions",
-        data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json",
-                 "Authorization": f"Bearer {api_key}"})
+    """一次 LLM 呼叫，強制回 JSON。透過 agent.complete_json 同時支援 OpenAI／地端 LLM／claude -p／codex。"""
     try:
-        with urllib.request.urlopen(req, timeout=LLM_TIMEOUT) as resp:
-            data = json.loads(resp.read())
-    except urllib.error.HTTPError as exc:
-        raise GenerateError(
-            f"LLM HTTP {exc.code}: {exc.read().decode(errors='replace')[:300]}") from exc
-    except Exception as exc:
-        raise GenerateError(f"LLM 連線失敗：{exc}") from exc
-
-    tokens = data.get("usage") or {}
-    # 標成 itinerary.json 而不是 chat.completions：兩者都是 OpenAI，但在花費頁的
-    # 「打了什麼」那張表上，「排行程」跟「聊天」貴得完全不一樣，混在一起就白記了。
-    agent._log_cost(tokens.get("prompt_tokens", 0), tokens.get("completion_tokens", 0), 1,
-                    operation=operation)
-
-    content = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
-    try:
-        parsed = json.loads(content)
-    except ValueError as exc:
-        raise GenerateError(f"模型沒有回出可以讀的 JSON：{content[:200]}") from exc
-    if not isinstance(parsed, dict):
-        raise GenerateError("模型回的不是物件。")
-    return parsed
+        return agent.complete_json(system, user, operation=operation)
+    except agent.AgentError as exc:
+        raise GenerateError(str(exc)) from exc
 
 
 # ---------- 第一段：這趟旅程的形狀（去哪幾個區、要不要出遠門）----------

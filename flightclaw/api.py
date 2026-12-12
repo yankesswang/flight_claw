@@ -1836,15 +1836,27 @@ def _serialize_tracked(
 
 try:
     from . import agent as chat_agent
-    from . import itinerary_chat, itinerary_stays
-    from . import airlines, holidays
+    from . import (
+        airlines, fx_track, holidays, itinerary_agent, itinerary_chat,
+        itinerary_meals, itinerary_stays, leave, signals, trip_bookings,
+        trip_expenses, trips, watches,
+    )
     from .scripts.env_config import env_int
 except ImportError:
     import agent as chat_agent
-    import itinerary_chat
-    import itinerary_stays
     import airlines
+    import fx_track
     import holidays
+    import itinerary_agent
+    import itinerary_chat
+    import itinerary_meals
+    import itinerary_stays
+    import leave
+    import signals
+    import trip_bookings
+    import trip_expenses
+    import trips
+    import watches
     from env_config import env_int
 
 from collections import deque
@@ -1854,10 +1866,13 @@ class ChatRequest(BaseModel):
     message: str
     # 舊版前端會帶 history；現在對話存 DB、伺服器端為準，這個欄位僅為相容而保留。
     history: list = []
+    # 前端目前開啟的頁面與旅程情境（trip_id / trip_name / view / tab）
+    context: Optional[dict] = None
 
 
 class ChatSettingsRequest(BaseModel):
     """欄位為 None＝不動；空字串＝清除 UI 覆寫（回到 .env）。"""
+    provider: Optional[str] = None
     model: Optional[str] = None
     api_key: Optional[str] = None
     base_url: Optional[str] = None
@@ -2388,6 +2403,468 @@ def _agent_trip_cost(flight_id: str, adults: int | None = None):
     }
 
 
+# ---------- Agent 工具：端到端旅遊全流程（提案 / 請假 / 旅程 / 訂位 / 行程 / 餐廳 / 記帳 / 清單 / 匯率） ----------
+
+def _agent_get_deal_opportunities(country: str | None = None,
+                                  max_price_twd: float | None = None,
+                                  limit: int = 6):
+    limit = max(1, min(int(limit or 6), 12))
+    dash = watches.dashboard(country=country or None, trip_type="any")
+    watch = (dash.get("watches") or [None])[0]
+    cards = (watch.get("cards") if watch else []) or []
+    seen = set()
+    deals = []
+    refs = []
+    sorted_cards = sorted(
+        cards,
+        key=lambda c: (
+            0 if c.get("special_low") else 1,
+            -(c.get("discount_pct") or 0),
+            c.get("price_twd") or 10**9,
+        ),
+    )
+    for c in sorted_cards:
+        dest = c.get("destination")
+        price = c.get("price_twd")
+        if not dest or price is None or dest in seen:
+            continue
+        if max_price_twd is not None and price > float(max_price_twd):
+            continue
+        seen.add(dest)
+        deals.append({
+            "origin": c.get("origin") or settings.home_origin(),
+            "destination": dest,
+            "destination_label": c.get("destination_label") or airports.name(dest),
+            "country": c.get("country"),
+            "date": c.get("date"),
+            "return_date": c.get("return_date"),
+            "price_twd": round(price),
+            "discount_pct": round(c["discount_pct"]) if c.get("discount_pct") is not None else None,
+            "saving_twd": round(c["saving_twd"]) if c.get("saving_twd") is not None else None,
+            "special_low": bool(c.get("special_low")),
+        })
+        if c.get("booking_url") and len(refs) < 3:
+            refs.append({
+                "label": f"{c.get('destination_label') or dest} NT${round(price):,}",
+                "url": c["booking_url"],
+            })
+        if len(deals) >= limit:
+            break
+
+    sig_rows = [
+        {"kind": s.get("kind"), "title": s.get("title"), "why_now": s.get("why_now"), "trip_id": s.get("trip_id")}
+        for s in (signals.collect() or [])[:5]
+    ]
+    return {
+        "country_filter": country,
+        "deals": deals,
+        "urgent_signals": sig_rows,
+        "_refs": refs,
+    }
+
+
+def _agent_optimize_leave_trip(from_date: str, to_date: str,
+                               origin: str | None = None,
+                               destination: str | None = None,
+                               nights_min: int = 3, nights_max: int = 6,
+                               max_leave: int = 3):
+    result = leave.optimize(
+        origin=(origin or settings.home_origin()).upper(),
+        destination=destination.upper() if destination else None,
+        from_date=from_date,
+        to_date=to_date,
+        nights_min=max(1, int(nights_min or 3)),
+        nights_max=max(1, int(nights_max or 6)),
+        max_leave=max(0, int(max_leave if max_leave is not None else 3)),
+        limit_per_group=5,
+    )
+    groups = result.get("groups") or {}
+    brief_groups = {}
+    for k, items in groups.items():
+        brief_groups[k] = [
+            {
+                "destination": it.get("dest"),
+                "destination_label": it.get("dest_label"),
+                "depart": it.get("depart"),
+                "return": it.get("return"),
+                "nights": it.get("nights"),
+                "leave_days": it.get("leave_days"),
+                "price_twd": it.get("price_twd"),
+                "holidays": it.get("holidays"),
+            }
+            for it in (items or [])[:4]
+        ]
+    return {
+        "origin": result.get("origin"),
+        "window": f"{from_date} ~ {to_date}",
+        "groups": brief_groups,
+        "notes": result.get("notes"),
+    }
+
+
+def _agent_create_trip(destination: str, depart_date: str,
+                       return_date: str | None = None,
+                       origin: str | None = None,
+                       name: str | None = None,
+                       adults: int = 2, rooms: int = 1,
+                       status: str = "planning",
+                       booked_flight_twd: float | None = None,
+                       airline: str | None = None,
+                       pnr: str | None = None):
+    orig = (origin or settings.home_origin()).strip().upper()
+    dest = (destination or "").strip().upper()
+    if len(dest) != 3:
+        return {"error": f"目的地需要 3 碼機場代碼（收到 {dest}），請先呼叫 resolve_airports"}
+    if return_date and return_date < depart_date:
+        return {"error": "回程日期不可早於出發日期"}
+    created = trips.create(
+        orig, dest, depart_date, return_date,
+        name=name,
+        adults=max(1, int(adults or 2)),
+        rooms=max(1, int(rooms or 1)),
+        status=status if status in ("planning", "booked") else "planning",
+    )
+    patch = {}
+    if booked_flight_twd is not None:
+        patch["booked_flight_twd"] = float(booked_flight_twd)
+        patch["status"] = "booked"
+    if airline:
+        patch["airline"] = airline
+    if pnr:
+        patch["pnr"] = pnr
+    if patch:
+        created = trips.update(created["id"], **patch) or created
+    return {
+        "ok": True,
+        "trip_id": created["id"],
+        "name": created.get("name"),
+        "route": f"{created['origin']}→{created['destination']}",
+        "depart_date": created.get("depart_date"),
+        "return_date": created.get("return_date"),
+        "adults": created.get("adults"),
+        "rooms": created.get("rooms"),
+        "status": created.get("status"),
+        "_navigate_trip_id": created["id"],
+    }
+
+
+def _agent_get_trip_overview(trip_id: str):
+    data = trips.dashboard((trip_id or "").strip())
+    if data is None:
+        return {"error": "找不到這趟旅程，請先用 list_itineraries 取得 trip_id"}
+    t = data["trip"]
+    cov = data.get("stay_coverage") or {}
+    ledger = data.get("ledger") or {}
+    wx = data.get("weather") or {}
+    return {
+        "trip_id": t["id"],
+        "name": t.get("name"),
+        "route": f"{t['origin']}→{t['destination']}（{t.get('destination_label') or t['destination']}）",
+        "dates": f"{t['depart_date']} ~ {t.get('return_date') or ''}",
+        "nights": t.get("nights"),
+        "adults": t.get("adults"),
+        "rooms": t.get("rooms"),
+        "status": t.get("status"),
+        "phase": t.get("phase"),
+        "countdown": t.get("countdown"),
+        "flight": {
+            "airline": t.get("airline_zh") or t.get("airline"),
+            "pnr": t.get("pnr"),
+            "outbound_dep": t.get("outbound_dep"),
+            "outbound_arr": t.get("outbound_arr"),
+            "inbound_dep": t.get("inbound_dep"),
+            "inbound_arr": t.get("inbound_arr"),
+            "booked_flight_twd": t.get("booked_flight_twd"),
+        },
+        "stay_coverage": cov,
+        "stays": [
+            {
+                "id": s["id"], "name": s["name"],
+                "checkin": s["checkin_date"], "checkout": s["checkout_date"],
+                "price_twd": s.get("price_twd"), "free_cancel_until": s.get("free_cancel_until"),
+            }
+            for s in (data.get("stays") or [])
+        ],
+        "reservations": [
+            {"id": r["id"], "title": r["title"], "kind": r.get("kind"), "start_at": r.get("start_at")}
+            for r in (data.get("reservations") or [])
+        ],
+        "budget": {
+            "spent_twd": ledger.get("total_twd", 0),
+            "planned_twd": ledger.get("planned_twd"),
+            "expense_count": ledger.get("count", 0),
+        },
+        "checklist_summary": data.get("checklist_summary"),
+        "pending_checklist": [
+            {"id": c["id"], "label": c["label"], "due_date": c.get("due_date"), "overdue": bool(c.get("overdue"))}
+            for c in (data.get("checklist") or []) if not c.get("done")
+        ][:15],
+        "weather": {
+            "available": bool(wx.get("available")),
+            "temp_min": wx.get("temp_min"),
+            "temp_max": wx.get("temp_max"),
+            "rain_day_pct": wx.get("rain_day_pct"),
+            "risks": [r.get("label") for r in (wx.get("risks") or [])],
+        },
+    }
+
+
+def _agent_update_trip_booking(trip_id: str, **fields):
+    clean = {k: v for k, v in fields.items() if v is not None}
+    if not clean:
+        return {"error": "沒有提供要更新的欄位"}
+    updated = trips.update((trip_id or "").strip(), **clean)
+    if updated is None:
+        return {"error": "找不到這趟旅程"}
+    return {
+        "ok": True,
+        "trip_id": updated["id"],
+        "name": updated.get("name"),
+        "status": updated.get("status"),
+        "airline": updated.get("airline"),
+        "pnr": updated.get("pnr"),
+        "outbound_dep": updated.get("outbound_dep"),
+        "inbound_dep": updated.get("inbound_dep"),
+        "booked_flight_twd": updated.get("booked_flight_twd"),
+    }
+
+
+def _agent_add_trip_stay(trip_id: str, name: str, checkin_date: str, checkout_date: str,
+                         price_twd: float | None = None, free_cancel_until: str | None = None,
+                         platform: str | None = None, confirmation: str | None = None,
+                         address: str | None = None, notes: str | None = None):
+    res = trip_bookings.add_stay(
+        (trip_id or "").strip(),
+        name=name, checkin_date=checkin_date, checkout_date=checkout_date,
+        price_twd=price_twd, free_cancel_until=free_cancel_until,
+        platform=platform, confirmation=confirmation, address=address, notes=notes,
+    )
+    if res.get("error"):
+        return {"error": res["error"]}
+    cov = trip_bookings.coverage((trip_id or "").strip())
+    return {"ok": True, "stay": res.get("stay") or res, "stay_coverage": cov}
+
+
+def _agent_add_trip_reservation(trip_id: str, title: str, kind: str = "other",
+                                start_at: str | None = None, location: str | None = None,
+                                confirmation: str | None = None, price_twd: float | None = None,
+                                notes: str | None = None):
+    res = trip_bookings.add_reservation(
+        (trip_id or "").strip(),
+        title=title, kind=kind or "other", start_at=start_at,
+        location=location, confirmation=confirmation,
+        price_twd=price_twd, notes=notes,
+    )
+    if res.get("error"):
+        return {"error": res["error"]}
+    return {"ok": True, "reservation": res}
+
+
+def _agent_generate_itinerary(trip_id: str, preferences: str = "",
+                              pace: str = "normal", fill_meals: bool = True,
+                              overwrite: bool = False):
+    res = itinerary_agent.generate(
+        (trip_id or "").strip(),
+        preferences=preferences or "",
+        pace=pace if pace in ("relaxed", "normal", "packed") else "normal",
+        fill_meals=bool(fill_meals),
+        overwrite=bool(overwrite),
+    )
+    if res.get("error"):
+        return {"error": res["error"]}
+    plan = res.get("plan") or {}
+    days_brief = [
+        {
+            "day": d["day_index"],
+            "date": d.get("date"),
+            "stops": [it["name"] for it in d.get("items", [])[:6]],
+        }
+        for d in (plan.get("days") or [])
+    ]
+    return {
+        "ok": True,
+        "added": res.get("added"),
+        "days": days_brief,
+        "notes": res.get("notes"),
+        "_navigate_trip_id": (trip_id or "").strip(),
+    }
+
+
+def _agent_find_trip_meals(trip_id: str, day_index: int | None = None,
+                           slot: str | None = None, preferences: str = "",
+                           limit: int = 3):
+    res = itinerary_meals.options(
+        (trip_id or "").strip(),
+        day_index=int(day_index) if day_index is not None else None,
+        slot=slot,
+        limit=max(1, min(int(limit or 3), 5)),
+        preferences=preferences or "",
+    )
+    if res.get("error"):
+        return {"error": res["error"]}
+    slots_out = []
+    for s in (res.get("slots") or [])[:6]:
+        slots_out.append({
+            "day_index": s.get("day_index"),
+            "slot": s.get("slot"),
+            "area": (s.get("anchor") or {}).get("name"),
+            "options": [
+                {
+                    "place_id": opt.get("place_id"),
+                    "name": opt.get("name"),
+                    "rating": opt.get("rating"),
+                    "reviews": opt.get("review_count"),
+                    "tabelog_score": (opt.get("tabelog") or {}).get("score"),
+                    "price_level": opt.get("price_level"),
+                }
+                for opt in (s.get("options") or [])[:3]
+            ],
+        })
+    return {"trip_id": trip_id, "meal_slots": slots_out, "note": res.get("note")}
+
+
+def _agent_pick_trip_meal(trip_id: str, day_index: int, slot: str,
+                          place_id: str | None = None, query: str | None = None):
+    res = itinerary_meals.pick(
+        (trip_id or "").strip(),
+        int(day_index),
+        slot,
+        place_id=place_id,
+        query=query,
+        replace=True,
+    )
+    if res.get("error"):
+        return {"error": res["error"]}
+    return {"ok": True, "picked": res.get("item") or res}
+
+
+def _agent_add_trip_expense(trip_id: str, title: str, amount: float,
+                            currency: str = "TWD", category: str = "other",
+                            spent_on: str | None = None, paid_by: str | None = None,
+                            note: str | None = None):
+    res = trip_expenses.add(
+        (trip_id or "").strip(),
+        title=title,
+        amount=float(amount),
+        currency=(currency or "TWD").upper(),
+        category=category or "other",
+        spent_on=spent_on,
+        paid_by=paid_by,
+        note=note,
+    )
+    if res.get("error"):
+        return {"error": res["error"]}
+    summary = trip_expenses.summary((trip_id or "").strip())
+    return {
+        "ok": True,
+        "expense": res,
+        "trip_total_twd": summary.get("total_twd"),
+    }
+
+
+def _agent_get_trip_budget(trip_id: str):
+    tid = (trip_id or "").strip()
+    if trips.get(tid) is None:
+        return {"error": "找不到這趟旅程"}
+    summary = trip_expenses.summary(tid, cost=trips.cost_now(tid))
+    return {
+        "trip_id": tid,
+        "total_twd": summary.get("total_twd"),
+        "planned_twd": summary.get("planned_twd"),
+        "by_category": summary.get("by_category"),
+        "travelers": summary.get("travelers"),
+        "settlement": summary.get("settlement"),
+        "recent_expenses": [
+            {
+                "id": e["id"], "title": e["title"], "amount": e["amount"],
+                "currency": e["currency"], "amount_twd": e.get("amount_twd"),
+                "category": e.get("category"), "spent_on": e.get("spent_on"),
+            }
+            for e in (summary.get("expenses") or [])[:15]
+        ],
+    }
+
+
+def _agent_manage_trip_checklist(trip_id: str, action: str,
+                                 label: str | None = None,
+                                 item_id: int | None = None,
+                                 due_date: str | None = None,
+                                 detail: str | None = None):
+    tid = (trip_id or "").strip()
+    if trips.get(tid) is None:
+        return {"error": "找不到這趟旅程"}
+    act = (action or "").strip().lower()
+    if act == "add":
+        if not (label or "").strip():
+            return {"error": "新增待辦必須提供 label"}
+        item = trips.add_checklist_item(tid, label.strip(), due_date=due_date, detail=detail)
+        return {"ok": True, "added": item}
+    if act not in ("check", "uncheck", "delete"):
+        return {"error": "action 只能是 add、check、uncheck 或 delete"}
+
+    target_id = item_id
+    matched_label = label
+    if target_id is None:
+        if not (label or "").strip():
+            return {"error": "請提供 item_id 或待辦名稱關鍵字 label"}
+        wanted = label.strip().casefold()
+        items = trips.checklist(tid)
+        hits = [c for c in items if wanted in (c.get("label") or "").casefold()]
+        if not hits:
+            return {"error": f"行前清單裡找不到包含「{label}」的項目"}
+        target_id = hits[0]["id"]
+        matched_label = hits[0]["label"]
+
+    if act in ("check", "uncheck"):
+        ok = trips.set_checklist_done(int(target_id), act == "check")
+        if not ok:
+            return {"error": f"找不到待辦項目 {target_id}"}
+        return {"ok": True, "item_id": target_id, "label": matched_label, "done": act == "check"}
+    ok = trips.delete_checklist_item(int(target_id))
+    if not ok:
+        return {"error": f"找不到待辦項目 {target_id}"}
+    return {"ok": True, "deleted_id": target_id, "label": matched_label}
+
+
+def _agent_list_fx_rates():
+    items = fx_track.snapshot(window_days=365, series_days=30)
+    out = []
+    for it in items:
+        a = it.get("analysis") or {}
+        out.append({
+            "pair": it.get("pair"),
+            "base": it.get("base"),
+            "quote": it.get("quote"),
+            "current_rate": a.get("current"),
+            "action": a.get("action"),
+            "verdict": a.get("verdict"),
+            "cheaper_than_pct": a.get("cheaper_than_pct"),
+            "target_rate": it.get("target_rate"),
+            "budget_amount": it.get("budget_amount"),
+        })
+    return {"home_currency": settings.currency(), "tracked": out}
+
+
+def _agent_convert_currency(amount: float, base: str, quote: str | None = None):
+    try:
+        return fx_track.convert(float(amount), base.upper(), (quote or settings.currency()).upper())
+    except Exception as e:
+        return {"error": str(e)}
+
+
+def _agent_track_currency(base: str, target_rate: float | None = None,
+                          budget_amount: float | None = None):
+    try:
+        res = fx_track.add_tracked(
+            base.upper(), settings.currency(),
+            target_rate=target_rate, budget_amount=budget_amount,
+            backfill_range="2y",
+        )
+        return {"ok": True, "tracked": res}
+    except Exception as e:
+        return {"error": str(e)}
+
+
 _AGENT_TOOL_IMPLS = {
     "resolve_holiday": _agent_resolve_holiday,
     "resolve_airports": _agent_resolve_airports,
@@ -2410,6 +2887,22 @@ _AGENT_TOOL_IMPLS = {
     "edit_itinerary_item": itinerary_chat.edit_itinerary_item,
     "update_itinerary_day": itinerary_chat.update_itinerary_day,
     "add_itinerary_place": itinerary_chat.add_itinerary_place,
+    "get_deal_opportunities": _agent_get_deal_opportunities,
+    "optimize_leave_trip": _agent_optimize_leave_trip,
+    "create_trip": _agent_create_trip,
+    "get_trip_overview": _agent_get_trip_overview,
+    "update_trip_booking": _agent_update_trip_booking,
+    "add_trip_stay": _agent_add_trip_stay,
+    "add_trip_reservation": _agent_add_trip_reservation,
+    "generate_itinerary": _agent_generate_itinerary,
+    "find_trip_meals": _agent_find_trip_meals,
+    "pick_trip_meal": _agent_pick_trip_meal,
+    "add_trip_expense": _agent_add_trip_expense,
+    "get_trip_budget": _agent_get_trip_budget,
+    "manage_trip_checklist": _agent_manage_trip_checklist,
+    "list_fx_rates": _agent_list_fx_rates,
+    "convert_currency": _agent_convert_currency,
+    "track_currency": _agent_track_currency,
 }
 
 # 這個端點經由 gateway 掛上公網；滑動視窗限流擋住 API 額度被盜刷。
@@ -2436,9 +2929,26 @@ def _current_session() -> str:
 
 @app.get("/api/chat/settings")
 def get_chat_settings():
-    """聊天設定現況。API key 只回遮罩，完整值不出伺服器。"""
+    """聊天設定現況（含本機 CLI 與地端 LLM 偵測）。API key 只回遮罩，完整值不出伺服器。"""
     key = chat_agent.api_key_value()
+    prov = chat_agent.provider_value()
+    ready, ready_reason = chat_agent.provider_ready()
+    detected = chat_agent.detect_providers()
+    local_models = (detected.get("ollama", {}).get("models") or []) + (
+        detected.get("lmstudio", {}).get("models") or []
+    )
+    suggestions = {
+        "claude_cli": ["sonnet", "haiku", "opus"],
+        "codex_cli": ["gpt-5.4", "o4-mini"],
+        "local": local_models or ["qwen2.5:14b", "qwen2.5:7b", "llama3.1:8b", "gemma3:12b"],
+        "openai": _CHAT_MODEL_SUGGESTIONS,
+    }.get(prov, _CHAT_MODEL_SUGGESTIONS)
     return {
+        "provider": prov,
+        "provider_overridden": bool(get_setting("chat_provider")),
+        "ready": ready,
+        "ready_reason": ready_reason,
+        "display_model": chat_agent.display_model_label(),
         "model": chat_agent.model_name(),
         "model_overridden": bool(get_setting("chat_model")),
         "api_key_set": bool(key),
@@ -2446,7 +2956,8 @@ def get_chat_settings():
         "api_key_overridden": bool(get_setting("chat_api_key")),
         "base_url": chat_agent.base_url_value(),
         "base_url_overridden": bool(get_setting("chat_base_url")),
-        "model_suggestions": _CHAT_MODEL_SUGGESTIONS,
+        "model_suggestions": suggestions,
+        "detected": detected,
         "session_id": _current_session(),
     }
 
@@ -2461,18 +2972,25 @@ def new_chat_session():
 
 @app.put("/api/chat/settings")
 def put_chat_settings(req: ChatSettingsRequest):
+    if req.provider is not None:
+        prov = req.provider.strip().lower()
+        if prov and prov not in chat_agent.PROVIDERS:
+            raise HTTPException(400, f"不支援的後端 provider：{prov}")
+        set_setting("chat_provider", prov)
     if req.model is not None:
         set_setting("chat_model", req.model.strip())
-    if req.api_key is not None:
-        key = req.api_key.strip()
-        if key and not key.startswith("sk-"):
-            raise HTTPException(400, "API key 格式看起來不對（應以 sk- 開頭）")
-        set_setting("chat_api_key", key)
     if req.base_url is not None:
         url = req.base_url.strip().rstrip("/")
         if url and not url.startswith(("http://", "https://")):
             raise HTTPException(400, "API 端點必須是 http(s) URL")
         set_setting("chat_base_url", url)
+    if req.api_key is not None:
+        key = req.api_key.strip()
+        effective_prov = chat_agent.provider_value()
+        effective_base = chat_agent.base_url_value()
+        if key and effective_prov == "openai" and "api.openai.com" in effective_base and not key.startswith("sk-"):
+            raise HTTPException(400, "OpenAI API key 格式看起來不對（應以 sk- 開頭）")
+        set_setting("chat_api_key", key)
     return get_chat_settings()
 
 
@@ -2538,7 +3056,9 @@ def chat(req: ChatRequest):
     # 工具裡有些會自己打 Google（查地點、查車程），歸戶要跟著整輪走。
     try:
         with usage.attribute("chat", sid):
-            result = chat_agent.run_chat(message, history, _AGENT_TOOL_IMPLS)
+            result = chat_agent.run_chat(
+                message, history, _AGENT_TOOL_IMPLS, context=req.context,
+            )
     except chat_agent.AgentError as e:
         raise HTTPException(502, str(e))
 
