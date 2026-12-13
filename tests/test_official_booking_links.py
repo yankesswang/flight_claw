@@ -183,12 +183,15 @@ class PersistedRoundTripLinkTests(unittest.TestCase):
             session.add(make_flight(self.FLIGHT_ID, return_date="2027-01-20"))
             session.commit()
         self._real_attempt = scan_ops._attempt
+        self._real_attempt_leg = scan_ops._attempt_leg
         self._real_official = scan_ops.cheaper_official_price
         scan_ops._attempt = lambda f: (source_health.OK, _Flight(), "TWD", None)
+        scan_ops._attempt_leg = lambda o, d, dt, c, st: (source_health.OK, _Flight(), "TWD", None)
         source_health.reset(scan_ops.SOURCE_NAME)
 
     def tearDown(self):
         scan_ops._attempt = self._real_attempt
+        scan_ops._attempt_leg = self._real_attempt_leg
         scan_ops.cheaper_official_price = self._real_official
         self.db.stop()
 
@@ -270,6 +273,29 @@ class FullYearScanLinkTests(unittest.TestCase):
                 session, "TPE", "KIX", "2027-01-16", 7200, None, "TWD",
             )
         self.assertIn("google.com", self._url_for("TPE-KIX-2027-01-16-OW"))
+
+
+class TestModeIsolationGuardTests(unittest.TestCase):
+    def setUp(self):
+        self.db = TempDatabase(prefix="flightclaw-testmode-guard-")
+        self.db.start()
+
+    def tearDown(self):
+        self.db.stop()
+
+    def test_unpatched_scan_ops_fails_closed_in_test_mode(self):
+        flight = make_flight("TPE-NRT-2027-01-15")
+        cat1, res1, _cur1, msg1 = scan_ops._attempt(flight)
+        self.assertEqual(cat1, source_health.CONNECTION)
+        self.assertIsNone(res1)
+        self.assertIn("test mode", msg1)
+
+        cat2, res2, _cur2, msg2 = scan_ops._attempt_leg("TPE", "NRT", "2027-01-15", "ECONOMY", "ANY")
+        self.assertEqual(cat2, source_health.CONNECTION)
+        self.assertIsNone(res2)
+        self.assertIn("test mode", msg2)
+
+        self.assertIsNone(scan_ops._try_official("TPE", "NRT", "2027-01-15", 8000))
 
 
 if __name__ == "__main__":

@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import threading
 import time
@@ -91,6 +92,16 @@ PREFECTURE = {
 
 _lock = threading.Lock()
 _last_fetch = 0.0
+_ORIG_URLOPEN = urllib.request.urlopen
+
+
+def _is_test_mode() -> bool:
+    return (os.environ.get("FLIGHTCLAW_TEST_MODE") or "").strip() == "1"
+
+
+def _is_local_url(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    return parsed.hostname in ("127.0.0.1", "localhost", "::1")
 
 
 def _now():
@@ -184,6 +195,8 @@ def _fetch_browser(url: str) -> str | None:
     **原始 HTML** —— `_parse_list` 的錨點是 class 名，不是 markdown。
     沒裝 crawl4ai、或它也抓不到，就回 None —— 食べログ 仍然是加分項。
     """
+    if _is_test_mode() and not _is_local_url(url):
+        return None
     if not _CRAWL4AI_AVAILABLE:
         return None
 
@@ -213,6 +226,10 @@ def _get(path: str) -> str | None:
     """
     global _last_fetch
     url = path if path.startswith("http") else f"{BASE}{path}"
+    # 測試隔離：FLIGHTCLAW_TEST_MODE=1 下禁止打真實外部 tabelog.com，除非測試有明確 stub
+    # `urllib.request.urlopen` 或指向 127.0.0.1/localhost 的本機測試伺服器。
+    if _is_test_mode() and urllib.request.urlopen is _ORIG_URLOPEN and not _is_local_url(url):
+        return None
     with _lock:
         wait = MIN_INTERVAL - (time.monotonic() - _last_fetch)
         if wait > 0:
@@ -368,9 +385,15 @@ def _parse_list(page: str) -> list[dict]:
             r'c-rating-v3__val[^>]*>\s*([^<]+?)\s*</span>', block)][:2]
         awards = [_clean(a) for a in re.findall(
             r'<i>([^<]*(?:百名店|受賞店)[^<]*)</i>', block)][:2]
+        photo_m = re.search(
+            r'(?:data-original|src)="(https://tblg\.k-img\.com/restaurant/images/Rvw/[^"]+)"',
+            block,
+        )
+        photo = photo_m.group(1) if photo_m else None
         out.append({
             "name": name,
             "url": url,
+            "photo": photo,
             "score": score,
             "review_count": int(reviews.replace(",", "")) if reviews and
                             reviews.replace(",", "").isdigit() else None,

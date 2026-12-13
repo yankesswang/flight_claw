@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import itinerary  # noqa: E402
 import itinerary_meals  # noqa: E402
+import tabelog  # noqa: E402
 import trips  # noqa: E402
 from maps import client, places  # noqa: E402
 
@@ -59,13 +60,18 @@ class MealOptions(unittest.TestCase):
         self.results = []
         self.queries = []
         self._real = (client.proxy, client.configured)
+        self._real_tabelog_enrich = tabelog.enrich
         client.configured = lambda: True
         client.proxy = self._fake_proxy
         places.client.proxy = self._fake_proxy
+        tabelog.enrich = lambda candidates, pref, area_name: {
+            "matched": 0, "area": None, "top": [],
+        }
 
     def tearDown(self):
         client.proxy, client.configured = self._real
         places.client.proxy = self._real[0]
+        tabelog.enrich = self._real_tabelog_enrich
 
     def _fake_proxy(self, method, endpoint, *, body=None, headers=None, query=None):
         if "searchText" in endpoint:
@@ -124,8 +130,10 @@ class WhatComesBack(MealOptions):
         trip_id = self.make_day()
         self.results = [shop("店")]
         itinerary_meals.options(trip_id)
-        self.assertTrue(any("八坂神社" in q and "午餐" in q for q in self.queries),
-                        self.queries)
+        self.assertTrue(
+            any("八坂神社" in q and ("午餐" in q or "ランチ" in q) for q in self.queries),
+            self.queries,
+        )
 
     def test_the_preference_goes_into_the_query(self):
         trip_id = self.make_day()

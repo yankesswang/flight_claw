@@ -1,0 +1,18 @@
+id,name,name_zh,region,duration_days,price_jpy,price_twd_fallback,covered_cities,covered_corridors,airport_transfers,intra_city_covered,notes
+jr_kansai_1d,JR Kansai Area Pass (1 Day),JR 關西地區鐵路周遊券 1日,kansai,1,2800,590,OSA;UKY;NARA;HYO;SIGA,KIX-OSA;KIX-UKY;OSA-UKY;OSA-HYO;UKY-NARA;OSA-NARA;OSA-HIMEJI,KIX,0,含關空特急 HARUKA 自由席及京阪神奈良姬路 JR 線
+jr_kansai_2d,JR Kansai Area Pass (2 Days),JR 關西地區鐵路周遊券 2日,kansai,2,4800,1010,OSA;UKY;NARA;HYO;SIGA,KIX-OSA;KIX-UKY;OSA-UKY;OSA-HYO;UKY-NARA;OSA-NARA;OSA-HIMEJI,KIX,0,連續2日，含 HARUKA 自由席與關西 JR 在來線
+jr_kansai_3d,JR Kansai Area Pass (3 Days),JR 關西地區鐵路周遊券 3日,kansai,3,5800,1220,OSA;UKY;NARA;HYO;SIGA,KIX-OSA;KIX-UKY;OSA-UKY;OSA-HYO;UKY-NARA;OSA-NARA;OSA-HIMEJI,KIX,0,連續3日，含 HARUKA 自由席與關西 JR 在來線
+jr_kansai_4d,JR Kansai Area Pass (4 Days),JR 關西地區鐵路周遊券 4日,kansai,4,7000,1470,OSA;UKY;NARA;HYO;SIGA,KIX-OSA;KIX-UKY;OSA-UKY;OSA-HYO;UKY-NARA;OSA-NARA;OSA-HIMEJI,KIX,0,連續4日，含 HARUKA 自由席與關西 JR 在來線
+jr_kansai_hiroshima_5d,JR Kansai-Hiroshima Area Pass (5 Days),JR 關西＆廣島地區鐵路周遊券 5日,kansai,5,17000,3570,OSA;UKY;NARA;HYO;HIJ;OKJ,KIX-OSA;KIX-UKY;OSA-UKY;OSA-HYO;OSA-HIMEJI;OSA-HIJ;UKY-HIJ;OSA-OKJ;UKY-OKJ;HIJ-MIYAJIMA,KIX,0,含山陽新幹線(新大阪-廣島)、宮島渡輪與 HARUKA
+jr_kansai_wide_5d,JR Kansai Wide Area Pass (5 Days),JR 關西廣域鐵路周遊券 5日,kansai,5,12000,2520,OSA;UKY;NARA;HYO;OKJ;TAK,KIX-OSA;KIX-UKY;OSA-UKY;OSA-HYO;OSA-HIMEJI;OSA-OKJ;UKY-AMANOHASHIDATE;OSA-KINOSAKI,KIX,0,涵蓋城崎溫泉、天橋立、岡山、高松與山陽新幹線(新大阪-岡山)
+kansai_thru_2d,Kansai Railway Pass (2 Days),關西周遊卡 Kansai Railway Pass 2日,kansai,2,5600,1180,OSA;UKY;NARA;HYO,KIX-OSA;OSA-UKY;OSA-NARA;UKY-NARA;OSA-HYO;OSA-HIMEJI,KIX,1,關西私鐵與市區地鐵通用（不含 JR，可非連續使用）
+kansai_thru_3d,Kansai Railway Pass (3 Days),關西周遊卡 Kansai Railway Pass 3日,kansai,3,7000,1470,OSA;UKY;NARA;HYO,KIX-OSA;OSA-UKY;OSA-NARA;UKY-NARA;OSA-HYO;OSA-HIMEJI,KIX,1,3日非連續可用，私鐵地鐵通用（不含 JR）
+osaka_amazing_1d,Osaka Amazing Pass (1 Day),大阪周遊卡 1日券,kansai,1,3300,695,OSA,OSA-INTRA,,1,大阪地鐵與私鐵無限搭＋40個以上免費景點門票
+jr_tokyo_wide_3d,JR Tokyo Wide Pass (3 Days),JR 東京廣域周遊券 3日,kanto,3,15000,3150,TYO;KAWAGUCHIKO;NIKKO;KARUIZAWA;KAMAKURA;YOKOHAMA,NRT-TYO;HND-TYO;TYO-KAWAGUCHIKO;TYO-NIKKO;TYO-KARUIZAWA;TYO-KAMAKURA;TYO-YOKOHAMA;TYO-HAKONE,NRT;HND,0,連續3日，含成田特快 N'EX、富士回遊、新幹線至輕井澤/越後湯澤
+tokyo_subway_72h,Tokyo Subway Ticket (72 Hours),東京地鐵 72 小時券,kanto,3,1500,315,TYO,TYO-INTRA,,1,東京 Metro 9條＋都營地下鐵 4條 72小時無限搭乘
+jr_east_tohoku_5d,JR East Tohoku Area Pass (5 Days),JR 東日本鐵路周遊券（東北地區）5日,kanto_tohoku,5,30000,6300,TYO;SDJ;HNA;AXT,NRT-TYO;HND-TYO;TYO-SDJ;TYO-NIKKO;TYO-HNA;SDJ-AXT,NRT;HND;SDJ,0,連續5日，含東京-仙台-盛岡-秋田東北新幹線與 N'EX
+hokuriku_arch_7d,Hokuriku Arch Pass (7 Days),北陸拱型鐵路周遊券 7日,hokuriku_arch,7,30000,6300,TYO;KMQ;TOY;UKY;OSA,NRT-TYO;HND-TYO;KIX-OSA;KIX-UKY;TYO-KMQ;TYO-TOY;KMQ-UKY;KMQ-OSA;OSA-UKY,NRT;HND;KIX,0,連續7日，東京-金澤-富山-京都-大阪（北陸新幹線＋特急）
+jr_kyushu_north_3d,JR Northern Kyushu Rail Pass (3 Days),JR 北九州鐵路周遊券 3日,kyushu,3,12000,2520,FUK;YUFUIN;BEPPU;NAGASAKI;KMJ;OIT,FUK-YUFUIN;FUK-BEPPU;FUK-NAGASAKI;FUK-KMJ;FUK-OIT,,0,連續3日，含由布院之森、新幹線至熊本與長崎
+jr_hokkaido_5d,JR Hokkaido Rail Pass (5 Days),JR 北海道鐵路周遊券 5日,hokkaido,5,21000,4410,SPK;OTARU;HKD;AKJ,CTS-SPK;SPK-OTARU;SPK-HKD;SPK-AKJ,CTS,0,連續5日，含新千歲機場-札幌-小樽-函館-旭川 JR 特急
+jr_national_7d,Japan Rail Pass (7 Days),全日本 JR Pass 7日券,japan,7,50000,10500,TYO;OSA;UKY;NARA;HYO;HIJ;FUK;SPK;NGO;KMQ;SDJ,NRT-TYO;HND-TYO;KIX-OSA;KIX-UKY;TYO-UKY;TYO-OSA;OSA-UKY;OSA-HIJ;UKY-HIJ;OSA-FUK;TYO-KMQ;TYO-SDJ;CTS-SPK,NRT;HND;KIX;CTS,0,連續7日全國 JR 新幹線與在來線
+icoca_suica_payg,ICOCA / Suica Pay-As-You-Go,ICOCA / Suica 單程扣款基準,japan,0,0,0,ALL,ALL,ALL,1,無預付周遊券，依實際單程車資刷卡扣款

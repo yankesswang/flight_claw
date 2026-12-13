@@ -12,6 +12,8 @@ item id 的時候就已經知道它屬於哪一趟了，再要求它傳一次只
 
 from __future__ import annotations
 
+import json
+import threading
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
@@ -20,23 +22,37 @@ from pydantic import BaseModel
 
 try:
     from . import (
-        itinerary, itinerary_agent, itinerary_meals, itinerary_stays, itinerary_versions, usage,
+        cities, database, itinerary, itinerary_agent, itinerary_meals,
+        itinerary_models, itinerary_stays, itinerary_versions, transit_passes,
+        travel_research, trips, usage,
     )
     from .maps import client as maps_client
+    from .maps import osm as maps_osm
     from .maps import places as maps_places
     from .maps import routes as maps_routes
 except ImportError:  # loaded via sys.path, which is how every entry point runs
+    import cities
+    import database
     import itinerary
     import itinerary_agent
     import itinerary_meals
+    import itinerary_models
     import itinerary_stays
     import itinerary_versions
+    import transit_passes
+    import travel_research
+    import trips
     import usage
     from maps import client as maps_client
+    from maps import osm as maps_osm
     from maps import places as maps_places
     from maps import routes as maps_routes
 
 router = APIRouter(tags=["itinerary"])
+
+_GENERATE_LOCK = threading.Lock()
+_GENERATE_THREADS: dict[str, threading.Thread] = {}
+_GENERATE_RESULTS: dict[str, dict] = {}
 
 
 # ---------- 讀 ----------
@@ -48,6 +64,15 @@ def read_itinerary(trip_id: str):
     if data is None:
         raise HTTPException(404, "找不到這趟旅程")
     return data
+
+
+@router.get("/api/trips/{trip_id}/transit-passes")
+def read_transit_passes(trip_id: str):
+    """依已排好的行程路段、外縣市一日遊與機場接送試算 JR Pass／區域周遊券是否回本。"""
+    result = transit_passes.calculate(trip_id)
+    if result.get("error"):
+        raise HTTPException(404, result["error"])
+    return result
 
 
 # ---------- 依行程推薦住宿 ----------
@@ -62,16 +87,17 @@ def stay_areas_for_itinerary(trip_id: str):
 
 
 class ItineraryStayRequest(BaseModel):
+    area_id: Optional[str] = None
     budget_nightly: Optional[float] = None
     min_rating: Optional[float] = None
-    limit: int = 5
+    limit: int = 6
 
 
 @router.post("/api/trips/{trip_id}/itinerary/stay-recommendations")
 def stays_for_itinerary(trip_id: str, req: ItineraryStayRequest):
-    """用已排行程選住宿區，再走既有住宿搜尋與評分流程。"""
+    """用已排行程選住宿區，再走既有住宿搜尋或免費 OSM 車站周邊飯店清單。"""
     result = itinerary_stays.recommend(
-        trip_id, budget_nightly=req.budget_nightly,
+        trip_id, area_id=req.area_id, budget_nightly=req.budget_nightly,
         min_rating=req.min_rating, limit=req.limit)
     if result.get("error"):
         raise HTTPException(400, result["error"])
@@ -275,21 +301,22 @@ class MealOptionsRequest(BaseModel):
     preferences: str = ""
     # 連已經排好的那幾餐也給選項 —— 「提供選項，而不是只推薦一家」對它們一樣成立。
     include_filled: bool = False
+    # 單餐搜尋預設自動結合網路攻略與 YouTube 推薦，不另拆獨立頁面
+    include_research: bool = True
 
 
 @router.post("/api/trips/{trip_id}/itinerary/meal-options")
 def meal_options(trip_id: str, req: MealOptionsRequest):
     """每一個缺的餐期，給幾家附近評價高的候選讓使用者挑。
 
-    **這條路上沒有模型**，所以不可能出現「一家不存在的餐廳」：候選就是搜尋結果
-    本身。評分、評論數、價位、類型、介紹全部是 Google 的欄位，原樣回傳。
-
-    一餐一次計費搜尋 —— 呼叫端（UI）在按下去之前就會把「要查幾次」講出來。
+    單餐查詢預設同時彙整附近名店（米其林／食べログ／地圖）與網路攻略／YouTube 推薦，
+    附照片、推薦餐點、價位與出處供使用者直接判斷與挑選。
     """
     return itinerary_meals.options(
         trip_id, day_index=req.day_index, slot=req.slot,
         limit=req.limit, preferences=req.preferences,
-        include_filled=req.include_filled)
+        include_filled=req.include_filled,
+        include_research=req.include_research)
 
 
 class TabelogDetailRequest(BaseModel):
@@ -340,7 +367,7 @@ def pick_meal(trip_id: str, req: MealPickRequest):
 
 @router.get("/api/trips/{trip_id}/itinerary/generate/progress")
 def read_generate_progress(trip_id: str):
-    """「幫我排」現在跑到哪了。前端每 1.5 秒問一次。
+    """「開始規劃」現在跑到哪了。前端每 1.5 秒問一次。
 
     這個端點只讀一列，不碰 Google、不碰模型 —— 輪詢一個會花錢的端點，等於讓
     看進度本身變成一筆帳單。
@@ -351,6 +378,10 @@ def read_generate_progress(trip_id: str):
     data = itinerary.progress(trip_id)
     if data is None:
         return {"trip_id": trip_id, "status": "idle", "active": False}
+    with _GENERATE_LOCK:
+        saved = _GENERATE_RESULTS.get(trip_id)
+    if saved is not None and not data.get("active"):
+        data = {**data, "result": saved}
     return data
 
 
@@ -472,24 +503,66 @@ class GenerateRequest(BaseModel):
     pace: str = "normal"
     # 預設 false：一鍵蓋掉使用者手排過的東西，是這種功能最快失去信任的方式。
     overwrite: bool = False
+    # True 時立即背景執行並由前端輪詢 /generate/progress，避免長行程造成瀏覽器同步請求逾時。
+    async_run: bool = False
+
+
+def _run_generate_background(trip_id: str, req: GenerateRequest) -> None:
+    try:
+        with itinerary_versions.checkpoint(trip_id, "agent_generate"), \
+                usage.attribute("itinerary", trip_id):
+            result = itinerary_agent.generate(
+                trip_id, preferences=req.preferences,
+                places_per_day=req.places_per_day, pace=req.pace,
+                overwrite=req.overwrite)
+        with _GENERATE_LOCK:
+            _GENERATE_RESULTS[trip_id] = result
+    except itinerary_agent.GenerateError as exc:
+        with _GENERATE_LOCK:
+            _GENERATE_RESULTS[trip_id] = {
+                "generated": False, "failed": True, "failed_reason": str(exc),
+            }
+    except Exception as exc:  # noqa: BLE001
+        with _GENERATE_LOCK:
+            _GENERATE_RESULTS[trip_id] = {
+                "generated": False, "failed": True,
+                "failed_reason": f"沒有預期到的錯誤：{exc}",
+            }
+    finally:
+        with _GENERATE_LOCK:
+            _GENERATE_THREADS.pop(trip_id, None)
 
 
 @router.post("/api/trips/{trip_id}/itinerary/generate")
 def generate_itinerary(trip_id: str, req: GenerateRequest):
     """讓模型決定每天去哪，程式決定怎麼走。
 
-    模型輸出的是**搜尋詞**，不是行程：搜尋詞餵給 Google，回來的是真實座標與真實
-    營業時間，再交給排程器。模型寫的任何時間都不會變成使用者看到的時間。
-
-    `overwrite=True` 會刪掉使用者手排過的東西，是這個功能唯一真正危險的動作
-    （DESIGN 第 11a 節那個「AI 重排一次把整份行程洗掉、畫面卻全綠」的事故就是
-    在這條路上發生的）。`checkpoint()` 在動作前後各留一版：按下去之前的手動
-    編輯先封成它自己的一版，這次生成不管成功、部分成功還是失敗，結束時都會
-    留下一個「回到按下『幫我排』之前」的一鍵復原點。
+    支援兩種呼叫模式：
+      * `async_run=False`（預設）：同步執行並直接回完整結果（相容既有 API 與測試）。
+      * `async_run=True`（Web UI 使用）：立即啟動背景執行緒並回 `{accepted: true}`，
+        由前端輪詢 `/generate/progress` 取得即時進度與最終結果，不因瀏覽器休眠斷線。
     """
-    # 一次生成會打 LLM 好幾次、Google 幾十次，是全站最貴的單一動作。歸戶到
-    # trip_id 之後，「這趟京都排了三次花了多少」在花費頁上是一列，不是要自己
-    # 從時間戳去猜。
+    if req.async_run:
+        if not maps_client.configured():
+            raise HTTPException(400, "尚未設定地圖來源，無法查詢地點。")
+        if trips.get(trip_id) is None:
+            raise HTTPException(404, "找不到這趟旅程。")
+        with _GENERATE_LOCK:
+            existing = _GENERATE_THREADS.get(trip_id)
+            if existing is not None and existing.is_alive():
+                return {"accepted": True, "running": True, "trip_id": trip_id}
+            _GENERATE_RESULTS.pop(trip_id, None)
+            itinerary.progress_begin(trip_id, current="正在啟動 AI 行程規劃…")
+            worker = threading.Thread(
+                target=_run_generate_background,
+                args=(trip_id, req),
+                name=f"itin-gen-{trip_id}",
+                daemon=True,
+            )
+            _GENERATE_THREADS[trip_id] = worker
+            worker.start()
+        return {"accepted": True, "running": True, "trip_id": trip_id}
+
     try:
         with itinerary_versions.checkpoint(trip_id, "agent_generate"), \
                 usage.attribute("itinerary", trip_id):
@@ -499,6 +572,233 @@ def generate_itinerary(trip_id: str, req: GenerateRequest):
                 overwrite=req.overwrite)
     except itinerary_agent.GenerateError as exc:
         raise HTTPException(400, str(exc))
+
+
+# ---------- 單站替換建議（給使用者挑其他選項） + 免費實景照片補強 ----------
+
+class AlternativesRequest(BaseModel):
+    limit: int = 5
+    radius_m: int = 2500
+
+
+class SwapItemRequest(BaseModel):
+    place_id: Optional[str] = None
+    overflow_item_id: Optional[int] = None
+
+
+def _item_display_card(item: dict, ref_lat: float | None, ref_lon: float | None,
+                       *, from_overflow: bool = False) -> dict:
+    dist_m = None
+    if ref_lat is not None and ref_lon is not None and item.get("lat") is not None and item.get("lon") is not None:
+        dist_m = int(round(cities.distance_m(ref_lat, ref_lon, item["lat"], item["lon"])))
+    walk_min = max(1, int(round(dist_m / 75.0))) if dist_m is not None else None
+    photo = item.get("photo") or {}
+    return {
+        "place_id": item.get("place_id"),
+        "overflow_item_id": item.get("id") if from_overflow else None,
+        "from_overflow": from_overflow,
+        "name": item.get("name"),
+        "primary_type": item.get("primary_type"),
+        "summary": item.get("summary") or item.get("note"),
+        "photo_name": item.get("photo_name") or photo.get("name"),
+        "photo_attribution": item.get("photo_attribution") or photo.get("attribution"),
+        "address": item.get("address"),
+        "lat": item.get("lat"),
+        "lon": item.get("lon"),
+        "rating": item.get("rating"),
+        "review_count": item.get("review_count"),
+        "distance_m": item.get("distance_m") if item.get("distance_m") is not None else dist_m,
+        "walk_min": walk_min,
+        "source": item.get("source") or ("overflow" if from_overflow else "osm"),
+    }
+
+
+@router.post("/api/trips/{trip_id}/itinerary/items/{item_id}/alternatives")
+def suggest_item_alternatives(trip_id: str, item_id: int, req: AlternativesRequest = AlternativesRequest()):
+    """為行程中的任一站提供 3–6 個同區替代選項（附照片、繁中簡介與距離），讓使用者一鍵替換。"""
+    plan = itinerary.plan(trip_id)
+    if plan is None:
+        raise HTTPException(404, "找不到這趟旅程")
+
+    target_day = None
+    target_item = None
+    seen_ids: set[str] = set()
+    seen_names: set[str] = set()
+    for day in plan.get("days") or []:
+        for it in (day.get("items") or []) + (day.get("overflow") or []):
+            if it.get("place_id"):
+                seen_ids.add(str(it["place_id"]))
+            if it.get("name"):
+                seen_names.add(str(it["name"]).strip().casefold())
+            if it.get("id") == item_id:
+                target_day = day
+                target_item = it
+
+    if target_item is None or target_day is None:
+        raise HTTPException(404, "找不到這一站")
+
+    ref_lat = target_item.get("lat")
+    ref_lon = target_item.get("lon")
+    if ref_lat is None or ref_lon is None:
+        anchor = target_day.get("anchor") or {}
+        ref_lat, ref_lon = anchor.get("lat"), anchor.get("lon")
+
+    limit = max(1, min(int(req.limit or 5), 8))
+    options: list[dict] = []
+
+    # 1. 同天候補池裡的項目優先列出（零網路成本）
+    for ov in (target_day.get("overflow") or []):
+        if ov.get("id") == item_id:
+            continue
+        options.append(_item_display_card(ov, ref_lat, ref_lon, from_overflow=True))
+
+    # 2. 用免費 Overpass 找周邊同類型的真實景點／商場／餐廳並附維基照片與簡介
+    need = max(0, limit - len(options))
+    if need > 0 and ref_lat is not None and ref_lon is not None and maps_osm.enabled():
+        pois = maps_osm.nearby_pois(
+            float(ref_lat), float(ref_lon),
+            kind=str(target_item.get("kind") or "sight"),
+            radius_m=float(req.radius_m or 2500),
+            limit=need + 2,
+            exclude_ids=seen_ids,
+            exclude_names=seen_names,
+        )
+        for poi in pois:
+            maps_places.cache_summary(poi, language="zh-TW")
+            options.append(_item_display_card(poi, ref_lat, ref_lon, from_overflow=False))
+            if len(options) >= limit:
+                break
+
+    # 3. 只有候選仍不足 3 個、且目前設定以 Google 為主（直連 key）時才補打關鍵字搜尋
+    if len(options) < min(3, limit) and maps_client.can_use_google() and not maps_client.prefer_osm_for_places():
+        area_name = ((target_day.get("area") or {}).get("name")
+                     or (plan.get("trip") or {}).get("city_name")
+                     or target_item.get("name") or "")
+        kind_word = {"food": "餐廳", "shop": "逛街 商場"}.get(target_item.get("kind"), "景點")
+        bias = (
+            {"lat": float(ref_lat), "lon": float(ref_lon), "radius_m": float(req.radius_m or 2500)}
+            if ref_lat is not None and ref_lon is not None else None
+        )
+        try:
+            found = maps_places.search(
+                f"{area_name} 附近 {kind_word}".strip(),
+                limit=limit + 3, bias=bias, trip_id=trip_id,
+            )
+            for p in (found.get("places") or []):
+                pid = str(p.get("place_id") or "")
+                pname = str(p.get("name") or "").strip().casefold()
+                if (pid and pid in seen_ids) or (pname and pname in seen_names):
+                    continue
+                if not p.get("place_like", True):
+                    continue
+                seen_ids.add(pid)
+                seen_names.add(pname)
+                options.append(_item_display_card(p, ref_lat, ref_lon, from_overflow=False))
+                if len(options) >= limit:
+                    break
+        except (maps_client.MapsError, maps_client.MapsUnconfigured):
+            pass
+
+    return {
+        "trip_id": trip_id,
+        "item": {
+            "id": target_item["id"],
+            "name": target_item["name"],
+            "day_index": target_day["day_index"],
+            "kind": target_item.get("kind"),
+            "area": (target_day.get("area") or {}).get("name"),
+        },
+        "options": options[:limit],
+    }
+
+
+@router.post("/api/trips/{trip_id}/itinerary/items/{item_id}/swap")
+def swap_itinerary_item(trip_id: str, item_id: int, req: SwapItemRequest):
+    """用使用者挑好的替代地點原地替換某一站，並重新排程這一天（留下版本復原點）。"""
+    if not req.place_id and not req.overflow_item_id:
+        raise HTTPException(400, "請提供 place_id 或 overflow_item_id。")
+
+    with itinerary_versions.checkpoint(trip_id, "edit"):
+        with database.get_session() as session:
+            row = session.get(itinerary_models.ItineraryItem, item_id)
+            if row is None or row.trip_id != trip_id:
+                raise HTTPException(404, "找不到這一站")
+            day_index = row.day_index
+
+            if req.overflow_item_id:
+                cand = session.get(itinerary_models.ItineraryItem, req.overflow_item_id)
+                if cand is None or cand.trip_id != trip_id:
+                    raise HTTPException(404, "找不到這個候補項目")
+                # 交換兩個項目的位置與排程狀態
+                old_order = row.sort_order
+                cand.day_index = day_index
+                cand.sort_order = old_order
+                cand.status = "scheduled"
+                cand.overflow_reason = None
+                row.status = "overflow"
+                row.overflow_reason = "已由替代建議換下"
+                row.planned_start = None
+                row.planned_end = None
+                session.commit()
+            else:
+                place = maps_places.details(str(req.place_id), trip_id=trip_id)
+                if not place:
+                    raise HTTPException(404, "快取裡沒有這個替代地點，請先重新載入建議。")
+                row.place_id = place.get("place_id")
+                row.name = place.get("name") or row.name
+                row.address = place.get("address")
+                row.lat = place.get("lat")
+                row.lon = place.get("lon")
+                row.hours_json = place.get("hours_json")
+                row.source = place.get("source") or "osm"
+                row.place_payload_json = json.dumps(place, ensure_ascii=False)
+                row.note = None
+                row.overflow_reason = None
+                session.commit()
+
+        itinerary.schedule_day(trip_id, day_index, optimise=False)
+    return {"swapped": True, "day_index": day_index, "plan": itinerary.plan(trip_id)}
+
+
+@router.post("/api/trips/{trip_id}/itinerary/enrich-media")
+def enrich_itinerary_media(trip_id: str):
+    """用免費 Wikipedia / Wikimedia 幫既有行程中缺少圖片或簡介的地點補圖與繁中說明。"""
+    plan = itinerary.plan(trip_id)
+    if plan is None:
+        raise HTTPException(404, "找不到這趟旅程")
+
+    enriched = 0
+    total = 0
+    with database.get_session() as session:
+        rows = (
+            session.query(itinerary_models.ItineraryItem)
+            .filter(itinerary_models.ItineraryItem.trip_id == trip_id)
+            .all()
+        )
+        for row in rows:
+            total += 1
+            payload = {}
+            if row.place_payload_json:
+                try:
+                    payload = json.loads(row.place_payload_json)
+                except (ValueError, TypeError):
+                    payload = {}
+            has_photo = bool((payload.get("photo") or {}).get("name"))
+            has_summary = bool(payload.get("summary"))
+            if payload.get("primary_type"):
+                payload["primary_type"] = maps_osm.humanize_primary_type(payload.get("primary_type"))
+            if not has_photo or not has_summary:
+                wiki = maps_osm.wiki_enrich(row.name, lat=row.lat, lon=row.lon)
+                if wiki:
+                    if not has_photo and wiki.get("photo"):
+                        payload["photo"] = wiki["photo"]
+                    if not has_summary and wiki.get("summary"):
+                        payload["summary"] = wiki["summary"]
+                    enriched += 1
+            row.place_payload_json = json.dumps(payload, ensure_ascii=False)
+        session.commit()
+
+    return {"enriched": enriched, "total": total, "plan": itinerary.plan(trip_id)}
 
 
 # ---------- 版本（像 git 一樣可以回頭） ----------
@@ -544,4 +844,70 @@ def revert_version(trip_id: str, seq: int, req: RevertRequest):
     result = itinerary_versions.revert(trip_id, seq, day_index=req.day_index)
     if result is None:
         raise HTTPException(404, "找不到這個版本")
+    return result
+
+
+# ---------- 爬文＋YouTube 做功課（餐廳／好玩景點推薦搜集） ----------
+
+class TravelResearchRequest(BaseModel):
+    query: str = ""
+    category: str = "all"
+    sources: list[str] = ["web", "youtube"]
+    day_index: Optional[int] = None
+    area: str = ""
+    max_web: int = 5
+    max_youtube: int = 4
+    refresh: bool = False
+
+
+@router.post("/api/trips/{trip_id}/itinerary/research")
+def research_itinerary_places(trip_id: str, req: TravelResearchRequest):
+    """像旅人平常做功課一樣，爬取網路攻略文章與 YouTube 旅遊影片並彙整完整推薦清單。"""
+    result = travel_research.research_places(
+        trip_id=trip_id,
+        query=req.query,
+        area=req.area,
+        day_index=req.day_index,
+        category=req.category,
+        sources=req.sources,
+        max_web=req.max_web,
+        max_youtube=req.max_youtube,
+        refresh=req.refresh,
+    )
+    if result.get("error"):
+        raise HTTPException(int(result.get("status") or 400), result["error"])
+    return result
+
+
+@router.get("/api/trips/{trip_id}/itinerary/research/progress")
+def read_research_progress(trip_id: str):
+    """回報目前爬文做功課進行到哪一步（前端輪詢用，不花外部請求）。"""
+    return travel_research.get_progress(trip_id)
+
+
+@router.get("/api/trips/{trip_id}/itinerary/research/history")
+def read_research_history(trip_id: str, limit: int = 8):
+    """回傳這趟旅程最近做過的爬文功課紀錄。"""
+    if trips.get(trip_id) is None:
+        raise HTTPException(404, "找不到這趟旅程")
+    return {"history": travel_research.list_history(trip_id, limit=max(1, min(limit, 20)))}
+
+
+class AddResearchedSpotRequest(BaseModel):
+    spot: dict
+    day_index: Optional[int] = None
+    meal_slot: Optional[str] = None
+
+
+@router.post("/api/trips/{trip_id}/itinerary/research/add", status_code=201)
+def add_researched_itinerary_spot(trip_id: str, req: AddResearchedSpotRequest):
+    """將爬文功課裡的一個推薦地點加入某天或候選池，自動定位並帶入攻略筆記與來源連結。"""
+    result = travel_research.add_researched_spot(
+        trip_id,
+        req.spot,
+        day_index=req.day_index,
+        meal_slot=req.meal_slot,
+    )
+    if result.get("error"):
+        raise HTTPException(int(result.get("status") or 400), result["error"])
     return result

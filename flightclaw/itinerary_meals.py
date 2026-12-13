@@ -38,14 +38,18 @@ import json
 import re
 
 try:
-    from . import cities, itinerary, tabelog
+    from . import cities, itinerary, restaurant_guides, tabelog, travel_research
     from .maps import client as maps_client
+    from .maps import osm as maps_osm
     from .maps import places as maps_places
 except ImportError:  # loaded via sys.path, which is how every entry point runs
     import cities
     import itinerary
+    import restaurant_guides
     import tabelog
+    import travel_research
     from maps import client as maps_client
+    from maps import osm as maps_osm
     from maps import places as maps_places
 
 # 一個「可以吃飯的地方」。Google 的 types 很細，這裡只要分得出「這是店還是景點」。
@@ -91,6 +95,37 @@ TABELOG_TOP = 5
 # 午餐與晚餐分開，因為同一家店的午間套餐常常是晚餐的三分之一。
 # 沒標預算的**不擋**（缺欄位不是拒絕的理由），只是排在有標的後面。
 TABELOG_BUDGET_CAP = {"lunch": 6000, "dinner": 15000}
+
+# 最後點餐緩衝（分鐘）：餐廳打烊前 30 分鐘內通常已停止點餐（Last Order）。
+LAST_ORDER_BUFFER_MIN = 30
+# 菜系多樣性懲罰與城市必吃加權
+DIVERSITY_SAME_DAY_PENALTY = 0.8
+DIVERSITY_ADJACENT_DAY_PENALTY = 0.5
+DIVERSITY_REPEAT_TRIP_PENALTY = 0.3
+SIGNATURE_DISH_BOOST = 0.35
+MICHELIN_GUIDE_BOOST = 0.45
+CATCHTABLE_GUIDE_BOOST = 0.25
+TOURIST_TRAP_PENALTY = 0.4
+LOCAL_GEM_BOOST = 0.25
+
+_CUISINE_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("udon_soba", ("うどん", "そば", "烏龍麵", "烏龍", "蕎麥麵", "蕎麥", "udon", "soba")),
+    ("ramen", ("ラーメン", "らーめん", "つけ麺", "中華そば", "拉麵", "沾麵", "ramen")),
+    ("sushi", ("寿司", "鮨", "壽司", "sushi")),
+    ("tempura_tonkatsu", ("天ぷら", "とんかつ", "串かつ", "串揚げ", "天婦羅", "炸豬排", "串炸", "tempura", "tonkatsu")),
+    ("yakiniku_bbq", ("焼肉", "ステーキ", "すき焼き", "しゃぶしゃぶ", "燒肉", "牛排", "壽喜燒", "갈비", "삼겹살", "yakiniku", "bbq", "steak")),
+    ("izakaya", ("居酒屋", "焼き鳥", "焼鳥", "おでん", "串燒", "izakaya", "yakitori")),
+    ("unagi", ("うなぎ", "鰻", "unagi")),
+    ("okonomiyaki_takoyaki", ("お好み焼き", "お好み焼", "たこ焼き", "たこ焼", "大阪燒", "章魚燒", "okonomiyaki", "takoyaki")),
+    ("curry", ("カレー", "スープカレー", "咖哩", "湯咖哩", "curry")),
+    ("kaiseki_japanese", ("懐石", "会席", "京料理", "日本料理", "湯豆腐", "懷石", "定食", "kaiseki", "washoku")),
+    ("seafood", ("海鮮", "魚介", "蟹", "醬蟹", "간장게장", "seafood")),
+    ("korean", ("삼계탕", "닭한마리", "육회", "비빔밥", "칼국수", "냉면", "韓式", "參雞湯", "korean")),
+    ("thai", ("泰式", "冬蔭功", "河粉", "thai", "pad thai", "tom yum")),
+    ("chinese_dimsum", ("中華", "餃子", "小籠包", "雲吞", "燒鵝", "點心", "牛肉麵", "dim sum", "chinese")),
+    ("cafe_bakery", ("カフェ", "喫茶", "パン", "ケーキ", "和菓子", "甘味", "抹茶", "咖啡", "甜點", "豆漿", "cafe", "bakery", "coffee", "dessert")),
+    ("western", ("フレンチ", "イタリアン", "ビストロ", "義式", "法式", "italian", "french", "pizza", "pasta", "burger")),
+)
 
 
 def _all_meals(plan: dict, gaps: list[dict]) -> list[dict]:
@@ -249,6 +284,208 @@ def _fallback_queries(anchor: dict, area: str | None, slot: str,
     return out
 
 
+def _next_stop_for(day: dict, meal: dict, anchor: dict | None) -> dict | None:
+    """餐期之後緊接著的下一站（用來算順路走廊繞路成本）。沒有下一站就回 None。"""
+    stops = [i for i in (day.get("items") or [])
+             if i.get("lat") is not None and i.get("lon") is not None]
+    anchor_id = (anchor or {}).get("id")
+    anchor_end = itinerary._to_min((anchor or {}).get("planned_end"), -1)
+    after = []
+    for item in stops:
+        if anchor_id is not None and item.get("id") == anchor_id:
+            continue
+        start_m = itinerary._to_min(item.get("planned_start"), -1)
+        if start_m >= meal["start_min"] or (anchor_end >= 0 and start_m > anchor_end):
+            after.append((start_m, item))
+    if not after:
+        return None
+    after.sort(key=lambda pair: pair[0])
+    return after[0][1]
+
+
+def _is_open_for_meal(place: dict, weekday: int | None, window: dict,
+                      hold_min: int) -> tuple[bool, str | None]:
+    """在評分前預先過濾公休或已過 Last Order 的餐廳。
+
+    沒有營業時間（hours_json 為空）不擋 —— 缺欄位不是拒絕的理由。
+    """
+    if weekday is None:
+        return True, None
+    hours_raw = place.get("hours_json")
+    if not hours_raw:
+        return True, None
+    if isinstance(hours_raw, dict):
+        hours_raw = json.dumps(hours_raw, ensure_ascii=False)
+    spans = itinerary._hours_for_weekday(hours_raw, weekday)
+    if spans is None:
+        return True, None
+    if not spans:
+        return False, "closed_weekday"
+    min_overlap = min(LAST_ORDER_BUFFER_MIN, max(15, hold_min // 2))
+    for opens, closes in spans:
+        eat_start = max(window["start_min"], opens)
+        if eat_start >= window["end_min"]:
+            continue
+        if (closes - eat_start) < LAST_ORDER_BUFFER_MIN:
+            continue
+        if (window["end_min"] - eat_start) < min_overlap:
+            continue
+        return True, None
+    return False, "closed_or_past_last_order"
+
+
+def _infer_cuisine(entry: dict) -> str | None:
+    """從 Google type / Tabelog genre / Guide / 店名推斷標準化菜系標籤。"""
+    tb = entry.get("tabelog") or {}
+    guide = entry.get("guide") or {}
+    if guide.get("cuisine") and guide["cuisine"] not in ("restaurant", "food"):
+        return str(guide["cuisine"])
+    haystack = " ".join(
+        str(v or "") for v in (
+            tb.get("genre"),
+            entry.get("type"),
+            entry.get("primary_type"),
+            " ".join(entry.get("types") or []) if isinstance(entry.get("types"), list) else "",
+            entry.get("name"),
+        )
+    ).lower()
+    if not haystack.strip():
+        return None
+    for cuisine, keywords in _CUISINE_KEYWORDS:
+        if any(kw in haystack for kw in keywords):
+            return cuisine
+    return None
+
+
+def _cuisines_by_day(plan: dict) -> dict[int, set[str]]:
+    out: dict[int, set[str]] = {}
+    for day in plan.get("days") or []:
+        cs: set[str] = set()
+        for item in day.get("items") or []:
+            if item.get("kind") == "food":
+                c = _infer_cuisine(item)
+                if c:
+                    cs.add(c)
+        if cs:
+            out[day["day_index"]] = cs
+    return out
+
+
+def _diversity_penalty(cuisine: str | None, day_index: int,
+                       cuisines_by_day: dict[int, set[str]]) -> tuple[float, str | None]:
+    if not cuisine:
+        return 0.0, None
+    if cuisine in cuisines_by_day.get(day_index, set()):
+        return DIVERSITY_SAME_DAY_PENALTY, f"同天已排過類似料理（{cuisine}）"
+    if (cuisine in cuisines_by_day.get(day_index - 1, set())
+            or cuisine in cuisines_by_day.get(day_index + 1, set())):
+        return DIVERSITY_ADJACENT_DAY_PENALTY, f"相鄰行程日已排過類似料理（{cuisine}）"
+    if sum(1 for cs in cuisines_by_day.values() if cuisine in cs) >= 2:
+        return DIVERSITY_REPEAT_TRIP_PENALTY, f"整趟已多次出現類似料理（{cuisine}）"
+    return 0.0, None
+
+
+def _booking_metadata(place: dict) -> dict:
+    """結構化訂位難度與排隊時間預估（供前哨檢查與 UI 顯示）。"""
+    tb = place.get("tabelog") or {}
+    guide = place.get("guide") or {}
+    guide_diff = (guide.get("booking_difficulty") or "").strip().lower()
+    guide_award = str(guide.get("award") or "")
+    guide_source = str(guide.get("source") or "")
+    tb_score = float(tb.get("score") or 0)
+    cautions = tb.get("cautions") or []
+    reserve_text = str(tb.get("reserve") or "")
+    awards = tb.get("awards") or []
+    rating = float(place.get("rating") or 0)
+    count = int(place.get("review_count") or 0)
+    text_blob = " ".join(
+        str(v or "") for v in (place.get("name"), place.get("summary"), place.get("website"))
+    ).lower()
+
+    walk_in_only = ("予約不可" in cautions) or ("予約不可" in reserve_text)
+    requires_reservation = False
+    if not walk_in_only and (
+        "完全予約制" in cautions
+        or "完全予約制" in reserve_text
+        or guide_diff in ("hard", "reservation_required")
+        or "star" in guide_award.lower()
+        or guide_source == "catchtable"
+        or any(k in text_blob for k in ("完全予約制", "予約制", "預約制", "omakase", "懐石", "懷石"))
+    ):
+        requires_reservation = True
+
+    queue_min = 0
+    if awards or tb_score >= 3.7 or (walk_in_only and tb_score >= 3.55):
+        queue_min = 45
+    elif tb_score >= 3.5 or guide_diff in ("hard", "moderate") or (rating >= 4.5 and count >= 1500):
+        queue_min = 30
+    elif rating >= 4.3 and count >= 1000:
+        queue_min = 15
+
+    if requires_reservation or queue_min >= 40 or guide_diff == "hard":
+        difficulty = "hard"
+    elif queue_min >= 20 or guide_diff == "moderate" or ("予約可" in reserve_text):
+        difficulty = "moderate"
+    elif rating or tb_score:
+        difficulty = "walk_in"
+    else:
+        difficulty = "unknown"
+
+    alert = None
+    if difficulty == "hard" or requires_reservation or queue_min >= 25:
+        parts = []
+        if requires_reservation:
+            parts.append("需提前訂位")
+        elif walk_in_only:
+            parts.append("不接受訂位，僅現場候位")
+        if queue_min >= 25:
+            parts.append(f"預估排隊約 {queue_min} 分鐘")
+        alert = {
+            "level": "high" if difficulty == "hard" else "medium",
+            "requires_reservation": requires_reservation,
+            "queue_estimate_min": queue_min,
+            "message": "；".join(parts) or "熱門名店建議提早安排",
+            "checklist_label": (
+                f"餐廳訂位：{place.get('name')}" if requires_reservation
+                else f"提早候位：{place.get('name')}"
+            ),
+        }
+
+    return {
+        "booking_difficulty": difficulty,
+        "queue_estimate_min": queue_min,
+        "booking_alert": alert,
+    }
+
+
+def _divergence(place: dict) -> dict | None:
+    """比對 Google 與食べログ 評分剪刀差：標出觀光客洗分店或在地愛店。"""
+    rating = place.get("rating")
+    tb_score = (place.get("tabelog") or {}).get("score")
+    if rating is None or not tb_score:
+        return None
+    rating_f = float(rating)
+    count = int(place.get("review_count") or 0)
+    tb_f = float(tb_score)
+    if (rating_f >= 4.2 and count >= 200 and tb_f < 3.15) or (rating_f >= 4.4 and tb_f < 3.25):
+        return {
+            "kind": "tourist_trap",
+            "badge": "觀光客高分警訊",
+            "google_rating": rating_f,
+            "tabelog_score": tb_f,
+            "detail": f"Google {rating_f:.1f}★（{count} 則）但食べログ僅 {tb_f:.2f}，可能偏觀光客評價",
+        }
+    if tb_f >= 3.55 and (rating_f <= 4.1 or (count < 300 and rating_f <= 4.25)):
+        return {
+            "kind": "local_gem",
+            "badge": "在地人愛店",
+            "google_rating": rating_f,
+            "tabelog_score": tb_f,
+            "detail": f"食べログ {tb_f:.2f} 高分（Google {rating_f:.1f}★），是在地口碑實力派",
+        }
+    return None
+
+
 def _card(place: dict, walk: dict) -> dict:
     """一張候選卡。**Google 的欄位原樣攤出來** —— 沒有一個是我們生成的。"""
     return {
@@ -260,24 +497,49 @@ def _card(place: dict, walk: dict) -> dict:
         "review_count": place.get("review_count"),
         "price": _price(place.get("price_level")),
         "type": place.get("primary_type"),
+        "types": place.get("types") or [],
         "summary": place.get("summary"),
         "photo_name": (place.get("photo") or {}).get("name"),
         "website": place.get("website"),
         "hours_unknown": not place.get("hours_json"),
         "walk": walk,
-        "score": 0.0,          # enrich 之後再算（食べログ 會影響排序）
+        "cuisine": _infer_cuisine(place),
+        "score": 0.0,          # enrich 之後再算（食べログ／指南／多樣性會影響排序）
     }
 
 
-def _walk(anchor: dict, place: dict) -> dict:
+def _walk(anchor: dict, place: dict, next_stop: dict | None = None) -> dict:
     metres = cities.distance_m(anchor["lat"], anchor["lon"],
                                place["lat"], place["lon"])
     leg = itinerary._estimate_leg(anchor["lat"], anchor["lon"],
                                   place["lat"], place["lon"])
-    return {"metres": int(round(metres)), "minutes": leg["minutes"],
-            "mode": leg["travel_mode"], "text": leg["duration_text"],
-            # 估算值一定要看得出來是估算值：這是直線距離換算的，不是實際路線。
-            "basis": "estimated"}
+    out = {"metres": int(round(metres)), "minutes": leg["minutes"],
+           "mode": leg["travel_mode"], "text": leg["duration_text"],
+           # 估算值一定要看得出來是估算值：這是直線距離換算的，不是實際路線。
+           "basis": "estimated",
+           "detour_metres": int(round(metres)),
+           "detour_minutes": leg["minutes"],
+           "corridor": False}
+    if next_stop and next_stop.get("lat") is not None and next_stop.get("lon") is not None:
+        d_prev_next = cities.distance_m(anchor["lat"], anchor["lon"],
+                                        next_stop["lat"], next_stop["lon"])
+        if d_prev_next >= 50.0:
+            d_r_next = cities.distance_m(place["lat"], place["lon"],
+                                         next_stop["lat"], next_stop["lon"])
+            detour_m = max(0.0, metres + d_r_next - d_prev_next)
+            if detour_m < 100.0:
+                detour_min = 0
+            else:
+                leg_rn = itinerary._estimate_leg(place["lat"], place["lon"],
+                                                 next_stop["lat"], next_stop["lon"])
+                leg_pn = itinerary._estimate_leg(anchor["lat"], anchor["lon"],
+                                                 next_stop["lat"], next_stop["lon"])
+                detour_min = max(0, leg["minutes"] + leg_rn["minutes"] - leg_pn["minutes"])
+            out["detour_metres"] = int(round(detour_m))
+            out["detour_minutes"] = detour_min
+            out["corridor"] = True
+            out["next_stop"] = next_stop.get("name")
+    return out
 
 
 def _score(place: dict, walk: dict) -> float:
@@ -288,8 +550,8 @@ def _score(place: dict, walk: dict) -> float:
     一個加分：(食べログ − 3.3) × 3，也就是 3.6 分約等於 +0.9、3.9 分約 +1.8 ——
     足以把一家「Google 4.6 但食べログ 3.2」的店壓在下面。
 
-    配不上食べログ 的候選不受懲罰（只是沒有加分）：名字跨語言配對本來就不可靠，
-    拿一個配對失敗當成「這家不好」是把我們的無知算在店家頭上。
+    同時整合：順路走廊繞路成本、多日菜系多樣性懲罰、城市名物加權、米其林／CatchTable
+    指南加分、以及 Google vs 食べログ 剪刀差修正。
     """
     rating = place.get("rating") or 0
     count = place.get("review_count") or 0
@@ -298,13 +560,108 @@ def _score(place: dict, walk: dict) -> float:
     bonus = 0.0
     tabelog_score = (place.get("tabelog") or {}).get("score")
     if tabelog_score:
-        bonus = max(0.0, (float(tabelog_score) - TABELOG_BASELINE) * TABELOG_WEIGHT)
-    return adjusted + bonus - walk["minutes"] * WALK_PENALTY_PER_MIN
+        bonus += max(0.0, (float(tabelog_score) - TABELOG_BASELINE) * TABELOG_WEIGHT)
+    guide = place.get("guide") or {}
+    if guide.get("source") == "michelin_bib":
+        bonus += MICHELIN_GUIDE_BOOST
+    elif guide.get("source") == "catchtable":
+        bonus += CATCHTABLE_GUIDE_BOOST
+    if place.get("signature_match"):
+        bonus += SIGNATURE_DISH_BOOST
+    div = place.get("divergence") or {}
+    if div.get("kind") == "tourist_trap":
+        bonus -= TOURIST_TRAP_PENALTY
+    elif div.get("kind") == "local_gem":
+        bonus += LOCAL_GEM_BOOST
+    diversity_pen = float(place.get("diversity_penalty") or 0.0)
+    effective_walk = walk.get("detour_minutes", walk["minutes"]) if walk.get("corridor") else walk["minutes"]
+    return adjusted + bonus - diversity_pen - effective_walk * WALK_PENALTY_PER_MIN
+
+
+_GUIDE_CUISINE_ZH: dict[str, str] = {
+    "ramen": "拉麵",
+    "udon_soba": "烏龍／蕎麥麵",
+    "sushi": "壽司",
+    "tempura_tonkatsu": "天婦羅／炸豬排",
+    "yakiniku_bbq": "燒肉／牛排",
+    "izakaya": "居酒屋",
+    "unagi": "鰻魚飯",
+    "okonomiyaki": "大阪燒",
+    "street_food": "在地小吃",
+    "kaiseki_japanese": "懷石／日本料理",
+    "seafood": "海鮮料理",
+    "curry": "咖哩",
+    "nabe": "鍋物",
+    "korean": "韓式料理",
+    "thai": "泰式料理",
+    "chinese_dimsum": "中式／點心",
+    "noodles": "麵食",
+    "cafe_bakery": "咖啡／輕食",
+    "western": "西式料理",
+}
+
+_GUIDE_PRICE_HINT: dict[tuple[str, str], str] = {
+    ("ramen", "Bib Gourmand"): "約 ¥1,000–1,800（參考）",
+    ("ramen", "1 Star"): "約 ¥1,500–2,500（參考）",
+    ("udon_soba", "Bib Gourmand"): "約 ¥1,000–2,000（參考）",
+    ("udon_soba", "1 Star"): "約 ¥2,000–4,000（參考）",
+    ("tempura_tonkatsu", "Bib Gourmand"): "約 ¥1,800–3,500（參考）",
+    ("unagi", "1 Star"): "約 ¥5,000–8,000（參考）",
+    ("kaiseki_japanese", "Bib Gourmand"): "約 ¥3,500–6,000（參考）",
+    ("kaiseki_japanese", "1 Star"): "約 ¥12,000+（參考）",
+    ("okonomiyaki", "Bib Gourmand"): "約 ¥1,200–2,000（參考）",
+    ("street_food", "Bib Gourmand"): "約 ¥600–1,200（參考）",
+}
+
+
+def _enrich_card_presentation(card: dict, *, slot: str, city_hint: str) -> None:
+    """幫每張候選餐廳卡補齊可判斷資訊：實景照片、價位字串、推薦餐點、Google 地圖連結。"""
+    tb = card.get("tabelog") or {}
+    guide = card.get("guide") or {}
+
+    # 1. 價位：食べログ預算 > Google 價位 > 指南參考價位
+    price_text = None
+    if slot == "lunch" and tb.get("budget_lunch"):
+        price_text = f"午餐 {tb['budget_lunch']}"
+    elif slot == "dinner" and tb.get("budget_dinner"):
+        price_text = f"晚餐 {tb['budget_dinner']}"
+    elif tb.get("budget_lunch") or tb.get("budget_dinner"):
+        price_text = tb.get("budget_lunch") or tb.get("budget_dinner")
+    elif card.get("price") and isinstance(card["price"], dict):
+        sym = card["price"].get("symbol") or ""
+        lbl = card["price"].get("label") or ""
+        price_text = f"{sym} {lbl}".strip() or None
+    elif card.get("price_hint"):
+        price_text = card["price_hint"]
+    card["price_text"] = price_text
+
+    # 2. 推薦餐點清單
+    dishes: list[str] = []
+    if guide.get("signature_dish"):
+        dishes.append(str(guide["signature_dish"]))
+    if card.get("signature_match") and card["signature_match"] not in dishes:
+        dishes.append(str(card["signature_match"]))
+    card["recommended_dishes"] = dishes
+
+    # 3. 實景／料理照片：Google photo_name > 食べログ照片 > 實景縮圖後備
+    if not card.get("photo_url"):
+        if tb.get("photo"):
+            card["photo_url"] = tb["photo"]
+        elif not card.get("photo_name") and not travel_research._is_test_mode():
+            dish_hint = dishes[0] if dishes else (card.get("type") or "美食")
+            card["photo_url"] = travel_research.build_photo_thumb_url(
+                f"{city_hint} {card.get('name') or ''} {dish_hint}".strip()
+            )
+
+    # 4. 地圖查詢連結
+    if not card.get("google_maps_url"):
+        q = f"{city_hint} {card.get('name') or ''}".strip() or card.get("name") or ""
+        card["google_maps_url"] = travel_research.google_maps_search_url(q)
 
 
 def options(trip_id: str, *, day_index: int | None = None, slot: str | None = None,
             limit: int = DEFAULT_OPTIONS, preferences: str = "",
-            include_filled: bool = False) -> dict:
+            include_filled: bool = False, include_research: bool = True) -> dict:
     """每一個餐期，給幾家附近評價高的候選。
 
     一餐一次搜尋。回傳的每一筆都是**搜尋結果本身**，所以它一定存在、一定有座標、
@@ -328,8 +685,9 @@ def options(trip_id: str, *, day_index: int | None = None, slot: str | None = No
     days = {d["day_index"]: d for d in plan["days"]}
     # 食べログ 只有日本有。查不到縣就完全不做這件事 —— 那不是錯誤，
     # 而且畫面上不會出現任何空的「食べログ」區塊。
-    pref = tabelog.prefecture_of(
-        plan["trip"].get("destination") or plan["trip"].get("city_code"))
+    trip_dest = plan["trip"].get("destination") or plan["trip"].get("city_code")
+    pref = tabelog.prefecture_of(trip_dest)
+    cuisines_by_day = _cuisines_by_day(plan)
 
     gaps = itinerary_agent.meal_gaps(trip_id)
     if include_filled:
@@ -358,10 +716,16 @@ def options(trip_id: str, *, day_index: int | None = None, slot: str | None = No
                             "label": meal["label"], "candidates": [],
                             "note": "這天還沒有帶座標的地點，所以不知道要找哪裡附近。"})
                 continue
+            next_stop = _next_stop_for(day, window, anchor)
 
             query = _query(anchor, {**window, "slot": want["slot"]},
                            preferences, japanese=bool(pref))
             calls += 1
+            meal_bias = (
+                {"lat": anchor["lat"], "lon": anchor["lon"], "radius_m": WIDE_WALK_M}
+                if anchor and anchor.get("lat") is not None and anchor.get("lon") is not None
+                else None
+            )
             try:
                 # 日本的行程用**日文**搜。兩個理由，第二個是實測逼出來的：
                 #
@@ -373,6 +737,7 @@ def options(trip_id: str, *, day_index: int | None = None, slot: str | None = No
                 #    畫面上看起來就像「這一區食べログ 都沒收」。
                 found = maps_places.search(
                     query, limit=SEARCH_LIMIT, trip_id=trip_id,
+                    bias=meal_bias,
                     language="ja" if pref else "zh-TW")
             except (maps_client.MapsError, maps_client.MapsUnconfigured) as exc:
                 out.append({"day_index": gap["day_index"], "slot": want["slot"],
@@ -383,17 +748,32 @@ def options(trip_id: str, *, day_index: int | None = None, slot: str | None = No
             picks, seen_ids = [], set()
             widened = False
             extra_query = None
+            filtered_closed_ids: set[str] = set()
+            day_weekday = day.get("weekday")
 
             def collect(places, radius):
-                """把一批搜尋結果變成候選。回傳新增了幾個。"""
+                """把一批搜尋結果變成候選。預先過濾公休／已過 Last Order，回傳新增數。"""
                 added = 0
                 for place in places or []:
                     if place.get("lat") is None or not _is_food(place):
                         continue
-                    if place.get("place_id") in seen_ids:
+                    if not maps_osm.is_valid_food_name(place.get("name")):
                         continue
-                    walk = _walk(anchor, place)
-                    if walk["metres"] > radius:
+                    pid = place.get("place_id") or place.get("name")
+                    if place.get("place_id") in seen_ids or (pid and pid in filtered_closed_ids):
+                        continue
+                    is_open, _ = _is_open_for_meal(place, day_weekday, window, meal["hold"])
+                    if not is_open:
+                        if pid:
+                            filtered_closed_ids.add(pid)
+                        continue
+                    walk = _walk(anchor, place, next_stop=next_stop)
+                    in_range = (
+                        walk["metres"] <= radius
+                        or (walk.get("corridor") and walk["detour_metres"] <= radius
+                            and walk["metres"] <= WIDE_WALK_M * 2)
+                    )
+                    if not in_range:
                         continue
                     seen_ids.add(place.get("place_id"))
                     picks.append(_card(place, walk))
@@ -409,31 +789,75 @@ def options(trip_id: str, *, day_index: int | None = None, slot: str | None = No
             # 還是不夠就換字再搜。**換字，不是換範圍** ——
             # 「伏見稲荷大社 周辺 ランチ」只回一家的時候，問題往往在那個字：
             # 換成「レストラン」或用區域名當地標，Google 就給得出別的店。
-            # 最多兩次，而且只在湊不滿的時候發生（實測那一餐就是這樣從 1 家變 4 家）。
-            for fallback in _fallback_queries(anchor, gap.get("area"),
-                                              want["slot"], preferences,
-                                              japanese=bool(pref)):
-                if len(picks) >= MIN_OPTIONS:
-                    break
-                if fallback == query:
-                    continue
-                calls += 1
-                extra_query = fallback
-                try:
-                    more = maps_places.search(
-                        fallback, limit=SEARCH_LIMIT, trip_id=trip_id,
-                        language="ja" if pref else "zh-TW")
-                except (maps_client.MapsError, maps_client.MapsUnconfigured):
-                    continue
-                collect(more.get("places"), WIDE_WALK_M)
+            # OSM 路徑已經用座標 viewbox 抓完附近所有餐廳，換字只會查到同一批，略過以保極速。
+            if found.get("source") != "osm":
+                for fallback in _fallback_queries(anchor, gap.get("area"),
+                                                  want["slot"], preferences,
+                                                  japanese=bool(pref)):
+                    if len(picks) >= MIN_OPTIONS:
+                        break
+                    if fallback == query:
+                        continue
+                    calls += 1
+                    extra_query = fallback
+                    try:
+                        more = maps_places.search(
+                            fallback, limit=SEARCH_LIMIT, trip_id=trip_id,
+                            bias=meal_bias,
+                            language="ja" if pref else "zh-TW")
+                    except (maps_client.MapsError, maps_client.MapsUnconfigured):
+                        continue
+                    collect(more.get("places"), WIDE_WALK_M)
+
+            # 順手併入附近 2.2 公里內的米其林必比登／星級名店（離線 CSV，零網路成本），
+            # 並寫入快取讓使用者可以直接一鍵加入行程。
+            try:
+                city_code = restaurant_guides.resolve_city_code(trip_dest)
+                if city_code and anchor.get("lat") is not None and anchor.get("lon") is not None:
+                    for g in restaurant_guides.get_michelin_guides(city_code):
+                        glat, glon = g.get("lat"), g.get("lon")
+                        if glat is None or glon is None:
+                            continue
+                        dist = cities.distance_m(anchor["lat"], anchor["lon"], glat, glon)
+                        if dist > WIDE_WALK_M * 1.6:
+                            continue
+                        gpid = f"osm:guide:{g['id']}"
+                        if gpid in seen_ids:
+                            continue
+                        g_cuisine_key = str(g.get("cuisine") or "").strip()
+                        g_award = str(g.get("award") or "米其林推薦").strip()
+                        g_type = _GUIDE_CUISINE_ZH.get(g_cuisine_key) or "餐廳"
+                        g_price_hint = _GUIDE_PRICE_HINT.get((g_cuisine_key, g_award))
+                        g_place = {
+                            "place_id": gpid,
+                            "name": g.get("name_local") or g.get("name"),
+                            "address": None,
+                            "lat": float(glat),
+                            "lon": float(glon),
+                            "rating": None,
+                            "review_count": None,
+                            "primary_type": g_type,
+                            "types": ["restaurant", "food", "point_of_interest", "establishment"],
+                            "place_like": True,
+                            "hours_json": None,
+                            "website": g.get("url"),
+                            "phone": None,
+                            "price_level": None,
+                            "summary": None,
+                            "photo": None,
+                            "source": "osm",
+                        }
+                        maps_places.cache_summary(g_place, language="ja" if pref else "zh-TW")
+                        seen_ids.add(gpid)
+                        g_card = _card(g_place, _walk(anchor, g_place, next_stop=next_stop))
+                        if g_price_hint:
+                            g_card["price_hint"] = g_price_hint
+                        picks.append(g_card)
+            except Exception:
+                pass
 
             # 食べログ：掛分數與特色到候選上，同時拿回這一區的高分榜。
             # **它是加分項，不是相依** —— 掛掉就當沒有這件事（`enrich` 回空）。
-            #
-            # 縣別**逐日算**，不是整趟一次：京都的行程有神戶、奈良、大阪的一日遊，
-            # 而那幾天不在京都府。用整趟的縣去查，神戶那天會拿到一份大阪市的名單 ——
-            # 它看起來跟對的一模一樣，但那些店在另一個縣（實測就是這樣，見
-            # `tabelog.find_area` 的註解：湊錯區比湊不到更糟）。
             day_pref = tabelog.prefecture_of(gap.get("area")) or pref
             marks = {"matched": 0, "area": None, "top": []}
             if day_pref:
@@ -441,9 +865,37 @@ def options(trip_id: str, *, day_index: int | None = None, slot: str | None = No
                     marks = tabelog.enrich(picks, day_pref, gap.get("area"))
                 except Exception:
                     marks = {"matched": 0, "area": None, "top": []}
+
+            # 米其林必比登 & CatchTable 指南比對（全地區離線／快取可用）
+            guide_info = {"city_code": None, "matched": 0, "michelin": [], "catchtable": [], "signature_dishes": []}
+            try:
+                guide_info = restaurant_guides.enrich_candidates(
+                    picks, trip_dest, area_name=gap.get("area"))
+            except Exception:
+                pass
+
             for pick_row in picks:                     # 分數要在 enrich 之後重算
+                cuisine = _infer_cuisine(pick_row)
+                pick_row["cuisine"] = cuisine
+                div_penalty, div_note = _diversity_penalty(cuisine, gap["day_index"], cuisines_by_day)
+                pick_row["diversity_penalty"] = div_penalty
+                if div_note:
+                    pick_row["diversity_note"] = div_note
+                sig = restaurant_guides.match_signature_dish(
+                    pick_row, trip_dest, area_name=gap.get("area"))
+                if sig:
+                    pick_row["signature_match"] = sig
+                div = _divergence(pick_row)
+                if div:
+                    pick_row["divergence"] = div
+                meta = _booking_metadata(pick_row)
+                pick_row.update(meta)
                 pick_row["score"] = round(_score(pick_row, pick_row["walk"]), 3)
             picks.sort(key=lambda p: (-p["score"], p["name"] or ""))
+
+            # 若這一天尚未排定該餐，將首選菜系先記進跨日多樣性集合，避免連兩天推同一菜系
+            if picks and picks[0].get("cuisine"):
+                cuisines_by_day.setdefault(gap["day_index"], set()).add(picks[0]["cuisine"])
 
             # 榜單與候選卡上的日文（類別、車站、那句特色）翻成中文。
             # **只翻真的會顯示出來的那幾家**，一次呼叫翻整批；翻過的店存起來，
@@ -455,6 +907,47 @@ def options(trip_id: str, *, day_index: int | None = None, slot: str | None = No
                     llm_json=itinerary_agent._llm_json)
             except Exception:  # noqa: BLE001 - 翻譯掛掉不能擋住找餐廳
                 pass
+            top_candidates = picks[:max(MIN_OPTIONS, limit)]
+            city_hint = (
+                plan["trip"].get("city_name")
+                or plan["trip"].get("destination_label")
+                or str(trip_dest or "")
+            ).strip()
+            for cand in top_candidates:
+                _enrich_card_presentation(cand, slot=want["slot"], city_hint=city_hint)
+            for tb_row in shown:
+                if isinstance(tb_row, dict) and not tb_row.get("photo") and not travel_research._is_test_mode():
+                    tb_row["photo"] = travel_research.build_photo_thumb_url(
+                        f"{city_hint} {tb_row.get('name') or ''} {tb_row.get('genre_zh') or tb_row.get('genre') or '美食'}".strip()
+                    )
+
+            # 單餐精選查詢（點擊某天「找餐廳建議」）時，預設同步爬網路攻略文章與 YouTube，
+            # 讓使用者不必另外切頁就能直接看到部落客／YT 推薦的照片、必點餐點、價位與出處！
+            research_data = None
+            if include_research and day_index is not None and slot is not None and not travel_research._is_test_mode():
+                try:
+                    area_hint = (gap.get("area") or anchor.get("name") or "").strip()
+                    res_q = " ".join(p for p in (meal["label"], preferences.strip()) if p).strip()
+                    research_data = travel_research.research_places(
+                        trip_id=trip_id,
+                        area=area_hint,
+                        day_index=gap["day_index"],
+                        query=res_q,
+                        category="food",
+                        max_web=3,
+                        max_youtube=2,
+                    )
+                except Exception:
+                    research_data = None
+
+            booking_alerts = [
+                {
+                    "name": c["name"],
+                    "place_id": c.get("place_id"),
+                    **c["booking_alert"],
+                }
+                for c in top_candidates if c.get("booking_alert")
+            ]
             out.append({
                 "tabelog": {
                     "area": marks.get("area"),
@@ -466,19 +959,35 @@ def options(trip_id: str, *, day_index: int | None = None, slot: str | None = No
                     # 「這一區還有更好的，只是很貴」，那是他自己的決定。
                     "priced_out": _priced_out(marks.get("top") or [], want["slot"]),
                 },
+                "guides": guide_info,
+                "research": (
+                    {
+                        "topic": research_data.get("topic"),
+                        "overview": research_data.get("overview"),
+                        "spots": (research_data.get("spots") or [])[:12],
+                        "web_sources": research_data.get("web_sources") or [],
+                        "youtube_sources": research_data.get("youtube_sources") or [],
+                        "cached": bool(research_data.get("cached")),
+                    }
+                    if isinstance(research_data, dict) and (research_data.get("spots") or [])
+                    else None
+                ),
                 "day_index": gap["day_index"],
                 "date": gap.get("date"),
                 "slot": want["slot"],
                 "label": meal["label"],
                 "area": gap.get("area"),
                 "anchor": {"name": anchor.get("name")},
+                "next_stop": {"name": next_stop.get("name")} if next_stop else None,
                 "query": query,
                 "dwell_min": meal["hold"],
+                "filtered_closed": len(filtered_closed_ids),
+                "booking_alerts": booking_alerts,
                 # 現在排的是哪一家（有的話）。它不是「答案」，是**其中一個選項** ——
                 # 畫面上它跟其他家並排，只是多一個「目前」的標記。
                 "current": next((c for c in (day["items"] or [])
                                  if c.get("meal_slot") == want["slot"]), None),
-                "candidates": picks[:max(MIN_OPTIONS, limit)],
+                "candidates": top_candidates,
                 # 怎麼湊到這些的，要講。一家走 22 分鐘的店跟一家走 5 分鐘的店
                 # 並排時，使用者有權知道為什麼那一家會在名單上。
                 "widened": widened,
@@ -493,9 +1002,9 @@ def options(trip_id: str, *, day_index: int | None = None, slot: str | None = No
     return {"meals": out, "budget_used": calls, "prefecture": pref,
             "basis": ("評分、評論數、價位、類型與介紹是 Google 的資料，"
                       "食べログ 的分數、類別、預算與那句特色是食べログ 上寫的；"
-                      "走路時間是直線距離換算的估算值。"
-                      "排序：食べログ 有分數的優先（3.5 分就是當地前 5%），"
-                      "其餘用評論數加權的 Google 評分，再扣走路時間。")}
+                      "走路時間與順路繞路是直線距離換算的估算值。"
+                      "排序：先依營業時間與最後點餐過濾，再結合食べログ、米其林／CatchTable、"
+                      "評論數加權 Google 評分、城市名物、多日菜系多樣性與順路繞路成本。")}
 
 
 # ---------- 食べログ詳情的中文層 ----------
@@ -828,7 +1337,51 @@ def pick(trip_id: str, day_index: int, slot: str, place_id: str | None = None,
     # 所以不動其他項目的相對順序，只把新的這一筆放進它該在的那一格。
     _slot_into_place(trip_id, day_index, created["id"], slot)
     day = itinerary.schedule_day(trip_id, day_index, optimise=False)
-    return {"added": created, "day": day}
+    enriched_place = dict(place)
+    try:
+        plan_now = itinerary.plan(trip_id)
+        trip_dest = (plan_now or {}).get("trip", {}).get("destination")
+        restaurant_guides.enrich_candidates([enriched_place], trip_dest)
+    except Exception:
+        pass
+    booking_meta = _booking_metadata(enriched_place)
+    return {
+        "added": created,
+        "day": day,
+        "booking_difficulty": booking_meta["booking_difficulty"],
+        "queue_estimate_min": booking_meta["queue_estimate_min"],
+        "booking_alert": booking_meta["booking_alert"],
+    }
+
+
+def booking_alerts_for_trip(trip_id: str) -> list[dict]:
+    """掃描整趟已排餐飲項目，回傳需要提前訂位或排隊提醒的結構化清單（供 preflight／UI 用）。"""
+    plan = itinerary.plan(trip_id)
+    if not plan:
+        return []
+    trip_dest = plan["trip"].get("destination") or plan["trip"].get("city_code")
+    alerts: list[dict] = []
+    for day in plan.get("days") or []:
+        area_name = (day.get("area") or {}).get("name")
+        for item in day.get("items") or []:
+            if item.get("kind") != "food":
+                continue
+            probe = dict(item)
+            try:
+                restaurant_guides.enrich_candidates([probe], trip_dest, area_name=area_name)
+            except Exception:
+                pass
+            meta = _booking_metadata(probe)
+            if meta.get("booking_alert"):
+                alerts.append({
+                    "day_index": day["day_index"],
+                    "date": day.get("date"),
+                    "slot": item.get("meal_slot"),
+                    "name": item.get("name"),
+                    "place_id": item.get("place_id"),
+                    **meta["booking_alert"],
+                })
+    return alerts
 
 
 def _slot_into_place(trip_id: str, day_index: int, item_id: int, slot: str) -> None:

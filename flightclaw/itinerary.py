@@ -694,7 +694,7 @@ def _leg_table(nodes: list[tuple], trip_id: str | None) -> tuple[dict, list[str]
                 "distance_meters": int(hit.get("distance_meters") or 0),
                 "duration_text": _spoken_duration(minutes),
                 "distance_text": _spoken_distance(hit.get("distance_meters")),
-                "basis": "google",
+                "basis": hit.get("basis") or "google",
                 "minutes": minutes,
             }
         else:
@@ -747,6 +747,12 @@ def _display(row: ItineraryItem) -> dict:
     except (ValueError, TypeError):
         return {}
     photo = payload.get("photo") or {}
+    raw_type = payload.get("primary_type")
+    try:
+        from .maps import osm as _osm
+    except ImportError:
+        from maps import osm as _osm
+    clean_type = _osm.humanize_primary_type(raw_type) if raw_type else None
     return {
         "photo_name": photo.get("name"),
         "photo_attribution": photo.get("attribution"),
@@ -754,7 +760,7 @@ def _display(row: ItineraryItem) -> dict:
         "rating": payload.get("rating"),
         "review_count": payload.get("review_count"),
         "summary": payload.get("summary"),
-        "primary_type": payload.get("primary_type"),
+        "primary_type": clean_type,
         "website": payload.get("website"),
         "phone": payload.get("phone"),
         "price_level": payload.get("price_level"),
@@ -1498,6 +1504,7 @@ def _basis_note(days: list[dict]) -> str:
     kinds = {d["totals"].get("basis") for d in days}
     kinds.discard(None)
     google = "google" in kinds or "mixed" in kinds
+    osm_used = "osm" in kinds
     estimated = "estimated" in kinds or "mixed" in kinds
     if not kinds:
         return "還沒有算過移動時間。"
@@ -1506,6 +1513,9 @@ def _basis_note(days: list[dict]) -> str:
         # 純文字，不用 markdown：展示模式走 escapeHtml，星號會原樣印在畫面上。
         parts.append("移動時間來自 Google 路線。這個連線拿不到大眾運輸，"
                      "走不到的距離給的是開車時間 —— 實際搭車通常更久。")
+    if osm_used:
+        parts.append("移動時間來自 OpenStreetMap (OSRM) 免費路線計算。"
+                     "較遠的路段為開車時間 —— 實際搭車通常更久。")
     if estimated:
         parts.append("標了 ~ 的路段是直線距離換算的估算值，不是實際路線 —— "
                      "它分得出「走得到」和「要搭車」，但不知道中間有沒有隔一條河。")
@@ -1513,7 +1523,7 @@ def _basis_note(days: list[dict]) -> str:
 
 
 def _basis_of(placed: list[dict]) -> str | None:
-    """整天的資料來源：google / estimated / mixed。
+    """整天的資料來源：google / osm / estimated / mixed。
 
     混用要講出來。一天裡三段是 Google 查的、一段是估的，說成「Google 算的」會讓
     使用者對那個估出來的數字產生它撐不起的信心。
@@ -1524,6 +1534,8 @@ def _basis_of(placed: list[dict]) -> str | None:
         return None
     if kinds == {"google"}:
         return "google"
+    if kinds == {"osm"}:
+        return "osm"
     if kinds == {"estimated"}:
         return "estimated"
     return "mixed"
@@ -1641,6 +1653,8 @@ def plan(trip_id: str) -> dict | None:
                 "destination": trip.destination, "city_code": trip.city_code,
                 "depart_date": trip.depart_date, "return_date": trip.return_date,
                 "adults": trip.adults,
+                "trip_type": getattr(trip, "trip_type", None) or "roundtrip",
+                "open_jaw_return_origin": getattr(trip, "open_jaw_return_origin", None),
             },
             "days": days,
             "candidates": candidates,
@@ -1955,3 +1969,121 @@ def trace_day(trip_id: str, day_index: int) -> dict:
             failed.append(f"{a['name']} → {b['name']}：查不到路線")
     return {"traced": traced, "calls": calls, "failed": failed,
             "map": map_data(trip_id)}
+
+
+def diff_preview(trip_id: str, target_seq: int | None = None, *,
+                 day_index: int | None = None) -> dict:
+    """Preview changes before reverting to a version or regenerating day(s) (P0-7)."""
+    current = plan(trip_id)
+    if current is None:
+        return {"error": "找不到這趟旅程"}
+
+    target_days = (
+        [d for d in current["days"] if d["day_index"] == int(day_index)]
+        if day_index is not None
+        else list(current["days"])
+    )
+    if day_index is not None and not target_days:
+        return {"error": f"沒有 Day {day_index}"}
+
+    if target_seq is not None:
+        try:
+            from . import itinerary_versions
+        except ImportError:
+            import itinerary_versions
+        version = itinerary_versions.get_version(trip_id, int(target_seq))
+        if version is None:
+            return {"error": f"找不到版本 #{target_seq}"}
+        snap = version.get("snapshot") or {}
+        snap_items = [
+            i for i in (snap.get("items") or [])
+            if i.get("status") != DROPPED and (day_index is None or i.get("day_index") == int(day_index))
+        ]
+        cur_items = []
+        for d in target_days:
+            cur_items.extend(d.get("items") or [])
+            cur_items.extend(d.get("overflow") or [])
+        if day_index is None:
+            cur_items.extend(current.get("candidates") or [])
+
+        cur_by_id = {i["id"]: i for i in cur_items}
+        snap_by_id = {i["id"]: i for i in snap_items}
+
+        will_remove = [
+            {"id": i["id"], "name": i["name"], "day_index": i.get("day_index")}
+            for iid, i in cur_by_id.items() if iid not in snap_by_id
+        ]
+        will_restore = [
+            {"id": i["id"], "name": i["name"], "day_index": i.get("day_index")}
+            for iid, i in snap_by_id.items() if iid not in cur_by_id
+        ]
+        will_keep = [
+            {"id": i["id"], "name": i["name"], "day_index": i.get("day_index")}
+            for iid, i in cur_by_id.items() if iid in snap_by_id
+        ]
+        return {
+            "trip_id": trip_id,
+            "mode": "revert",
+            "target_seq": int(target_seq),
+            "day_index": day_index,
+            "version_message": version.get("message"),
+            "will_remove": will_remove,
+            "will_restore": will_restore,
+            "will_keep": will_keep,
+            "estimated_api_calls": {"llm": 0, "places": 0, "routes": 0, "total": 0},
+            "estimated_cost_twd": 0.0,
+            "summary": (
+                f"還原至版本 #{target_seq}：將移除 {len(will_remove)} 項、恢復 {len(will_restore)} 項、"
+                f"保留 {len(will_keep)} 項（0 次外部 API 呼叫）。"
+            ),
+        }
+
+    # Regeneration preview (overwrite unlocked items on target_days)
+    days_diff = []
+    est_places = 0
+    for d in target_days:
+        all_stops = list(d.get("items") or []) + list(d.get("overflow") or [])
+        keep = [{"id": i["id"], "name": i["name"]} for i in all_stops if i.get("locked")]
+        replace = [{"id": i["id"], "name": i["name"]} for i in all_stops if not i.get("locked")]
+        budget = day_budget(
+            d.get("window_start"), d.get("window_end"),
+            one_way_min=((d.get("area") or {}).get("one_way_min") or 0),
+            pace=d.get("pace"),
+        )
+        want_stops = budget["suggested_stops"] + len(budget["meals"])
+        est_places += max(1, want_stops)
+        days_diff.append({
+            "day_index": d["day_index"],
+            "date": d.get("date"),
+            "will_keep": keep,
+            "will_replace": replace,
+            "target_stops": budget["suggested_stops"],
+            "target_meals": len(budget["meals"]),
+        })
+    est_llm = len(target_days) + (0 if day_index is not None else 1)
+    est_routes = len(target_days)
+    total_calls = est_llm + est_places + est_routes
+    # Rough deterministic API cost estimate in TWD (~0.5 TWD per Google call, ~0.1 TWD per LLM call)
+    est_cost_twd = round(est_places * 0.55 + est_routes * 0.35 + est_llm * 0.15, 1)
+    total_replace = sum(len(d["will_replace"]) for d in days_diff)
+    total_keep = sum(len(d["will_keep"]) for d in days_diff)
+    return {
+        "trip_id": trip_id,
+        "mode": "regenerate",
+        "day_index": day_index,
+        "days": days_diff,
+        "will_keep_count": total_keep,
+        "will_replace_count": total_replace,
+        "estimated_api_calls": {
+            "llm": est_llm,
+            "places": est_places,
+            "routes": est_routes,
+            "total": total_calls,
+        },
+        "estimated_cost_twd": est_cost_twd,
+        "summary": (
+            f"預覽重排 {len(target_days)} 天：保留 {total_keep} 個釘選項目、"
+            f"替換 {total_replace} 個未釘選項目；預估 {est_places} 次地點搜尋 ＋ "
+            f"{est_routes} 次路線矩陣（約 NT${est_cost_twd}）。"
+        ),
+    }

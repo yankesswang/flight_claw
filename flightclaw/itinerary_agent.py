@@ -54,7 +54,10 @@ import urllib.error
 import urllib.request
 
 try:
-    from . import agent, cities, itinerary, itinerary_areas, settings, trips, web_enrich
+    from . import (
+        agent, cities, itinerary, itinerary_areas, itinerary_versions, settings,
+        trip_bookings, trips, web_enrich,
+    )
     from .maps import client as maps_client
     from .maps import places as maps_places
     from .maps import routes as maps_routes
@@ -63,7 +66,9 @@ except ImportError:  # loaded via sys.path, which is how every entry point runs
     import cities
     import itinerary
     import itinerary_areas
+    import itinerary_versions
     import settings
+    import trip_bookings
     import trips
     import web_enrich
     from maps import client as maps_client
@@ -94,6 +99,16 @@ SEARCH_BUDGET = 150
 # 2026-08-28 那趟大阪就是這樣跑完 300 次的：每一次都查無，每一次都照樣扣預算，
 # 兩輪各燒滿 150 次，最後寫下「排好 0 個地方」然後標成成功。
 EMPTY_STREAK_MAX = 8
+ERROR_STREAK_MAX = 3
+_FATAL_MAPS_TOKENS = (
+    "quota exceeded",
+    "resource_exhausted",
+    "http 429",
+    "billing",
+    "api_key_invalid",
+    "permission_denied",
+    "request_denied",
+)
 # 落地之後多久才真的開始玩／起飛前多久要離開市區。這兩個數字讓抵達日與回程日
 # 的時間窗變成算得出來的東西，而不是 prompt 裡一句「排少一點」。
 AIRPORT_IN_MIN = 120
@@ -120,7 +135,7 @@ class GenerateError(RuntimeError):
 
 
 def _abort_if_searches_broken(calls: "_Budget") -> None:
-    """連續回空到某個數字就把整輪停掉，並且**講出這是搜尋壞了不是查無**。
+    """連續回空或 Google Maps 回報配額／權限／連續錯誤時立刻中止，避免白跑上百次查詢。
 
     停下來會丟掉還沒排的那幾天，而那正是要的：繼續跑的代價是把預算燒完、
     再交出一份空行程 —— 已經寫進 DB 的那幾天照樣留著（行程是文件，
@@ -128,6 +143,17 @@ def _abort_if_searches_broken(calls: "_Budget") -> None:
     """
     if not calls.searches_broken:
         return
+    if calls.fatal_error:
+        raise GenerateError(
+            f"Google Maps 地點查詢中斷（{calls.fatal_error}）—— "
+            "這不是景點查無，而是 Google Maps / Composio 配額或權限異常。"
+            "請檢查 Composio 的 google_maps 連線帳號與 Google Cloud Places API 配額後再試；"
+            "已經排進去的那幾天留著。")
+    if calls.error_streak >= ERROR_STREAK_MAX:
+        raise GenerateError(
+            f"連續 {calls.error_streak} 次呼叫 Google Maps 失敗（{calls.last_error}）—— "
+            "先看「地圖狀態」（/api/maps/status）與 Composio 連線帳號，修好再排；"
+            "已經排進去的那幾天留著。")
     raise GenerateError(
         f"連續 {calls.streak} 次地點搜尋都回空（這一輪 {calls.spent} 次裡有 "
         f"{calls.empty} 次沒有結果）—— 這不是「這幾個地方查無」，是搜尋那一層壞了。"
@@ -229,7 +255,8 @@ _SYSTEM_PLACES = """你是幫人排當地行程的助理。你的工作**只有�
              "dwell_min": 90, "why": "..."}]}]}"""
 
 
-def _areas_brief(trip: dict, day_rows: list[dict], preferences: str, pace: str) -> str:
+def _areas_brief(trip: dict, day_rows: list[dict], preferences: str, pace: str,
+                 multi_bases: list[str] | None = None) -> str:
     city = trip.get("city_name") or trip.get("destination_label") or trip["destination"]
     lines = [
         f"基地城市：{city}",
@@ -238,10 +265,19 @@ def _areas_brief(trip: dict, day_rows: list[dict], preferences: str, pace: str) 
         f"人數：{trip.get('adults') or 2} 人",
         f"節奏：{itinerary.pace_conf(pace)['label']}",
         "",
-        f"這趟有 {len(day_rows)} 天都住在同一個基地。"
-        f"請給至少 {max(3, min(len(day_rows), 8))} 個分區，"
-        f"以及至少 {max(2, len(day_rows) // 3)} 個當日來回的候選地。",
     ]
+    if multi_bases and len(multi_bases) >= 2:
+        lines.append(
+            f"這趟是多城市／換住宿行程，會經過：{' → '.join(multi_bases)}。"
+            f"請給至少 {max(3, min(len(day_rows), 8))} 個分區，"
+            f"以及至少 {max(2, len(day_rows) // 3)} 個當日來回的候選地。"
+        )
+    else:
+        lines.append(
+            f"這趟有 {len(day_rows)} 天都住在同一個基地。"
+            f"請給至少 {max(3, min(len(day_rows), 8))} 個分區，"
+            f"以及至少 {max(2, len(day_rows) // 3)} 個當日來回的候選地。"
+        )
     if preferences.strip():
         lines += ["", f"使用者的偏好與要求：{preferences.strip()}"]
     return "\n".join(lines)
@@ -255,10 +291,12 @@ def _places_brief(trip: dict, plans: list[dict], preferences: str,
         area = plan["area"]
         budget = plan["budget"]
         weekday = f"（{plan['weekday_zh']}）" if plan.get("weekday_zh") else ""
-        where = area.get("name") or city
-        kind = "當日來回" if plan["kind"] == "excursion" else "市區分區"
+        day_city = area.get("base_name") or city
+        where = area.get("name") or day_city
+        kind = "當日來回" if plan["kind"] == "excursion" else ("移動日" if plan.get("transfer_day") else "市區分區")
         meals = "、".join(m["label"] for m in budget["meals"]) or "不用排餐"
         line = (f"第 {plan['day_index']} 天 {plan.get('date')}{weekday}"
+                f"｜城市：{day_city}"
                 f"｜區域：{where}（{kind}）"
                 f"｜現地可用 {budget['on_site_min']} 分鐘（已扣掉車程與吃飯）"
                 f"｜需要 {budget['suggested_stops']} 個景點"
@@ -283,14 +321,56 @@ def _places_brief(trip: dict, plans: list[dict], preferences: str,
 
 # ---------- 基地與樞紐 ----------
 
-def _base_point(trip: dict, plan: dict) -> dict | None:
-    """這趟旅程的基地在哪。車程、遠不遠、回不回得去，全部從這一點算。
+def _city_base_for_code(code: str | None) -> dict | None:
+    if not code:
+        return None
+    up = str(code).strip().upper()
+    candidates = [up]
+    mapped = cities.for_airport(up)
+    if mapped:
+        candidates.append(mapped)
+    candidates.extend(cities.resolve(code))
+    for c in candidates:
+        coords = cities.coords_of(c)
+        if coords:
+            return {
+                "name": f"{cities.name(c) or c}市中心",
+                "city_code": c,
+                "lat": coords[0],
+                "lon": coords[1],
+                "source": "city",
+            }
+    return None
 
-    順序是「越確定的越先用」：住宿 → 城市座標 → 目的地字面查一次。
-    **查不到就回 None 而不是猜一個** —— 猜錯基地會讓整趟的車程全部錯，而畫面上
-    完全看不出來（每一天都有時間、每一段都有分鐘數）。
+
+def _base_point(trip: dict, plan: dict, day_index: int | None = None) -> dict | None:
+    """這趟旅程（或指定天數）的基地在哪。車程、遠不遠、回不回得去，全部從這一點算。
+
+    支援多城市與不同點進出（P1-1）：給 `day_index` 時會優先使用該天住宿錨點或
+    `multi_city` 分段城市座標；查不到才回退主旅程城市，絕不猜一個座標。
     """
-    for day in plan["days"]:
+    days = plan.get("days") or []
+    if day_index is not None:
+        target_day = next((d for d in days if d["day_index"] == int(day_index)), None)
+        if target_day is not None:
+            anchor = target_day.get("anchor") or {}
+            if anchor.get("lat") is not None and anchor.get("lon") is not None:
+                return {
+                    "name": anchor.get("name") or "住宿",
+                    "lat": anchor["lat"],
+                    "lon": anchor["lon"],
+                    "source": anchor.get("kind") or "stay",
+                    "city_code": (target_day.get("area") or {}).get("city_code") or trip.get("city_code"),
+                }
+            # Multi-city / open-jaw segment city for this specific day
+            trip_stays = trip_bookings.stays(trip["id"]) if trip.get("id") else []
+            day_city = trip_bookings.city_for_day(trip, target_day, trip_stays=trip_stays)
+            if day_city:
+                city_base = _city_base_for_code(day_city)
+                if city_base is not None:
+                    return city_base
+
+    for day in days:
         anchor = day.get("anchor") or {}
         if anchor.get("lat") is not None and anchor.get("lon") is not None:
             return {"name": anchor.get("name") or "住宿", "lat": anchor["lat"],
@@ -299,6 +379,7 @@ def _base_point(trip: dict, plan: dict) -> dict | None:
         coords = cities.coords_of(code) if code else None
         if coords:
             return {"name": f"{cities.name(code) or code}市中心",
+                    "city_code": code,
                     "lat": coords[0], "lon": coords[1], "source": "city"}
     label = (trip.get("city_name") or trip.get("destination_label")
              or trip.get("destination"))
@@ -307,6 +388,7 @@ def _base_point(trip: dict, plan: dict) -> dict | None:
             coords = cities.coords_of(resolved)
             if coords:
                 return {"name": f"{cities.name(resolved) or resolved}市中心",
+                        "city_code": resolved,
                         "lat": coords[0], "lon": coords[1], "source": "city"}
     if label:
         try:
@@ -318,6 +400,29 @@ def _base_point(trip: dict, plan: dict) -> dict | None:
             return {"name": hit["name"], "lat": hit["lat"], "lon": hit["lon"],
                     "source": "search"}
     return None
+
+
+def _base_points_by_day(trip: dict, plan: dict, fallback: dict | None) -> tuple[dict[int, dict], set[int]]:
+    """Resolve per-day base coordinates and detect multi-city / stay-change transfer days."""
+    by_day: dict[int, dict] = {}
+    transfer_days: set[int] = set()
+    prev_key = None
+    for day in plan.get("days") or []:
+        idx = day["day_index"]
+        day_base = _base_point(trip, plan, day_index=idx) or fallback
+        if day_base is not None:
+            by_day[idx] = day_base
+            cur_key = (
+                day_base.get("city_code") or day_base.get("name"),
+                round(day_base["lat"], 2),
+                round(day_base["lon"], 2),
+            )
+            if day.get("end_anchor") is not None:
+                transfer_days.add(idx)
+            elif prev_key is not None and cur_key != prev_key:
+                transfer_days.add(idx)
+            prev_key = cur_key
+    return by_day, transfer_days
 
 
 def _verify_areas(spots: list[dict], base: dict, trip_id: str,
@@ -341,10 +446,19 @@ def _verify_areas(spots: list[dict], base: dict, trip_id: str,
         name = str(spot.get("name") or "").strip()
         if not query:
             continue
+        base_bias = (
+            {"lat": base["lat"], "lon": base["lon"], "radius_m": 80000}
+            if base and base.get("lat") is not None and base.get("lon") is not None
+            else None
+        )
         try:
-            found = maps_places.search(query, limit=1, trip_id=trip_id)
+            found = maps_places.search(query, limit=1, bias=base_bias, trip_id=trip_id)
         except (maps_client.MapsError, maps_client.MapsUnconfigured) as exc:
+            if calls is not None:
+                calls.record_error(str(exc), fatal=isinstance(exc, maps_client.MapsUnconfigured))
             missing.append({**spot, "reason": f"查詢失敗：{exc}"})
+            if calls is not None and calls.searches_broken:
+                break
             continue
         hit = (found.get("places") or [None])[0]
         if hit is None or hit.get("lat") is None:
@@ -377,7 +491,7 @@ def _verify_areas(spots: list[dict], base: dict, trip_id: str,
         seconds = (cell or {}).get("duration_seconds")
         if seconds:
             spot["one_way_min"] = max(1, int(round(seconds / 60)))
-            spot["basis"] = "google"
+            spot["basis"] = (cell or {}).get("basis") or "google"
         else:
             leg = itinerary._estimate_leg(base["lat"], base["lon"],
                                           spot["hub"]["lat"], spot["hub"]["lon"])
@@ -499,10 +613,23 @@ def _generate(trip_id: str, plan: dict, trip: dict, *, pace: str, preferences: s
             "算不出這趟的基地位置（沒有住宿、城市座標也查不到），"
             "沒有基地就算不出車程 —— 先在行程裡加一個有座標的點或選好住宿。")
 
+    base_by_day, transfer_days = _base_points_by_day(trip, plan, base)
+    distinct_base_names: list[str] = []
+    for d in day_rows:
+        b = base_by_day.get(d["day_index"], base)
+        bname = b.get("name") or ""
+        if bname and bname not in distinct_base_names:
+            distinct_base_names.append(bname)
+    is_multi_base = len(distinct_base_names) >= 2
+
     calls = _Budget(search_budget)
 
     # ---- 第一段：整趟的形狀 ----
-    shape = _llm_json(_SYSTEM_AREAS, _areas_brief(trip, day_rows, preferences, pace))
+    shape = _llm_json(
+        _SYSTEM_AREAS,
+        _areas_brief(trip, day_rows, preferences, pace,
+                     multi_bases=distinct_base_names if is_multi_base else None),
+    )
     districts = [d for d in (shape.get("districts") or []) if d.get("name")]
     proposed = [e for e in (shape.get("excursions") or []) if e.get("name")]
     excursions, area_missing = ([], [])
@@ -525,7 +652,9 @@ def _generate(trip_id: str, plan: dict, trip: dict, *, pace: str, preferences: s
         arrival_cost_min=0 if any(c.get("window_start") for c in window_notes)
         else itinerary_areas.AIRPORT_DAY_COST_MIN,
         departure_cost_min=0 if any(c.get("window_end") for c in window_notes)
-        else itinerary_areas.AIRPORT_DAY_COST_MIN)
+        else itinerary_areas.AIRPORT_DAY_COST_MIN,
+        base_by_day=base_by_day if is_multi_base else None,
+        transfer_days=transfer_days if transfer_days else None)
 
     wanted = {d["day_index"] for d in targets}
     plans = [p for p in allocation["days"] if p["day_index"] in wanted]
@@ -547,13 +676,14 @@ def _generate(trip_id: str, plan: dict, trip: dict, *, pace: str, preferences: s
         # 一個寫著「京都市中心」的起點，跟一個寫著飯店名字的起點，使用者要分得出來 ——
         # 前者的車程會在他訂了住宿之後全部變一次。
         day_row = next((d for d in day_rows if d["day_index"] == entry["day_index"]), None)
+        day_base = base_by_day.get(entry["day_index"], base)
         if day_row and not day_row.get("anchor"):
             itinerary.set_anchor(
                 trip_id, entry["day_index"],
-                kind="city" if base["source"] != "stay" else "stay",
-                name=(base["name"] if base["source"] == "stay"
-                      else f"{base['name']}（暫定，還沒選住宿）"),
-                lat=base["lat"], lon=base["lon"])
+                kind="city" if day_base["source"] != "stay" else "stay",
+                name=(day_base["name"] if day_base["source"] == "stay"
+                      else f"{day_base['name']}（暫定，還沒選住宿）"),
+                lat=day_base["lat"], lon=day_base["lon"])
 
     # ---- 第二段：每一天挑地方 ----
     #
@@ -640,7 +770,7 @@ def _generate(trip_id: str, plan: dict, trip: dict, *, pace: str, preferences: s
                             f"正在向 Google 查「{asked}」的座標與營業時間")
                 outcome = _add_one(
                     trip_id, day_index, spot, calls,
-                    reference=_day_reference(entry, base),
+                    reference=_day_reference(entry, base_by_day.get(day_index, base)),
                     seen_place_ids=seen_place_ids, seen_names=seen_names)
                 _abort_if_searches_broken(calls)
                 if outcome.get("added"):
@@ -655,7 +785,7 @@ def _generate(trip_id: str, plan: dict, trip: dict, *, pace: str, preferences: s
         for entry in _repair_short_days(
                 trip_id, batch, placed, used_names, trip, preferences, calls,
                 day_index=batch[0]["day_index"],
-                references={e["day_index"]: _day_reference(e, base) for e in batch},
+                references={e["day_index"]: _day_reference(e, base_by_day.get(e["day_index"], base)) for e in batch},
                 seen_place_ids=seen_place_ids, seen_names=seen_names):
             if entry.get("added"):
                 added.append(entry["added"])
@@ -730,14 +860,19 @@ def _generate(trip_id: str, plan: dict, trip: dict, *, pace: str, preferences: s
     # 攔不住「零星地失敗、加起來全滅」；這一句是最後一道。
     failed_reason = None
     if not added and not meals_added:
-        why = (f"送了 {calls.spent} 次地點查詢，其中 {calls.empty} 次回空"
-               if calls.empty else
-               f"送了 {calls.spent} 次地點查詢，有結果但每一個都被排除")
-        failed_reason = (
-            f"這一輪 {len(targets)} 天一個地方都沒排進去（{why}）。"
-            + ("搜尋層很可能是壞的 —— 先看「地圖狀態」與 Composio 連線帳號。"
-               if calls.empty > calls.spent // 2
-               else "每一個被排除的理由在下面的 missing 裡。"))
+        if calls.errors:
+            detail = f"（{calls.last_error}）" if calls.last_error else ""
+            why = f"送了 {calls.spent} 次地點查詢，其中 {calls.errors} 次 Google Maps 回報錯誤{detail}"
+            hint = "先看「地圖狀態」（/api/maps/status）與 Composio 的 google_maps 連線帳號或 Google Cloud 配額。"
+        elif calls.empty:
+            why = f"送了 {calls.spent} 次地點查詢，其中 {calls.empty} 次回空"
+            hint = ("搜尋層很可能是壞的 —— 先看「地圖狀態」與 Composio 連線帳號。"
+                    if calls.empty > calls.spent // 2
+                    else "每一個被排除的理由在下面的 missing 裡。")
+        else:
+            why = f"送了 {calls.spent} 次地點查詢，有結果但每一個都被排除"
+            hint = "每一個被排除的理由在下面的 missing 裡。"
+        failed_reason = f"這一輪 {len(targets)} 天一個地方都沒排進去（{why}）。{hint}"
     # 標成 failed **但照樣回完整的結果**。丟 GenerateError 會變成 400，
     # 而那會把 `missing` 一起丟掉 —— 使用者最需要的正好是那一串理由。
     # 要的是「這次沒成」講得夠大聲，不是把證據一起收走。
@@ -771,6 +906,7 @@ def _generate(trip_id: str, plan: dict, trip: dict, *, pace: str, preferences: s
         # 送出去而什麼都沒拿回來的次數。跟 budget_used 分開 —— 前者是帳單，
         # 後者是收穫，而它們一樣高的時候代表的是壞掉，不是冷門。
         "search_empty": calls.empty,
+        "search_errors": calls.errors,
         "meals_added": meals_added,
         # 補不上的那幾餐要講出來 —— 使用者可以按「🍜 找餐廳」自己挑，
         # 前提是他知道還缺。
@@ -873,16 +1009,30 @@ class _Budget:
         self.spent = 0
         self.empty = 0        # 送出去、也被計費，但回來一個結果都沒有
         self.streak = 0       # 連續回空幾次 —— 這是「搜尋層壞了」的訊號
+        self.errors = 0       # Google Maps / Composio 直接回錯誤的次數
+        self.error_streak = 0
+        self.last_error = ""
+        self.fatal_error = ""
 
     def spend(self, n: int = 1) -> None:
         self.spent += n
 
     def record_hit(self) -> None:
         self.streak = 0
+        self.error_streak = 0
 
     def record_empty(self) -> None:
         self.empty += 1
         self.streak += 1
+        self.error_streak = 0
+
+    def record_error(self, message: str, *, fatal: bool = False) -> None:
+        self.errors += 1
+        self.error_streak += 1
+        self.last_error = str(message or "").strip()
+        lowered = self.last_error.lower()
+        if fatal or any(token in lowered for token in _FATAL_MAPS_TOKENS):
+            self.fatal_error = self.last_error
 
     @property
     def exhausted(self) -> bool:
@@ -890,7 +1040,9 @@ class _Budget:
 
     @property
     def searches_broken(self) -> bool:
-        return self.streak >= EMPTY_STREAK_MAX
+        return (bool(self.fatal_error)
+                or self.error_streak >= ERROR_STREAK_MAX
+                or self.streak >= EMPTY_STREAK_MAX)
 
 
 class _EnrichStreak:
@@ -937,9 +1089,16 @@ def _add_one(trip_id: str, day_index: int, spot: dict, calls: _Budget,
     if not query:
         return {}
     calls.spend()
+    bias = (
+        {"lat": reference["lat"], "lon": reference["lon"], "radius_m": 25000}
+        if reference and reference.get("lat") is not None and reference.get("lon") is not None
+        else None
+    )
     try:
-        found = maps_places.search(query, limit=1, expected_name=name, trip_id=trip_id)
+        found = maps_places.search(
+            query, limit=1, expected_name=name, bias=bias, trip_id=trip_id)
     except (maps_client.MapsError, maps_client.MapsUnconfigured) as exc:
+        calls.record_error(str(exc), fatal=isinstance(exc, maps_client.MapsUnconfigured))
         return {"missing": {"name": name or query, "reason": f"搜尋失敗：{exc}"}}
     hit = (found.get("places") or [None])[0]
     if hit is None:
@@ -986,6 +1145,12 @@ def _add_one(trip_id: str, day_index: int, spot: dict, calls: _Budget,
     meal_slot = meal_slot if meal_slot in itinerary.MEAL_SLOT_KEYS else None
     if meal_slot:
         kind = "food"
+    # OSM 餐廳提案必須真的屬於餐飲類別，避免把同名公司／政府機關排成午餐或晚餐。
+    if kind == "food" and hit.get("source") == "osm":
+        hit_types = {str(t).lower() for t in (hit.get("types") or [])}
+        if not (hit_types & {"restaurant", "food", "cafe", "bakery", "bar"}):
+            return {"missing": {"name": hit["name"],
+                                "reason": f"OSM 查到的「{hit['name']}」不是餐飲店家"}}
     created = itinerary.add_item(
         trip_id, hit["name"], day_index=day_index, kind=kind,
         dwell_min=spot.get("dwell_min"), meal_slot=meal_slot,
@@ -1173,3 +1338,180 @@ def meal_gaps(trip_id: str) -> list[dict]:
                 "missing": missing,
             })
     return gaps
+
+
+# ---------- 單日重新生成（P0-7：含 Diff 與 API 成本預覽） ----------
+
+def regenerate_day(
+    trip_id: str,
+    day_index: int,
+    *,
+    preferences: str = "",
+    places_per_day: int | None = None,
+    pace: str | None = None,
+    fill_meals: bool = True,
+    confirm: bool = False,
+    search_budget: int = 30,
+) -> dict:
+    """Regenerate a single day, returning diff + API cost preview when confirm=False."""
+    trip = trips.get(trip_id)
+    if trip is None:
+        raise GenerateError("找不到這趟旅程。")
+    itinerary.ensure_days(trip_id)
+    plan = itinerary.plan(trip_id)
+    target_day = next((d for d in plan["days"] if d["day_index"] == int(day_index)), None)
+    if target_day is None:
+        raise GenerateError(f"沒有 Day {day_index}")
+
+    preview = itinerary.diff_preview(trip_id, day_index=int(day_index))
+    if not confirm:
+        return {
+            "confirm_required": True,
+            "generated": False,
+            "trip_id": trip_id,
+            "day_index": int(day_index),
+            "diff_preview": preview,
+            "estimated_api_calls": preview.get("estimated_api_calls"),
+            "estimated_cost_twd": preview.get("estimated_cost_twd"),
+            "summary": preview.get("summary"),
+        }
+
+    if not maps_client.configured():
+        raise GenerateError("還沒設定 COMPOSIO_API_KEY，查不到地點。")
+
+    day_base = _base_point(trip, plan, day_index=int(day_index))
+    if day_base is None:
+        raise GenerateError("算不出這一天的基地位置，無法重排。")
+
+    eff_pace = pace if pace in itinerary.PACE else (target_day.get("pace") or itinerary.DEFAULT_PACE)
+    area = target_day.get("area") or {
+        "name": day_base["name"].removesuffix("市中心"),
+        "kind": "district",
+        "one_way_min": 0,
+        "source": "regenerate_day",
+    }
+    budget = itinerary.day_budget(
+        target_day.get("window_start"),
+        target_day.get("window_end"),
+        one_way_min=area.get("one_way_min") or 0,
+        pace=eff_pace,
+    )
+    if places_per_day:
+        budget["suggested_stops"] = max(1, min(int(places_per_day), itinerary.MAX_STOPS_PER_DAY))
+
+    entry = {
+        "day_index": int(day_index),
+        "date": target_day.get("date"),
+        "weekday_zh": target_day.get("weekday_zh"),
+        "kind": area.get("kind") or "district",
+        "area": area,
+        "budget": budget,
+        "reasons": [],
+    }
+
+    used_names: list[str] = []
+    seen_place_ids: set[str] = set()
+    seen_names: set[str] = set()
+    for d in plan["days"]:
+        for item in d["items"] + d["overflow"]:
+            if d["day_index"] == int(day_index) and not item.get("locked"):
+                continue
+            used_names.append(item["name"])
+            if item.get("place_id"):
+                seen_place_ids.add(item["place_id"])
+            if item.get("name"):
+                seen_names.add(item["name"].strip().casefold())
+
+    calls = _Budget(search_budget)
+    added, missing = [], []
+    with itinerary_versions.checkpoint(trip_id, "agent_generate"):
+        proposal = _llm_json(
+            _SYSTEM_PLACES,
+            _places_brief(trip, [entry], preferences, used_names),
+        )
+        returned = list(proposal.get("days") or [])
+        by_day = {}
+        for row in returned:
+            try:
+                by_day[int(row.get("day"))] = row
+            except (TypeError, ValueError):
+                continue
+        if returned and int(day_index) not in by_day:
+            by_day[int(day_index)] = returned[0]
+        proposal_day = by_day.get(int(day_index))
+        if not proposal_day:
+            return {
+                "generated": False,
+                "trip_id": trip_id,
+                "day_index": int(day_index),
+                "error": "模型沒有回傳這一天的建議，原有行程已保留。",
+                "plan": itinerary.plan(trip_id),
+            }
+
+        _clear_day(trip_id, int(day_index))
+        if pace and pace in itinerary.PACE:
+            itinerary.update_day(trip_id, int(day_index), pace=pace)
+        if not target_day.get("anchor"):
+            itinerary.set_anchor(
+                trip_id, int(day_index),
+                kind="city" if day_base["source"] != "stay" else "stay",
+                name=(day_base["name"] if day_base["source"] == "stay"
+                      else f"{day_base['name']}（暫定，還沒選住宿）"),
+                lat=day_base["lat"], lon=day_base["lon"],
+            )
+
+        limit = budget["suggested_stops"] + 1
+        wanted_meals = {m["slot"] for m in budget["meals"]}
+        picked = list((proposal_day.get("places") or [])[:limit])
+        for meal in (proposal_day.get("meals") or []):
+            slot = str(meal.get("slot") or "").strip()
+            if slot in wanted_meals:
+                picked.append({**meal, "kind": "food", "meal_slot": slot})
+                wanted_meals.discard(slot)
+
+        reference = _day_reference(entry, day_base)
+        for spot in picked:
+            if calls.exhausted:
+                break
+            outcome = _add_one(
+                trip_id, int(day_index), spot, calls,
+                reference=reference,
+                seen_place_ids=seen_place_ids,
+                seen_names=seen_names,
+            )
+            _abort_if_searches_broken(calls)
+            if outcome.get("added"):
+                added.append(outcome["added"])
+            elif outcome.get("missing"):
+                missing.append({"day": int(day_index), **outcome["missing"]})
+
+        itinerary.schedule_day(trip_id, int(day_index), optimise=True)
+
+        if fill_meals and not calls.exhausted:
+            try:
+                from . import itinerary_meals
+            except ImportError:
+                import itinerary_meals
+            day_gaps = [g for g in meal_gaps(trip_id) if g["day_index"] == int(day_index)]
+            if day_gaps:
+                calls.spend(len(day_gaps[0]["missing"]))
+                found = itinerary_meals.options(
+                    trip_id, day_index=int(day_index), limit=1, preferences=preferences,
+                )
+                for meal in found.get("meals") or []:
+                    if meal.get("candidates"):
+                        top = meal["candidates"][0]
+                        itinerary_meals.pick(trip_id, int(day_index), meal["slot"], top["place_id"])
+
+    return {
+        "generated": True,
+        "trip_id": trip_id,
+        "day_index": int(day_index),
+        "added": added,
+        "missing": missing,
+        "diff_preview": preview,
+        "budget_used": calls.spent,
+        "search_empty": calls.empty,
+        "search_errors": calls.errors,
+        "plan": itinerary.plan(trip_id),
+    }

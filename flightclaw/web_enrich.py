@@ -36,23 +36,34 @@ crawl4ai 的可行性研究（`docs/crawl4ai-scraping-research.md`）只驗證�
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+import json
+import os
+import re
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 try:
-    from . import settings, usage
+    from . import settings, source_health, usage
     from .database import get_session
     from .itinerary_models import WebPlaceTip
     from .scripts.env_config import env_str
     from .stays.http_util import HttpError, get_json
 except ImportError:  # loaded via sys.path, which is how every entry point runs
     import settings
+    import source_health
     import usage
     from database import get_session
     from itinerary_models import WebPlaceTip
-    from env_config import env_str
+    try:
+        from scripts.env_config import env_str
+    except ImportError:
+        from env_config import env_str
     from stays.http_util import HttpError, get_json
 
 try:
@@ -63,6 +74,8 @@ except ImportError:  # 還沒 `pip install crawl4ai` / 沒跑 `crawl4ai-setup`
 
 
 SERPAPI_BASE = "https://serpapi.com/search.json"
+TAVILY_BASE = "https://api.tavily.com/search"
+BRAVE_BASE = "https://api.search.brave.com/res/v1/web/search"
 # 同一個網域兩次抓取之間至少間隔這麼久 —— 別人的伺服器，不是我們的。
 # 研究文件 §2.4：Expedia 短時間內重複打同一網域會被限流。
 HOST_COOLDOWN_SECONDS = 3.0
@@ -121,6 +134,37 @@ _SYSTEM_WEB_SUMMARY = """你是幫忙整理旅遊資料的助理。你會收到�
 沒有用到的來源不要列進去。"""
 
 
+def _is_test_mode() -> bool:
+    return (os.environ.get("FLIGHTCLAW_TEST_MODE") or env_str("FLIGHTCLAW_TEST_MODE", "")).strip() == "1"
+
+
+def _is_local_url(url: str) -> bool:
+    if not url:
+        return False
+    try:
+        host = (urllib.parse.urlparse(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
+def _test_mode_blocked(url: str = "") -> bool:
+    if not _is_test_mode():
+        return False
+    if url and _is_local_url(url):
+        return False
+    return True
+
+
+def _run_async(coro):
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
+
+
 def enabled() -> bool:
     """總開關：使用者設定 + SERPAPI_API_KEY + crawl4ai 都要在，缺一個就靜靜不做事。"""
     if not _CRAWL4AI_AVAILABLE:
@@ -136,7 +180,11 @@ def _search_google(query: str, num: int = 5) -> list[dict]:
     這是通用 Google 搜尋，不是 Google Hotels，所以 `operation` 用新字串
     `"google_search"`，成本儀表板才拆得出兩種用途各花了多少。
     """
+    if _test_mode_blocked(SERPAPI_BASE):
+        return []
     key = env_str("SERPAPI_API_KEY")
+    if not key and not _is_local_url(SERPAPI_BASE):
+        return []
     params = {
         "engine": "google", "q": query, "num": num,
         "gl": env_str("SERPAPI_GL", "tw").lower(),
@@ -151,6 +199,85 @@ def _search_google(query: str, num: int = 5) -> list[dict]:
         raise
     usage.record("serpapi", "google_search", subject=query)
     return [r for r in (payload.get("organic_results") or []) if isinstance(r, dict)]
+
+
+def _post_json(url: str, payload: dict, headers: dict | None = None, timeout: int = 15) -> dict:
+    req_headers = {
+        "User-Agent": "flightclaw/1.0 (+web_search)",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        **(headers or {}),
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=req_headers,
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read() or b"{}")
+    except urllib.error.HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", "replace")[:400]
+        except Exception:  # noqa: BLE001
+            pass
+        cat = source_health.RATE_LIMITED if exc.code == 429 else (
+            source_health.CONNECTION if exc.code >= 500 else source_health.ERROR
+        )
+        raise HttpError(f"HTTP {exc.code}: {body}", cat, exc.code) from exc
+    except urllib.error.URLError as exc:
+        raise HttpError(str(exc.reason), source_health.CONNECTION) from exc
+    except (TimeoutError, OSError) as exc:
+        raise HttpError(str(exc), source_health.CONNECTION) from exc
+    except ValueError as exc:
+        raise HttpError(f"回應不是 JSON: {exc}", source_health.ERROR) from exc
+
+
+def _search_tavily(query: str, num: int = 5) -> list[dict]:
+    """Tavily web search adapter (`TAVILY_API_KEY`)."""
+    if _test_mode_blocked(TAVILY_BASE):
+        return []
+    key = env_str("TAVILY_API_KEY")
+    if not key and not _is_local_url(TAVILY_BASE):
+        return []
+    body = {
+        "api_key": key,
+        "query": query,
+        "max_results": max(1, min(int(num or 5), 10)),
+        "search_depth": "basic",
+        "include_answer": False,
+    }
+    try:
+        payload = _post_json(TAVILY_BASE, body)
+    except HttpError as exc:
+        usage.record("tavily", "web_search", subject=query, ok=False, error=str(exc)[:300])
+        raise
+    usage.record("tavily", "web_search", subject=query)
+    return [r for r in (payload.get("results") or []) if isinstance(r, dict)]
+
+
+def _search_brave(query: str, num: int = 5) -> list[dict]:
+    """Brave Search API adapter (`BRAVE_API_KEY`)."""
+    if _test_mode_blocked(BRAVE_BASE):
+        return []
+    key = env_str("BRAVE_API_KEY")
+    if not key and not _is_local_url(BRAVE_BASE):
+        return []
+    params = {
+        "q": query,
+        "count": max(1, min(int(num or 5), 10)),
+    }
+    headers = {"X-Subscription-Token": key}
+    try:
+        payload = get_json(BRAVE_BASE, params=params, headers=headers)
+    except HttpError as exc:
+        usage.record("brave", "web_search", subject=query, ok=False, error=str(exc)[:300])
+        raise
+    usage.record("brave", "web_search", subject=query)
+    web_obj = payload.get("web") if isinstance(payload, dict) else None
+    results = web_obj.get("results") if isinstance(web_obj, dict) else []
+    return [r for r in (results or []) if isinstance(r, dict)]
 
 
 _host_lock = threading.Lock()
@@ -193,6 +320,12 @@ async def _fetch_one(crawler, url: str, run_conf, sem: "asyncio.Semaphore") -> s
 
 async def _fetch_pages(urls: list[str]) -> dict[str, str]:
     """回傳 {url: markdown}。單一網址失敗就不出現在結果裡，不是例外。"""
+    if not _CRAWL4AI_AVAILABLE:
+        return {}
+    if _is_test_mode():
+        urls = [u for u in urls if _is_local_url(u)]
+        if not urls:
+            return {}
     browser_conf = BrowserConfig(
         headless=True, browser_type="chromium", enable_stealth=False, verbose=False)
     run_conf = CrawlerRunConfig(
@@ -308,7 +441,7 @@ def enrich_item(place_id: str | None, name: str, address: str | None,
         urls = [r["link"] for r in results if r.get("link")][:settings.web_enrich_max_pages()]
         if not urls:
             return None
-        pages = asyncio.run(_fetch_pages(urls))
+        pages = _run_async(_fetch_pages(urls))
         if not pages:
             return None
         summary = _summarize_tips(name, address, city_hint, pages, llm_json=llm_json)
@@ -318,3 +451,241 @@ def enrich_item(place_id: str | None, name: str, address: str | None,
         return summary
     except Exception:  # noqa: BLE001 - 補強是加分項，任何一層掛掉都不能拖垮行程產生
         return None
+
+
+# ---------- P0-4: Controlled Live Web Verification (search_travel_web) ----------
+
+_OFFICIAL_DOMAINS = (
+    # Official tourism & government
+    "jnto.go.jp", "japan.travel", "gotokyo.org", "kyoto.travel", "osaka-info.jp",
+    "visitkorea.or.kr", "visitseoul.net", "taiwan.net.tw", "tourismthailand.org",
+    "visitsingapore.com", "visitokinawa.jp",
+    # JR / Metro / Rail / Transit
+    "jreast.co.jp", "jr-central.co.jp", "westjr.co.jp", "jr-odekake.net",
+    "jrkyushu.co.jp", "jrhokkaido.co.jp", "jr-shikoku.co.jp",
+    "tokyometro.jp", "kotsu.metro.tokyo.jp", "osakametro.co.jp",
+    "nankai.co.jp", "keisei.co.jp", "odakyu.jp", "tobu.co.jp", "hankyu.co.jp",
+    "hanshin.co.jp", "keihan.co.jp", "kintetsu.co.jp", "meitetsu.co.jp",
+    "korail.com", "seoulmetro.co.kr", "thsrc.com.tw", "metro.taipei",
+    # Airlines & Airports
+    "jal.co.jp", "ana.co.jp", "evaair.com", "china-airlines.com",
+    "starlux-airlines.com", "flypeach.com", "tigerairtw.com",
+    "koreanair.com", "flyasiana.com", "cathaypacific.com", "singaporeair.com",
+    "narita-airport.jp", "tokyo-haneda.com", "kansai-airport.or.jp",
+    "taoyuan-airport.com", "airport.kr",
+)
+
+_TRUSTED_GUIDE_DOMAINS = (
+    "tabelog.com", "guide.michelin.com", "catchtable.net", "app.catchtable.co.kr",
+    "japan-guide.com", "jorudan.co.jp", "navitime.co.jp",
+    "timeout.com", "klook.com", "kkday.com",
+)
+
+
+def _domain_of(url: str) -> str:
+    host = _host_of(url)
+    if host.startswith("www."):
+        host = host[4:]
+    return host
+
+
+def _matches_domain(host: str, domains: tuple[str, ...]) -> bool:
+    for d in domains:
+        if host == d or host.endswith("." + d):
+            return True
+    return False
+
+
+def _authority_tier_and_score(url: str, published_at: str | None = None) -> tuple[str, int]:
+    host = _domain_of(url)
+    score = 20
+    tier = "general"
+    if (
+        host.endswith(".go.jp")
+        or host.endswith(".gov.tw")
+        or host.endswith(".gov")
+        or host.endswith(".gov.jp")
+        or _matches_domain(host, _OFFICIAL_DOMAINS)
+    ):
+        tier = "official"
+        score = 100
+    elif _matches_domain(host, _TRUSTED_GUIDE_DOMAINS):
+        tier = "trusted_guide"
+        score = 60
+
+    if published_at:
+        score += 5
+    return tier, score
+
+
+def _clean_excerpt(text: str, max_len: int = 450) -> str:
+    s = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(s) > max_len:
+        return s[: max_len - 1] + "…"
+    return s
+
+
+def _normalize_search_hit(raw: dict, provider: str) -> dict | None:
+    url = str(raw.get("url") or raw.get("link") or "").strip()
+    if not url or not url.startswith(("http://", "https://")):
+        return None
+    title = str(raw.get("title") or "").strip() or _domain_of(url)
+    snippet = str(
+        raw.get("snippet")
+        or raw.get("content")
+        or raw.get("description")
+        or ""
+    ).strip()
+    published_at = raw.get("published_at") or raw.get("published_date") or raw.get("date") or raw.get("page_age") or raw.get("age")
+    published_str = str(published_at).strip() if published_at else None
+    domain = _domain_of(url)
+    source = str(raw.get("source") or domain or provider).strip()
+    tier, score = _authority_tier_and_score(url, published_str)
+    return {
+        "title": title,
+        "url": url,
+        "snippet": _clean_excerpt(snippet, 500),
+        "published_at": published_str,
+        "source": source,
+        "domain": domain,
+        "authority_tier": tier,
+        "authority_score": score,
+        "provider": provider,
+    }
+
+
+def _web_search_providers() -> list[str]:
+    raw = env_str("FLIGHTCLAW_WEB_SEARCH_PROVIDERS", "tavily,brave,serpapi")
+    out = [p.strip().lower() for p in raw.split(",") if p.strip()]
+    return out or ["tavily", "brave", "serpapi"]
+
+
+def search_travel_web(query: str, max_results: int = 5) -> dict:
+    """Controlled live web verification for travel facts (P0-4).
+
+    Adapters: Tavily, Brave, SerpApi (each recording via `usage.record()`).
+    Ranks authoritative official/rail/airline/Tabelog domains higher, fetches
+    top page snippets via `crawl4ai` when available, and returns strict `_refs`
+    (`title`, `url`, `published_at`, `source`).
+    """
+    q = (query or "").strip()
+    if not q:
+        return {"error": "query 不可為空"}
+    limit = max(1, min(int(max_results or 5), 10))
+
+    raw_hits: list[tuple[str, dict]] = []
+    errors: list[str] = []
+    providers_used: list[str] = []
+
+    adapter_map = {
+        "tavily": _search_tavily,
+        "brave": _search_brave,
+        "serpapi": _search_google,
+        "google": _search_google,
+    }
+
+    for prov in _web_search_providers():
+        fn = adapter_map.get(prov)
+        if fn is None:
+            continue
+        try:
+            rows = fn(q, num=max(limit, 5))
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{prov}: {exc}")
+            continue
+        if rows:
+            providers_used.append(prov)
+            for row in rows:
+                if isinstance(row, dict):
+                    raw_hits.append((prov, row))
+            if len(raw_hits) >= limit * 2:
+                break
+
+    deduped: list[dict] = []
+    seen_urls: set[str] = set()
+    for idx, (prov, row) in enumerate(raw_hits):
+        norm = _normalize_search_hit(row, prov)
+        if norm is None or norm["url"] in seen_urls:
+            continue
+        seen_urls.add(norm["url"])
+        norm["_orig_idx"] = idx
+        deduped.append(norm)
+
+    # Deterministic authoritative domain ranking
+    deduped.sort(key=lambda r: (-r["authority_score"], r["_orig_idx"]))
+    top_results = deduped[:limit]
+
+    # Enrich top results with crawl4ai snippet fetch when available/stubbed
+    if top_results:
+        fetch_urls = [r["url"] for r in top_results[: min(2, len(top_results))]]
+        try:
+            pages = _run_async(_fetch_pages(fetch_urls))
+        except Exception:  # noqa: BLE001
+            pages = {}
+        if isinstance(pages, dict):
+            for r in top_results:
+                page_md = pages.get(r["url"])
+                if page_md:
+                    excerpt = _clean_excerpt(page_md, 600)
+                    if excerpt:
+                        r["excerpt"] = excerpt
+                        if not r["snippet"]:
+                            r["snippet"] = excerpt
+
+    cleaned_results = []
+    refs = []
+    for r in top_results:
+        r.pop("_orig_idx", None)
+        cleaned_results.append(r)
+        refs.append({
+            "title": r["title"],
+            "label": r["title"],
+            "url": r["url"],
+            "published_at": r["published_at"],
+            "source": r["source"],
+        })
+
+    out: dict = {
+        "ok": True,
+        "query": q,
+        "count": len(cleaned_results),
+        "providers": providers_used,
+        "results": cleaned_results,
+        "_refs": refs,
+    }
+    if not cleaned_results:
+        if _is_test_mode():
+            out["test_mode_blocked"] = True
+            out["warning"] = "測試模式（FLIGHTCLAW_TEST_MODE=1）已封鎖未 stub 的外部網頁搜尋"
+        elif errors:
+            out["warning"] = "；".join(errors)
+        else:
+            out["warning"] = "目前沒有可用的網頁搜尋來源或查無結果"
+    return out
+
+
+TOOL_SPECS: list[dict] = [
+    {
+        "schema": {
+            "type": "function",
+            "function": {
+                "name": "search_travel_web",
+                "description": (
+                    "即時搜尋旅遊最新資訊與官方公告（退稅新規、JR/地鐵票價時刻、航空公告、展覽休館或名店訂位規則）。"
+                    "自動優先排序官方觀光局、交通官網與可信指南，回傳摘要與來源網址。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "搜尋關鍵字（建議包含目的地、設施名稱與年份）"},
+                        "max_results": {"type": "integer", "description": "最多回傳幾筆結果，預設 5"},
+                    },
+                    "required": ["query"],
+                },
+            },
+        },
+        "impl": search_travel_web,
+        "label": lambda a: f"🌐 查證「{str(a.get('query', ''))[:24]}」",
+        "mutating": False,
+    }
+]

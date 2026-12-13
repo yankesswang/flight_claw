@@ -63,6 +63,8 @@ BASE_STREAK_MAX = 2
 LONG_GAP_DAYS = 3
 # 抵達日／回程日被機場吃掉的時間。有航班時刻的話由呼叫端算得更準。
 AIRPORT_DAY_COST_MIN = 180
+# 換城市／換住宿的移動日預留時間。
+TRANSFER_DAY_COST_MIN = 120
 
 
 def _int(value, fallback=0):
@@ -76,7 +78,9 @@ def allocate(days: list[dict], districts: list[dict], excursions: list[dict], *,
              pace: str | None = None, arrival_index: int | None = None,
              departure_index: int | None = None,
              arrival_cost_min: int = AIRPORT_DAY_COST_MIN,
-             departure_cost_min: int = AIRPORT_DAY_COST_MIN) -> dict:
+             departure_cost_min: int = AIRPORT_DAY_COST_MIN,
+             base_by_day: dict[int, dict] | None = None,
+             transfer_days: set[int] | None = None) -> dict:
     """把每一天配一個區域，回傳每天的區域與時間預算。
 
     純函式：同一份輸入排出同一份結果。沒有隨機、沒有模型、不碰網路也不碰 DB ——
@@ -126,8 +130,8 @@ def allocate(days: list[dict], districts: list[dict], excursions: list[dict], *,
     ready.sort(key=lambda s: (s["one_way_min"], s.get("name") or ""))
 
     # ---- 2. 哪幾天出遠門 ----
-    free = [d for d in order
-            if d["day_index"] not in (arrival_index, departure_index)]
+    blocked = {arrival_index, departure_index} | set(transfer_days or ())
+    free = [d for d in order if d["day_index"] not in blocked]
     slots = _excursion_slots(free)
 
     assigned: dict[int, dict] = {}
@@ -170,19 +174,39 @@ def allocate(days: list[dict], districts: list[dict], excursions: list[dict], *,
     plans: list[dict] = []
     rotation = [d for d in districts if d.get("name")]
     cursor = 0
+    per_city_cursor: dict[str, int] = {}
     previous_name = None
+    transfer_set = set(transfer_days or ())
     for day in order:
         index = day["day_index"]
+        day_base = (base_by_day or {}).get(index) or {}
+        is_transfer = index in transfer_set
         overhead = 0
         if index == arrival_index:
             overhead = max(0, arrival_cost_min)
         elif index == departure_index:
             overhead = max(0, departure_cost_min)
+        elif is_transfer:
+            overhead = TRANSFER_DAY_COST_MIN
 
         area = assigned.get(index)
         if area is None:
             area = {"kind": "district", "one_way_min": 0}
-            if rotation:
+            city_districts = [
+                d for d in (day_base.get("districts") or [])
+                if isinstance(d, dict) and d.get("name")
+            ]
+            if city_districts:
+                ckey = str(day_base.get("city_code") or day_base.get("name") or "")
+                c_cur = per_city_cursor.get(ckey, 0)
+                for step in range(len(city_districts)):
+                    candidate = city_districts[(c_cur + step) % len(city_districts)]
+                    if candidate.get("name") != previous_name or len(city_districts) == 1:
+                        area = {**candidate, "kind": "district",
+                                "one_way_min": _int(candidate.get("one_way_min"))}
+                        per_city_cursor[ckey] = (c_cur + step + 1) % len(city_districts)
+                        break
+            elif rotation:
                 for step in range(len(rotation)):
                     candidate = rotation[(cursor + step) % len(rotation)]
                     if candidate.get("name") != previous_name or len(rotation) == 1:
@@ -201,24 +225,32 @@ def allocate(days: list[dict], districts: list[dict], excursions: list[dict], *,
             why.append("抵達日：機場到市區加上放行李，排少一點")
         elif index == departure_index and overhead:
             why.append("回程日：要留出去機場的時間")
+        elif is_transfer:
+            why.append("移動日：換城市／換住宿，預留交通與寄放行李時間")
         if area.get("kind") == "excursion":
             why.append(f"來回車程 {area['one_way_min'] * 2} 分鐘"
                        f"（{'Google 查的' if area.get('basis') == 'google' else '直線距離估的'}）")
+        area_payload = {
+            "name": area.get("name"),
+            "kind": area.get("kind", "district"),
+            "query": area.get("query"),
+            "why": area.get("why"),
+            "one_way_min": area.get("one_way_min") or 0,
+            "basis": area.get("basis"),
+            "hub": area.get("hub"),
+            "source": "planner",
+        }
+        if day_base.get("name"):
+            area_payload["base_name"] = day_base["name"]
+        if day_base.get("city_code"):
+            area_payload["city_code"] = day_base["city_code"]
         plans.append({
             "day_index": index,
             "date": day.get("date"),
             "weekday_zh": day.get("weekday_zh"),
             "kind": area.get("kind", "district"),
-            "area": {
-                "name": area.get("name"),
-                "kind": area.get("kind", "district"),
-                "query": area.get("query"),
-                "why": area.get("why"),
-                "one_way_min": area.get("one_way_min") or 0,
-                "basis": area.get("basis"),
-                "hub": area.get("hub"),
-                "source": "planner",
-            },
+            "transfer_day": is_transfer,
+            "area": area_payload,
             "overhead_min": overhead,
             "budget": budget,
             "reasons": why,

@@ -1,0 +1,46 @@
+id,source,city_code,name,name_local,cuisine,award,booking_difficulty,signature_dish,lat,lon,url
+mb:uky:hohei,michelin_bib,UKY,Gyoza Hohei,ぎょうざ歩兵,chinese_dimsum,Bib Gourmand,moderate,薑汁餃子,35.0049,135.7745,https://guide.michelin.com/en/kyoto-region/kyoto/restaurant/gyoza-hohei
+mb:uky:inoichi,michelin_bib,UKY,Menya Inoichi,麺屋 猪一,ramen,Bib Gourmand,moderate,柴魚醬油拉麵,35.0007,135.7686,https://guide.michelin.com/en/kyoto-region/kyoto/restaurant/menya-inoichi
+mb:uky:menzou,michelin_bib,UKY,Yamamoto Menzou,山元麺蔵,udon_soba,Michelin Selected,hard,土牛蒡天婦羅烏龍麵,35.0124,135.7852,https://guide.michelin.com/en/kyoto-region/kyoto/restaurant/yamamoto-menzou
+mb:uky:owariya,michelin_bib,UKY,Honke Owariya,本家尾張屋,udon_soba,Michelin Selected,walk_in,寶來蕎麥麵,35.0117,135.7603,https://guide.michelin.com/en/kyoto-region/kyoto/restaurant/honke-owariya
+mb:uky:souden,michelin_bib,UKY,Tousuiro Gion,豆水楼 祇園店,kaiseki_japanese,Bib Gourmand,moderate,京湯豆腐懷石,35.0063,135.7717,https://guide.michelin.com/en/kyoto-region/kyoto/restaurant/tousuiro
+mb:uky:gion_namba,michelin_bib,UKY,Soba Ro,蕎麦ろう,udon_soba,Bib Gourmand,walk_in,十割蕎麥麵,35.0041,135.7740,https://guide.michelin.com/en/kyoto-region/kyoto/restaurant/soba-ro
+mb:uky:ogata,michelin_bib,UKY,Gion Karyo,祇園 迦陵,kaiseki_japanese,1 Star,hard,京野菜季節懷石,35.0019,135.7749,https://guide.michelin.com/en/kyoto-region/kyoto/restaurant/gion-karyo
+mb:osa:kadoya,michelin_bib,OSA,Kadoya Shokudo,カドヤ食堂 総本店,ramen,Bib Gourmand,moderate,中華そば黑豚雲吞麵,34.6774,135.4892,https://guide.michelin.com/en/osaka-region/osaka/restaurant/kadoya-shokudo
+mb:osa:moeyo,michelin_bib,OSA,Moeyo Mensuke,燃えよ麺助,ramen,Bib Gourmand,moderate,紀州鴨そば,34.6961,135.4864,https://guide.michelin.com/en/osaka-region/osaka/restaurant/moeyo-mensuke
+mb:osa:mizuno,michelin_bib,OSA,Mizuno,美津の,okonomiyaki,Bib Gourmand,moderate,山藥燒大阪燒,34.6684,135.5023,https://guide.michelin.com/en/osaka-region/osaka/restaurant/mizuno
+mb:osa:wanaka,michelin_bib,OSA,Takoyaki Wanaka Sennichimae,たこ焼道楽 わなか 千日前本店,street_food,Bib Gourmand,walk_in,章魚燒,34.6656,135.5034,https://guide.michelin.com/en/osaka-region/osaka/restaurant/takoyaki-wanaka
+mb:osa:daruma,michelin_bib,OSA,Kushikatsu Daruma Shinsekai,串かつ だるま 新世界総本店,tempura_tonkatsu,Michelin Selected,walk_in,元祖串炸,34.6522,135.5063,https://guide.michelin.com/en/osaka-region/osaka/restaurant/kushikatsu-daruma
+mb:osa:toki,michelin_bib,OSA,Osaka Tonteki,大阪トンテキ,tempura_tonkatsu,Bib Gourmand,walk_in,厚切豚排,34.6997,135.4976,https://guide.michelin.com/en/osaka-region/osaka/restaurant/osaka-tonteki
+mb:tyo:hachigo,michelin_bib,TYO,Ginza Hachigo,銀座 八五,ramen,1 Star,hard,生火腿清湯拉麵,35.6696,139.7689,https://guide.michelin.com/en/tokyo-region/tokyo/restaurant/ginza-hachigo
+mb:tyo:hototogisu,michelin_bib,TYO,Sobahouse Konjiki Hototogisu,SOBA HOUSE 金色不如帰,ramen,1 Star,hard,真鯛蛤蜊鹽味拉麵,35.6897,139.7082,https://guide.michelin.com/en/tokyo-region/tokyo/restaurant/sobahouse-konjiki-hototogisu
+mb:tyo:narikura,michelin_bib,TYO,Tonkatsu Narikura,とんかつ 成蔵,tempura_tonkatsu,Bib Gourmand,hard,低溫炸白金豚排,35.6995,139.6352,https://guide.michelin.com/en/tokyo-region/tokyo/restaurant/narikura
+mb:tyo:tamawarai,michelin_bib,TYO,Tamawarai,玉笑,udon_soba,1 Star,hard,粗挽手打蕎麥麵,35.6661,139.7069,https://guide.michelin.com/en/tokyo-region/tokyo/restaurant/tamawarai
+mb:tyo:kagari,michelin_bib,TYO,Ginza Kagari,銀座 篝 本店,ramen,Bib Gourmand,moderate,濃厚雞白湯拉麵,35.6716,139.7614,https://guide.michelin.com/en/tokyo-region/tokyo/restaurant/ginza-kagari
+mb:tyo:obana,michelin_bib,TYO,Obana,尾花,unagi,1 Star,hard,炭烤鰻魚飯,35.7306,139.7985,https://guide.michelin.com/en/tokyo-region/tokyo/restaurant/obana
+mb:fuk:shinshin,michelin_bib,FUK,Hakata Ramen Shin-Shin,博多らーめん Shin-Shin 天神本店,ramen,Michelin Selected,moderate,博多純情豚骨拉麵,33.5931,130.3965,https://guide.michelin.com/en/fukuoka-region/fukuoka/restaurant/shin-shin
+mb:fuk:rakutenchi,michelin_bib,FUK,Motsunabe Rakutenchi,もつ鍋 楽天地,nabe,Michelin Selected,moderate,博多牛腸鍋,33.5905,130.4002,https://guide.michelin.com/en/fukuoka-region/fukuoka/restaurant/rakutenchi
+mb:spk:garaku,michelin_bib,SPK,Soup Curry GARAKU,スープカリー GARAKU,curry,Bib Gourmand,moderate,和風高湯湯咖哩,43.0574,141.3555,https://guide.michelin.com/en/hokkaido-region/sapporo/restaurant/garaku
+mb:spk:shingen,michelin_bib,SPK,Ramen Shingen,らーめん信玄 南6条店,ramen,Bib Gourmand,moderate,濃郁信州味噌拉麵,43.0528,141.3471,https://guide.michelin.com/en/hokkaido-region/sapporo/restaurant/ramen-shingen
+mb:sel:kyoja,michelin_bib,SEL,Myeongdong Kyoja,명동교자,noodles,Bib Gourmand,moderate,韓式刀削麵與蒸餃,37.5625,126.9856,https://guide.michelin.com/en/seoul-capital-area/seoul/restaurant/myeongdong-kyoia
+mb:sel:jinokhwa,michelin_bib,SEL,Jinokhwa Halmae Original Dakhanmari,진옥화할매원조닭한마리,korean,Bib Gourmand,moderate,陳玉華一隻雞,37.5707,127.0056,https://guide.michelin.com/en/seoul-capital-area/seoul/restaurant/jinokhwa-halmae
+mb:sel:buchon,michelin_bib,SEL,Buchon Yukhoe,부촌육회,korean,Bib Gourmand,moderate,生拌韓牛與章魚,37.5702,126.9994,https://guide.michelin.com/en/seoul-capital-area/seoul/restaurant/buchon-yukhoe
+mb:sel:tosokchon,michelin_bib,SEL,Tosokchon Samgyetang,토속촌 삼계탕,korean,Michelin Selected,moderate,人參雞湯,37.5776,126.9716,https://guide.michelin.com/en/seoul-capital-area/seoul/restaurant/tosokchon
+mb:sel:gebangsikdang,michelin_bib,SEL,Gebangsikdang,게방식당,seafood,Bib Gourmand,hard,醬油蟹定食,37.5159,127.0434,https://guide.michelin.com/en/seoul-capital-area/seoul/restaurant/gebangsikdang
+mb:pus:haemok,michelin_bib,PUS,Haemok,해목,unagi,Bib Gourmand,moderate,釜山鰻魚飯,35.1620,129.1592,https://guide.michelin.com/en/busan/busan/restaurant/haemok
+mb:tpe:dintaifung,michelin_bib,TPE,Din Tai Fung Xinyi,鼎泰豐 信義店,chinese_dimsum,Michelin Selected,moderate,十八摺小籠包,25.0338,121.5297,https://guide.michelin.com/en/taipei-region/taipei/restaurant/din-tai-fung-xinyi
+mb:tpe:fuhang,michelin_bib,TPE,Fu Hang Soy Milk,阜杭豆漿,cafe_bakery,Bib Gourmand,moderate,厚餅夾蛋與鹹豆漿,25.0442,121.5248,https://guide.michelin.com/en/taipei-region/taipei/restaurant/fu-hang-soy-milk
+mb:tpe:shuangyue,michelin_bib,TPE,Shuang Yue Food,雙月食品社,chinese_dimsum,Bib Gourmand,moderate,蛤蜊燉雞湯,25.0444,121.5236,https://guide.michelin.com/en/taipei-region/taipei/restaurant/shuang-yue-food
+mb:tpe:yongkang,michelin_bib,TPE,Yong Kang Beef Noodle,永康牛肉麵,noodles,Bib Gourmand,moderate,紅燒半筋半肉牛肉麵,25.0320,121.5284,https://guide.michelin.com/en/taipei-region/taipei/restaurant/yong-kang-beef-noodle
+mb:bkk:jayfai,michelin_bib,BKK,Jay Fai,เจ๊ไฝ,thai,1 Star,hard,蟹肉歐姆蛋與醉炒河粉,13.7525,100.5048,https://guide.michelin.com/en/bangkok-region/bangkok/restaurant/jay-fai
+mb:bkk:thipsamai,michelin_bib,BKK,Thipsamai Pad Thai,ทิพย์สมัย ผัดไทยประตูผี,thai,Bib Gourmand,moderate,鬼門炒河粉,13.7529,100.5046,https://guide.michelin.com/en/bangkok-region/bangkok/restaurant/thipsamai
+mb:bkk:wattana,michelin_bib,BKK,Wattana Panich,วัฒนาพานิช,thai,Bib Gourmand,walk_in,五十年老滷牛肉麵,13.7335,100.5877,https://guide.michelin.com/en/bangkok-region/bangkok/restaurant/wattana-panich
+mb:bkk:goang,michelin_bib,BKK,Go-Ang Pratunam Chicken Rice,โกอ่างข้าวมันไก่ประตูน้ำ,thai,Bib Gourmand,walk_in,水門海南雞飯,13.7501,100.5409,https://guide.michelin.com/en/bangkok-region/bangkok/restaurant/go-ang-kaomunkai-pratunam
+mb:sin:tiantian,michelin_bib,SIN,Tian Tian Hainanese Chicken Rice,天天海南雞飯,chinese_dimsum,Bib Gourmand,moderate,海南雞飯,1.2804,103.8448,https://guide.michelin.com/en/singapore-region/singapore/restaurant/tian-tian-hainanese-chicken-rice
+mb:sin:songfa,michelin_bib,SIN,Song Fa Bak Kut Teh,松發肉骨茶,chinese_dimsum,Bib Gourmand,moderate,潮州胡椒肉骨茶,1.2890,103.8477,https://guide.michelin.com/en/singapore-region/singapore/restaurant/song-fa-bak-kut-teh-new-bridge-road
+mb:sin:koksen,michelin_bib,SIN,Kok Sen,國成菜館,seafood,Bib Gourmand,moderate,大蝦河粉與砂煲釀豆腐,1.2799,103.8414,https://guide.michelin.com/en/singapore-region/singapore/restaurant/kok-sen
+mb:hkg:maks,michelin_bib,HKG,Mak's Noodle,麥奀雲吞麵世家,noodles,Bib Gourmand,walk_in,鮮蝦雲吞麵,22.2827,114.1538,https://guide.michelin.com/en/hong-kong-region/hong-kong/restaurant/mak-s-noodle-central
+mb:hkg:yatlok,michelin_bib,HKG,Yat Lok,一樂燒鵝,chinese_dimsum,1 Star,moderate,脆皮燒鵝瀨粉,22.2825,114.1554,https://guide.michelin.com/en/hong-kong-region/hong-kong/restaurant/yat-lok
+mb:hkg:kaukee,michelin_bib,HKG,Kau Kee,九記牛腩,noodles,Bib Gourmand,moderate,清湯牛腩伊麵,22.2845,114.1526,https://guide.michelin.com/en/hong-kong-region/hong-kong/restaurant/kau-kee
+mb:par:chartier,michelin_bib,PAR,Bouillon Chartier Grands Boulevards,Bouillon Chartier,western,Michelin Selected,moderate,法式油封鴨腿,48.8718,2.3431,https://guide.michelin.com/en/ile-de-france/paris/restaurant/bouillon-chartier
+mb:lon:padella,michelin_bib,LON,Padella,Padella Borough Market,western,Bib Gourmand,hard,手工寬帶肉醬義大利麵,51.5051,-0.0897,https://guide.michelin.com/en/greater-london/london/restaurant/padella

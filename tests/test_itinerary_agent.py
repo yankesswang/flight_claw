@@ -519,6 +519,60 @@ class WhenTheSearchLayerIsBroken(Fakes):
         self.assertFalse(budget.searches_broken)
         self.assertEqual(budget.empty, itinerary_agent.EMPTY_STREAK_MAX)
 
+    def test_quota_exceeded_aborts_immediately_with_real_error(self):
+        """Google Places 配額用完時必須立刻中止，不可燒完 100+ 次再誤報「有結果但每一個都被排除」。"""
+        trip_id = self.make_trip("2026-11-05", "2026-11-12")
+        self.shape = {"districts": [{"name": "淺草", "query": "d1"}], "excursions": []}
+        self.proposal = {"days": [
+            {"day": day, "places": [{"name": f"景點{day}-{i}", "query": f"q{day}-{i}"}
+                                    for i in range(4)]}
+            for day in range(1, 9)]}
+        call_count = 0
+
+        def _quota_proxy(method, endpoint, *, body=None, headers=None, query=None):
+            nonlocal call_count
+            call_count += 1
+            raise client.MapsError(
+                "Google Maps 回了錯誤：Quota exceeded for quota metric 'SearchTextRequest' "
+                "and limit 'SearchTextRequest per day' of service 'places.googleapis.com'.")
+
+        client.proxy = _quota_proxy
+        places.client.proxy = _quota_proxy
+
+        with self.assertRaises(itinerary_agent.GenerateError) as caught:
+            itinerary_agent.generate(trip_id, search_budget=150)
+
+        self.assertEqual(call_count, 1)
+        self.assertIn("Quota exceeded", str(caught.exception))
+        self.assertNotIn("有結果但每一個都被排除", str(caught.exception))
+        progress = itinerary.progress(trip_id)
+        self.assertEqual(progress["status"], "failed")
+        self.assertIn("Quota exceeded", progress["error"])
+
+    def test_consecutive_maps_errors_abort_after_error_streak_max(self):
+        """非配額類的連續 Google Maps 錯誤在 ERROR_STREAK_MAX 次後也必須中止。"""
+        trip_id = self.make_trip("2026-11-05", "2026-11-08")
+        self.shape = {"districts": [{"name": "舊城區", "query": "d1"}], "excursions": []}
+        self.proposal = {"days": [
+            {"day": 1, "places": [{"name": f"景點{i}", "query": f"q{i}"} for i in range(6)]}
+        ]}
+        call_count = 0
+
+        def _failing_proxy(method, endpoint, *, body=None, headers=None, query=None):
+            nonlocal call_count
+            call_count += 1
+            raise client.MapsError("HTTP 503: upstream unavailable")
+
+        client.proxy = _failing_proxy
+        places.client.proxy = _failing_proxy
+
+        with self.assertRaises(itinerary_agent.GenerateError) as caught:
+            itinerary_agent.generate(trip_id)
+
+        self.assertEqual(call_count, itinerary_agent.ERROR_STREAK_MAX)
+        self.assertIn("HTTP 503", str(caught.exception))
+        self.assertEqual(itinerary.progress(trip_id)["status"], "failed")
+
 
 if __name__ == "__main__":
     unittest.main()
