@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import threading
 import urllib.error
 import urllib.parse
@@ -45,7 +46,12 @@ except ImportError:  # loaded via sys.path, which is how every entry point runs
     from trip_models import ClimateNormal
 
 ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
+FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 SOURCE = "open-meteo-era5"
+FORECAST_SOURCE = "open-meteo-forecast"
+HEAVY_RAIN_MM = 15.0
+HEAVY_RAIN_PROB_MM = 8.0
+HEAVY_RAIN_CODES = {65, 67, 82, 95, 96, 99}
 
 # Ten years is the shortest window that averages out one freak season without
 # reaching back into a meaningfully different climate. WMO normals use 30, but
@@ -139,7 +145,13 @@ def risks_for(city_code: str, months: set[int]) -> list[dict]:
 
 # ---------- observed normals ----------
 
+def _is_test_mode() -> bool:
+    return (os.environ.get("FLIGHTCLAW_TEST_MODE") or "").strip() == "1"
+
+
 def _fetch_daily(lat: float, lon: float) -> dict | None:
+    if _is_test_mode():
+        return None
     end = date.today().replace(month=12, day=31) - timedelta(days=365)
     end = date(end.year, 12, 31)
     start = date(end.year - NORMAL_YEARS + 1, 1, 1)
@@ -437,3 +449,135 @@ def _summarize(data: dict) -> str:
     if risks:
         parts.append("、".join(r["label"] for r in risks[:2]))
     return "，".join(parts) + f"（{data.get('sample_years', 0)} 年統計）。"
+
+
+# ---------- 16-day forecast (Open-Meteo Forecast API) ----------
+
+def _fetch_forecast(lat: float, lon: float, forecast_days: int = 16) -> dict | None:
+    if _is_test_mode():
+        return None
+    days = min(max(int(forecast_days or 16), 1), 16)
+    query = urllib.parse.urlencode({
+        "latitude": f"{float(lat):.4f}",
+        "longitude": f"{float(lon):.4f}",
+        "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,weathercode",
+        "forecast_days": str(days),
+        "timezone": "auto",
+    })
+    try:
+        with urllib.request.urlopen(f"{FORECAST_URL}?{query}", timeout=20) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+        return None
+
+
+def _is_heavy_rain_day(precip_mm: float | None, precip_prob: float | None,
+                       weathercode: int | None) -> bool:
+    if precip_mm is not None and precip_mm >= HEAVY_RAIN_MM:
+        return True
+    if precip_mm is not None and precip_mm >= HEAVY_RAIN_PROB_MM and (precip_prob or 0) >= 70:
+        return True
+    if weathercode is not None and int(weathercode) in HEAVY_RAIN_CODES and (precip_mm is None or precip_mm >= 5.0):
+        return True
+    return False
+
+
+def forecast_16d(lat: float | str, lon: float | None = None, *,
+                 start_date: str | None = None, end_date: str | None = None,
+                 forecast_days: int = 16) -> dict:
+    """Open-Meteo 16-day daily forecast for a coordinate (or city code).
+
+    Fail-closed under FLIGHTCLAW_TEST_MODE=1 unless `_fetch_forecast` is mocked.
+    """
+    if isinstance(lat, str) and lon is None:
+        coords = cities.coords_of(lat.upper())
+        if not coords:
+            return {
+                "available": False, "source": FORECAST_SOURCE,
+                "reason": "找不到城市座標", "days": [],
+                "rainy_days": [], "heavy_rain_days": [],
+            }
+        lat_val, lon_val = coords
+    else:
+        if lat is None or lon is None:
+            return {
+                "available": False, "source": FORECAST_SOURCE,
+                "reason": "缺少座標", "days": [],
+                "rainy_days": [], "heavy_rain_days": [],
+            }
+        lat_val, lon_val = float(lat), float(lon)
+
+    payload = _fetch_forecast(lat_val, lon_val, forecast_days=forecast_days)
+    if not payload or not isinstance(payload, dict):
+        return {
+            "available": False, "source": FORECAST_SOURCE,
+            "lat": lat_val, "lon": lon_val,
+            "reason": "預報資料無法取得（離線或測試模式停用外部連線）",
+            "days": [], "rainy_days": [], "heavy_rain_days": [],
+        }
+
+    daily = payload.get("daily") or {}
+    dates = daily.get("time") or []
+    highs = daily.get("temperature_2m_max") or []
+    lows = daily.get("temperature_2m_min") or []
+    precips = daily.get("precipitation_sum") or []
+    probs = daily.get("precipitation_probability_max") or []
+    codes = daily.get("weathercode") or []
+
+    days_out: list[dict] = []
+    for idx, day_str in enumerate(dates):
+        if not isinstance(day_str, str):
+            continue
+        if start_date and day_str < start_date:
+            continue
+        if end_date and day_str > end_date:
+            continue
+        t_max = highs[idx] if idx < len(highs) else None
+        t_min = lows[idx] if idx < len(lows) else None
+        p_mm = precips[idx] if idx < len(precips) else None
+        p_prob = probs[idx] if idx < len(probs) else None
+        wcode = codes[idx] if idx < len(codes) else None
+        is_rainy = bool((p_mm is not None and p_mm >= RAIN_DAY_MM)
+                        or (p_prob is not None and p_prob >= 60))
+        is_heavy = _is_heavy_rain_day(p_mm, p_prob, wcode)
+        days_out.append({
+            "date": day_str,
+            "temp_max": float(t_max) if t_max is not None else None,
+            "temp_min": float(t_min) if t_min is not None else None,
+            "precip_mm": float(p_mm) if p_mm is not None else None,
+            "precip_prob": float(p_prob) if p_prob is not None else None,
+            "weathercode": int(wcode) if wcode is not None else None,
+            "is_rainy": is_rainy,
+            "is_heavy_rain": is_heavy,
+        })
+
+    rainy = [d for d in days_out if d["is_rainy"]]
+    heavy = [d for d in days_out if d["is_heavy_rain"]]
+    max_precip = max((d["precip_mm"] for d in days_out if d["precip_mm"] is not None), default=0.0)
+    t_mins = [d["temp_min"] for d in days_out if d["temp_min"] is not None]
+    t_maxs = [d["temp_max"] for d in days_out if d["temp_max"] is not None]
+
+    if not days_out:
+        summary = "預報區間內尚無逐日資料。"
+    elif heavy:
+        summary = f"未來預報 {len(days_out)} 天內有 {len(heavy)} 天豪雨／強降雨（最高約 {max_precip:.0f} mm）。"
+    elif rainy:
+        summary = f"未來預報 {len(days_out)} 天內有 {len(rainy)} 天可能降雨。"
+    else:
+        summary = f"未來預報 {len(days_out)} 天大致穩定，無明顯強降雨。"
+
+    return {
+        "available": bool(days_out),
+        "source": FORECAST_SOURCE,
+        "lat": lat_val,
+        "lon": lon_val,
+        "start_date": start_date,
+        "end_date": end_date,
+        "days": days_out,
+        "rainy_days": rainy,
+        "heavy_rain_days": heavy,
+        "temp_min": min(t_mins) if t_mins else None,
+        "temp_max": max(t_maxs) if t_maxs else None,
+        "max_precip_mm": round(max_precip, 1) if days_out else None,
+        "summary": summary,
+    }

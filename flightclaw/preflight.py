@@ -22,11 +22,12 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 
 try:
-    from . import airlines, airports, cities, costs, events, trip_cost
+    from . import airlines, airports, cities, climate, costs, events, trip_cost
 except ImportError:  # loaded via sys.path, which is how every entry point runs
     import airlines
     import airports
     import cities
+    import climate
     import costs
     import events
     import trip_cost
@@ -181,17 +182,22 @@ def check(
     policy = trip_cost.airline_policy(carrier)
     if policy:
         zh = policy.get("airline_zh") or policy["airline"]
+        bd = trip_cost.baggage_breakdown(carrier, adults) or {}
         if policy["type"] == "LCC" and not policy["checked_kg"]:
-            extra = (trip_cost.LCC_BAG_ROUNDTRIP + trip_cost.LCC_SEAT_ROUNDTRIP) * adults
+            extra = bd.get("total") or (trip_cost.LCC_BAG_ROUNDTRIP + trip_cost.LCC_SEAT_ROUNDTRIP) * adults
             items.append(_item(
                 CAUTION, "baggage", f"{zh} 基本票不含托運行李",
-                f"{policy['note']} 兩個人來回加購行李與選位大約再加 NT${extra:,}，"
+                f"{policy['note']} {adults} 人來回加購行李與選位大約再加 NT${extra:,}，"
                 "把這筆算進去之後再跟全服務航空比。",
                 action="在訂票頁先加購行李看總價"))
         elif policy["checked_kg"]:
             items.append(_item(
                 INFO, "baggage", f"{zh} 含 {policy['checked_kg']}kg 托運",
                 policy.get("note") or ""))
+        if policy.get("type") == "LCC" and (policy.get("carry_on_kg") or 0) <= 7:
+            items.append(_item(
+                CAUTION, "carry_on", f"{zh} 手提行李上限 {policy['carry_on_kg']}kg（嚴格秤重）",
+                "含隨身包包與登機箱合計重量，建議預留免稅品空間或改買託運。"))
         if policy.get("seat_fee") == "paid" and policy["type"] == "LCC":
             items.append(_item(
                 INFO, "seat", "選位要另外付費",
@@ -359,3 +365,180 @@ def _verdict(counts: dict) -> dict:
                 "detail": "沒有致命問題，不過這幾項會影響實際花費或體力。"}
     return {"tone": "ok", "title": "沒有查到需要注意的事",
             "detail": "已知資料裡沒有短轉機、過境簽或行李陷阱。"}
+
+
+# ---------- 智慧打包與行李額度（P2-1） ----------
+
+def smart_packing(
+    origin: str,
+    destination: str,
+    depart: str,
+    return_date: str | None = None,
+    *,
+    airline: str | None = None,
+    adults: int = 1,
+    city_code: str | None = None,
+    shopping_weight_kg: float = 0.0,
+    use_forecast: bool = False,
+) -> dict:
+    """Generate climate-aware & baggage-policy-aware packing checklist items."""
+    dest = (destination or "").upper()
+    code = (city_code or cities.for_airport(dest) or dest).upper()
+    end = return_date or depart
+    try:
+        depart_d = date.fromisoformat(depart)
+    except (TypeError, ValueError):
+        depart_d = None
+
+    outlook = climate.outlook(code, depart, end) if code and depart else {"available": False}
+    forecast_data = None
+    if use_forecast and hasattr(climate, "forecast_16d") and code:
+        try:
+            forecast_data = climate.forecast_16d(code, depart, end)
+        except Exception:
+            forecast_data = None
+
+    temp_min = outlook.get("temp_min")
+    temp_max = outlook.get("temp_max")
+    rain_pct = outlook.get("rain_day_pct")
+    expected_rain = outlook.get("expected_rain_days")
+    freeze_pct = outlook.get("freeze_days_pct")
+    freeze_days = None
+
+    if isinstance(forecast_data, dict) and forecast_data.get("available"):
+        if forecast_data.get("temp_min") is not None:
+            temp_min = forecast_data["temp_min"]
+        if forecast_data.get("temp_max") is not None:
+            temp_max = forecast_data["temp_max"]
+        if forecast_data.get("rain_days") is not None:
+            expected_rain = forecast_data["rain_days"]
+        if forecast_data.get("freeze_days") is not None:
+            freeze_days = forecast_data["freeze_days"]
+
+    temp_spread = (
+        round(float(temp_max) - float(temp_min), 1)
+        if temp_min is not None and temp_max is not None
+        else None
+    )
+
+    items: list[dict] = []
+
+    def add_pack(key: str, label: str, detail: str, days_before: int = 2, order: int = 50):
+        due = (depart_d - timedelta(days=days_before)).isoformat() if depart_d else None
+        items.append({
+            "key": key,
+            "label": label,
+            "kind": "pack",
+            "due_date": due,
+            "detail": detail,
+            "sort_order": order,
+        })
+
+    climate_summary = (
+        (forecast_data or {}).get("summary")
+        or outlook.get("summary")
+        or "依氣候統計建議"
+    )
+
+    if temp_spread is not None and temp_spread >= 10.0:
+        add_pack(
+            "layering_clothes",
+            f"洋蔥式多層穿搭（溫差約 {temp_spread:.0f}°C）",
+            f"當地氣溫約 {temp_min:.0f}–{temp_max:.0f}°C，早晚溫差較大，建議內搭＋防風外層。",
+            days_before=3,
+            order=48,
+        )
+    if temp_min is not None and temp_min <= 10:
+        add_pack(
+            "warm_clothes",
+            f"帶保暖衣物（當地低溫約 {temp_min:.0f}°C）",
+            climate_summary,
+            days_before=2,
+            order=50,
+        )
+    if (temp_min is not None and temp_min <= 0) or (freeze_days is not None and freeze_days >= 1) or (freeze_pct is not None and freeze_pct >= 20):
+        add_pack(
+            "winter_gear",
+            "防滑鞋與厚外套",
+            "當地可能結冰或降雪，一般球鞋在結冰路面上容易打滑，建議備手套與圍巾。",
+            days_before=3,
+            order=49,
+        )
+    if temp_max is not None and temp_max >= 28:
+        add_pack(
+            "sun_gear",
+            f"防曬、墨鏡與透氣衣物（高溫約 {temp_max:.0f}°C）",
+            climate_summary,
+            days_before=2,
+            order=50,
+        )
+    if (rain_pct is not None and rain_pct >= 30) or (expected_rain is not None and expected_rain >= 2):
+        rain_label = f"歷史降雨日約 {rain_pct}%" if rain_pct is not None else f"預估降雨約 {expected_rain} 天"
+        add_pack(
+            "rain_gear",
+            f"帶雨具／防水外套（{rain_label}）",
+            climate_summary,
+            days_before=2,
+            order=51,
+        )
+
+    bd = trip_cost.baggage_breakdown(airline, adults, shopping_weight_kg=shopping_weight_kg)
+    if bd:
+        pol = bd["policy"]
+        zh = pol.get("airline_zh") or pol["airline"]
+        if pol.get("type") == "LCC" and bd["checked_kg"] == 0:
+            add_pack(
+                "baggage_allowance",
+                f"{zh} 手提上限 {bd['carry_on_kg']}kg（基本票不含託運）",
+                f"{bd['note']}。{adults} 人來回預估行李與選位加購約 NT${bd['total']:,}。",
+                days_before=5,
+                order=45,
+            )
+        elif bd["checked_kg"] > 0:
+            add_pack(
+                "baggage_allowance",
+                f"{zh} 行李額度：託運 {bd['checked_kg']}kg ＋ 手提 {bd['carry_on_kg']}kg",
+                pol.get("note") or bd["note"],
+                days_before=5,
+                order=45,
+            )
+        if bd["carry_on_kg"] and bd["carry_on_kg"] <= 7:
+            add_pack(
+                "carry_on_scale",
+                f"隨身行李秤重檢查（手提限 {bd['carry_on_kg']}kg）",
+                "建議帶便攜行李秤，將重物或液體放入託運，以免登機口被加收超重費。",
+                days_before=2,
+                order=46,
+            )
+        if bd.get("extra_bags"):
+            add_pack(
+                "baggage_shopping_extra",
+                f"購物清單預估 {shopping_weight_kg:.1f}kg，建議加購 {bd['extra_bags']} 件託運",
+                bd["note"],
+                days_before=4,
+                order=47,
+            )
+
+    return {
+        "city_code": code,
+        "airline": airline,
+        "climate": {
+            "available": bool(outlook.get("available") or (forecast_data or {}).get("available")),
+            "temp_min": temp_min,
+            "temp_max": temp_max,
+            "temp_spread": temp_spread,
+            "rain_day_pct": rain_pct,
+            "expected_rain_days": expected_rain,
+            "freeze_days": freeze_days,
+            "freeze_days_pct": freeze_pct,
+            "summary": climate_summary,
+        },
+        "baggage": bd,
+        "lcc_baggage_cost": {
+            "needed": bool(bd and bd.get("needed")),
+            "bag_twd": bd.get("total_bag_twd", 0) if bd else 0,
+            "seat_twd": bd.get("total_seat_twd", 0) if bd else 0,
+            "total_twd": bd.get("total", 0) if bd else 0,
+        },
+        "items": items,
+    }

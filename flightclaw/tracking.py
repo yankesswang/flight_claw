@@ -1,14 +1,229 @@
-"""FlightClaw tracking tools - track, check, list, and remove flight routes."""
+"""FlightClaw tracking tools - track, check, list, and remove flight routes.
 
+Supports two storage backends:
+  * SQLite (`TrackedFlight` + `PriceHistory` via `database.py`) when
+    `FLIGHTCLAW_MCP_BACKEND=sqlite` or when `flights.db` exists on disk
+    (unless `FLIGHTCLAW_MCP_LEGACY_JSON=1`).
+  * Legacy JSON (`helpers.load_tracked()` / `helpers.save_tracked()`) when
+    `FLIGHTCLAW_MCP_LEGACY_JSON=1`, `FLIGHTCLAW_MCP_BACKEND=json`, or running
+    standalone without an initialized SQLite database.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
 from datetime import datetime, timezone
 
-from helpers import (
-    build_filters,
-    expand_routes,
-    load_tracked,
-    save_tracked,
-)
+_ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+_SCRIPTS_DIR = os.path.join(_ROOT_DIR, "scripts")
+if _ROOT_DIR not in sys.path:
+    sys.path.insert(0, _ROOT_DIR)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+try:
+    from .helpers import (
+        build_filters,
+        expand_routes,
+        load_tracked,
+        save_tracked,
+    )
+except ImportError:
+    from helpers import (
+        build_filters,
+        expand_routes,
+        load_tracked,
+        save_tracked,
+    )
+
 from search_utils import fmt_price, search_with_currency
+
+
+def _import_local(name: str):
+    try:
+        return __import__(f"{__package__}.{name}", fromlist=[name]) if __package__ else __import__(name)
+    except ImportError:
+        return __import__(name)
+
+
+def _get_database():
+    try:
+        return _import_local("database")
+    except Exception:
+        return None
+
+
+def _use_sqlite_backend() -> bool:
+    """Return True when MCP tracking tools should read/write SQLite TrackedFlight."""
+    if os.environ.get("FLIGHTCLAW_MCP_LEGACY_JSON", "").strip() == "1":
+        return False
+    backend = os.environ.get("FLIGHTCLAW_MCP_BACKEND", "").strip().lower()
+    if backend == "json":
+        return False
+    db_mod = _get_database()
+    if db_mod is None:
+        return False
+    if backend == "sqlite":
+        db_path = getattr(db_mod, "DB_PATH", None)
+        if not db_path or not os.path.exists(db_path):
+            db_mod.init_db()
+        return True
+    db_path = getattr(db_mod, "DB_PATH", None)
+    return bool(db_path and os.path.exists(db_path))
+
+
+def _fx_conversion(price: float | None, currency: str):
+    if price is None:
+        return None, None, None
+    try:
+        fx_mod = _import_local("fx")
+        # Avoid live network call in test mode when fx table is cold and unmocked.
+        if (
+            os.environ.get("FLIGHTCLAW_TEST_MODE") == "1"
+            and fx_mod.status().get("source") == "none"
+            and getattr(fx_mod._fetch_rates, "__module__", "") == "fx"
+        ):
+            rate = fx_mod.DEFAULT_TWD_RATES.get(currency.upper())
+            if rate is not None:
+                return round(price * rate), rate, "fallback"
+            return None, None, None
+        conv = fx_mod.convert(price, currency)
+        return conv.twd, conv.rate, conv.fx_source
+    except Exception:
+        return None, None, None
+
+
+def _load_sqlite_entries() -> list[dict]:
+    db_mod = _get_database()
+    if db_mod is None:
+        return []
+    with db_mod.get_session() as session:
+        rows = (
+            session.query(db_mod.TrackedFlight)
+            .order_by(db_mod.TrackedFlight.added_at.asc())
+            .all()
+        )
+        entries: list[dict] = []
+        for row in rows:
+            history = [
+                {
+                    "timestamp": h.timestamp.isoformat() if h.timestamp else "",
+                    "best_price": h.best_price,
+                    "airline": h.airline,
+                }
+                for h in (row.price_history or [])
+            ]
+            entries.append(
+                {
+                    "id": row.id,
+                    "origin": row.origin,
+                    "destination": row.destination,
+                    "date": row.date,
+                    "return_date": row.return_date,
+                    "cabin": row.cabin or "ECONOMY",
+                    "stops": row.stops or "ANY",
+                    "target_price": row.target_price,
+                    "currency": row.currency or "USD",
+                    "board": row.board or "全年",
+                    "added_at": row.added_at.isoformat() if row.added_at else "",
+                    "price_history": history,
+                }
+            )
+        return entries
+
+
+def _db_has_route(route_id: str) -> bool:
+    db_mod = _get_database()
+    if db_mod is None:
+        return False
+    with db_mod.get_session() as session:
+        return session.get(db_mod.TrackedFlight, route_id) is not None
+
+
+def _db_add_entry(entry: dict, now_dt: datetime) -> None:
+    db_mod = _get_database()
+    if db_mod is None:
+        return
+    route_id = entry["id"]
+    currency = entry.get("currency") or "USD"
+    with db_mod.get_session() as session:
+        tracked = db_mod.TrackedFlight(
+            id=route_id,
+            origin=entry["origin"],
+            destination=entry["destination"],
+            date=entry["date"],
+            return_date=entry.get("return_date"),
+            cabin=entry.get("cabin", "ECONOMY"),
+            stops=entry.get("stops", "ANY"),
+            target_price=entry.get("target_price"),
+            currency=currency,
+            board=entry.get("board", "全年"),
+            added_at=now_dt,
+        )
+        session.add(tracked)
+        for p in entry.get("price_history") or []:
+            best_price = p.get("best_price")
+            price_twd, fx_rate, fx_source = _fx_conversion(best_price, currency)
+            session.add(
+                db_mod.PriceHistory(
+                    flight_id=route_id,
+                    timestamp=now_dt,
+                    best_price=best_price,
+                    airline=p.get("airline"),
+                    currency=currency,
+                    price_twd=price_twd,
+                    fx_rate=fx_rate,
+                    fx_source=fx_source,
+                    source="mcp",
+                )
+            )
+        session.commit()
+    try:
+        alerts_mod = _import_local("alerts")
+        alerts_mod.ensure_rule(route_id)
+    except Exception:
+        pass
+
+
+def _db_append_price(route_id: str, price: float, airline: str | None, currency: str, now_dt: datetime) -> None:
+    db_mod = _get_database()
+    if db_mod is None:
+        return
+    price_twd, fx_rate, fx_source = _fx_conversion(price, currency)
+    with db_mod.get_session() as session:
+        flight = session.get(db_mod.TrackedFlight, route_id)
+        if flight is not None:
+            flight.currency = currency
+        session.add(
+            db_mod.PriceHistory(
+                flight_id=route_id,
+                timestamp=now_dt,
+                best_price=price,
+                airline=airline,
+                currency=currency,
+                price_twd=price_twd,
+                fx_rate=fx_rate,
+                fx_source=fx_source,
+                source="mcp",
+            )
+        )
+        session.commit()
+
+
+def _db_remove_route(route_id: str) -> tuple[bool, int]:
+    db_mod = _get_database()
+    if db_mod is None:
+        return False, 0
+    with db_mod.get_session() as session:
+        flight = session.get(db_mod.TrackedFlight, route_id)
+        if flight is None:
+            remaining = session.query(db_mod.TrackedFlight).count()
+            return False, remaining
+        session.delete(flight)
+        session.commit()
+        remaining = session.query(db_mod.TrackedFlight).count()
+        return True, remaining
 
 
 def register_tracking_tools(mcp):
@@ -52,17 +267,19 @@ def register_tracking_tools(mcp):
             max_duration: Maximum total flight duration in minutes
         """
         combos = expand_routes(origin, destination, date, date_to)
-        tracked = load_tracked()
+        use_sqlite = _use_sqlite_backend()
+        tracked = _load_sqlite_entries() if use_sqlite else load_tracked()
         output = []
         added = 0
         skipped = 0
+        last_currency = "USD"
 
         for orig_code, dest_code, d in combos:
             route_id = f"{orig_code}-{dest_code}-{d}"
             if return_date:
                 route_id += f"-RT-{return_date}"
 
-            if any(t["id"] == route_id for t in tracked):
+            if any(t["id"] == route_id for t in tracked) or (use_sqlite and _db_has_route(route_id)):
                 output.append(f"Already tracking {route_id}")
                 skipped += 1
                 continue
@@ -78,8 +295,10 @@ def register_tracking_tools(mcp):
                 continue
 
             results, currency = search_with_currency(filters, top_n=1)
+            last_currency = currency or last_currency
 
-            now = datetime.now(timezone.utc).isoformat()
+            now_dt = datetime.now(timezone.utc)
+            now = now_dt.isoformat()
             price_entry = {"timestamp": now, "best_price": None, "airline": None}
 
             if results:
@@ -104,6 +323,8 @@ def register_tracking_tools(mcp):
                 "price_history": [price_entry],
             }
 
+            if use_sqlite:
+                _db_add_entry(entry, now_dt)
             tracked.append(entry)
             added += 1
 
@@ -112,13 +333,14 @@ def register_tracking_tools(mcp):
             else:
                 output.append(f"Tracking {route_id}: no price found")
 
-        save_tracked(tracked)
+        if not use_sqlite:
+            save_tracked(tracked)
 
         summary = f"\n{added} new route(s) tracked."
         if skipped:
             summary += f" {skipped} already tracked."
         if target_price:
-            output.append(f"Target price: {fmt_price(target_price, currency)}")
+            output.append(f"Target price: {fmt_price(target_price, last_currency)}")
         output.append(summary)
         return "\n".join(output)
 
@@ -129,11 +351,13 @@ def register_tracking_tools(mcp):
         Args:
             threshold: Percentage drop to trigger alert (default 10)
         """
-        tracked = load_tracked()
+        use_sqlite = _use_sqlite_backend()
+        tracked = _load_sqlite_entries() if use_sqlite else load_tracked()
         if not tracked:
             return "No flights being tracked. Use track_flight to add routes."
 
-        now = datetime.now(timezone.utc).isoformat()
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
         output = []
         alerts = []
 
@@ -164,6 +388,8 @@ def register_tracking_tools(mcp):
 
             entry["price_history"].append({"timestamp": now, "best_price": price, "airline": airline})
             entry["currency"] = currency
+            if use_sqlite:
+                _db_append_price(entry["id"], price, airline, currency, now_dt)
 
             prev_prices = [p["best_price"] for p in entry["price_history"][:-1] if p["best_price"]]
             if prev_prices:
@@ -185,7 +411,8 @@ def register_tracking_tools(mcp):
             if entry.get("target_price") and price <= entry["target_price"]:
                 alerts.append(f"TARGET REACHED: {route} is {fmt_price(price, currency)} (target: {fmt_price(entry['target_price'], currency)})")
 
-        save_tracked(tracked)
+        if not use_sqlite:
+            save_tracked(tracked)
 
         if alerts:
             output.append("\nALERTS:")
@@ -196,7 +423,8 @@ def register_tracking_tools(mcp):
     @mcp.tool()
     def list_tracked() -> str:
         """List all tracked flights with current prices and history summary."""
-        tracked = load_tracked()
+        use_sqlite = _use_sqlite_backend()
+        tracked = _load_sqlite_entries() if use_sqlite else load_tracked()
         if not tracked:
             return "No flights being tracked. Use track_flight to add routes."
 
@@ -241,6 +469,13 @@ def register_tracking_tools(mcp):
         Args:
             route_id: The route ID to remove (e.g. LHR-JFK-2025-07-01). Use list_tracked to see IDs.
         """
+        use_sqlite = _use_sqlite_backend()
+        if use_sqlite:
+            removed, remaining = _db_remove_route(route_id)
+            if not removed:
+                return f"Route {route_id} not found. Use list_tracked to see tracked routes."
+            return f"Removed {route_id}. {remaining} route(s) remaining."
+
         tracked = load_tracked()
         before = len(tracked)
         tracked = [t for t in tracked if t["id"] != route_id]

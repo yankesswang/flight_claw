@@ -383,7 +383,10 @@ class ConvertTests(unittest.TestCase):
 
     def test_conversion_carries_the_position_not_just_the_number(self):
         """跟換算網站的差別就在這裡：它同時回答「現在換划不划算」。"""
-        fx_track.record_series(PAIR, _ramp(120, 0.2100, -0.0001), "yahoo_backfill")
+        today_utc = datetime.now(timezone.utc).date()
+        fx_track.record_series(
+            PAIR, _ramp(120, 0.2100, -0.0001, end_date=today_utc), "yahoo_backfill",
+        )
         result = fx_track.convert(200000, "JPY", "TWD")
         self.assertIsNotNone(result["analysis"])
         self.assertEqual(result["analysis"]["rank"], 1)

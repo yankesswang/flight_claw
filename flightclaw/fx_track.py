@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json as _json
 import math
+import os
 import statistics
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
@@ -163,10 +164,17 @@ def yahoo_symbol(base: str, quote: str) -> str:
 
 # ---------- 抓取 ----------
 
-def _http_json(url: str, timeout: int = 12) -> dict:
+def _fetch_yahoo(url: str, timeout: int = 12) -> dict:
+    """Live Yahoo Finance JSON fetch, fail-closed under `FLIGHTCLAW_TEST_MODE=1`."""
+    if os.environ.get("FLIGHTCLAW_TEST_MODE") == "1":
+        raise RuntimeError("blocked live Yahoo FX fetch in test mode")
     req = urllib.request.Request(url, headers={"User-Agent": _UA})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return _json.loads(resp.read())
+
+
+def _http_json(url: str, timeout: int = 12) -> dict:
+    return _fetch_yahoo(url, timeout=timeout)
 
 
 def fetch_yahoo_series(base: str, quote: str, range_: str = DEFAULT_BACKFILL_RANGE) -> dict:

@@ -1,4 +1,4 @@
-"""航空公司英文名 → 中文名對照。
+"""航空公司英文名 → 中文名對照與政策查詢（分級、行李/選位估價、品牌與準點率）。
 
 fli（Google Flights RPC）回傳的是英文顯示名（Airline enum 的 .value），
 聊天助理要給使用者看中文。用查表而不是叫 LLM 翻譯：翻譯是確定性的，
@@ -8,6 +8,12 @@ fli（Google Flights RPC）回傳的是英文顯示名（Airline enum 的 .value
 Key 以 fli Airline enum 的 .value 為準（例如 'XiamenAir'、"T'way Air"），
 另外收了幾個 enum 之外但可能出現在歷史資料的名字（Starlux、Air Premia）。
 """
+
+from __future__ import annotations
+
+import csv
+import os
+import threading
 
 AIRLINE_ZH = {
     # ---- 台灣 ----
@@ -179,3 +185,226 @@ def is_lcc(name: str | None) -> bool:
     if not name:
         return False
     return name in AIRLINE_LCC
+
+
+_POLICY_LOCK = threading.Lock()
+_POLICY_TABLE: dict[str, dict] | None = None
+_ZH_TO_EN: dict[str, str] = {}
+for _en, _zh_name in AIRLINE_ZH.items():
+    _ZH_TO_EN.setdefault(_zh_name.lower(), _en)
+
+_PROVIDER_TO_EN = {
+    "tigerair_official": "Tigerair Taiwan",
+    "虎航官網": "Tigerair Taiwan",
+    "台灣虎航": "Tigerair Taiwan",
+    "airasia_official": "AirAsia",
+    "亞航官網": "AirAsia",
+    "亞洲航空": "AirAsia",
+    "starlux": "Starlux Airlines",
+}
+
+DEFAULT_LCC_BAG_FEE_TWD = 1800
+DEFAULT_LCC_SEAT_FEE_TWD = 600
+DEFAULT_FSC_MOAT_TWD = 2000
+
+BRAND_TIER_SCORES = {
+    "premium_fsc": 1.0,
+    "standard_fsc": 0.85,
+    "hybrid": 0.65,
+    "lcc": 0.45,
+}
+
+
+def _policy_csv_path() -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "airline_policy.csv")
+
+
+def _load_policies() -> dict[str, dict]:
+    global _POLICY_TABLE
+    with _POLICY_LOCK:
+        if _POLICY_TABLE is not None:
+            return _POLICY_TABLE
+        table: dict[str, dict] = {}
+        try:
+            with open(_policy_csv_path(), newline="", encoding="utf-8") as handle:
+                for row in csv.DictReader(handle):
+                    airline_name = (row.get("airline") or "").strip()
+                    if not airline_name:
+                        continue
+                    tier = (row.get("type") or "FSC").strip()
+                    default_bt = "lcc" if tier == "LCC" else "hybrid" if tier == "hybrid" else "standard_fsc"
+                    try:
+                        ontime = float(row.get("ontime_score") or 0.8)
+                    except ValueError:
+                        ontime = 0.8
+                    ontime = max(0.0, min(1.0, ontime))
+                    table[airline_name.lower()] = {
+                        "airline": airline_name,
+                        "airline_zh": zh(airline_name),
+                        "type": tier,
+                        "checked_kg": int(row.get("checked_kg") or 0),
+                        "carry_on_kg": int(row.get("carry_on_kg") or 0),
+                        "seat_fee": (row.get("seat_fee") or "free").strip(),
+                        "bag_fee_twd": int(row.get("bag_fee_twd") or 0),
+                        "seat_fee_twd": int(row.get("seat_fee_twd") or 0),
+                        "brand_tier": (row.get("brand_tier") or default_bt).strip(),
+                        "ontime_score": ontime,
+                        "note": (row.get("note") or "").strip(),
+                    }
+        except OSError:
+            table = {}
+        _POLICY_TABLE = table
+        return _POLICY_TABLE
+
+
+def refresh_policy() -> None:
+    """Clear the cached airline policy table (useful for tests)."""
+    global _POLICY_TABLE
+    with _POLICY_LOCK:
+        _POLICY_TABLE = None
+
+
+def _split_airlines(name: str | None) -> list[str]:
+    if not name:
+        return []
+    parts = [p.strip() for p in str(name).split("/") if p.strip()]
+    return parts or [str(name).strip()]
+
+
+def policy(name: str | None) -> dict | None:
+    """Look up airline policy row from data/airline_policy.csv (English/ZH/provider alias)."""
+    if not name:
+        return None
+    table = _load_policies()
+    token = str(name).strip()
+    if not token:
+        return None
+    low = token.lower()
+    if low in table:
+        return dict(table[low])
+    alias = _PROVIDER_TO_EN.get(low) or _ZH_TO_EN.get(low)
+    if alias and alias.lower() in table:
+        return dict(table[alias.lower()])
+    return None
+
+
+def _single_tier(name: str | None) -> str:
+    if not name:
+        return "FSC"
+    row = policy(name)
+    if row and row.get("type") in ("FSC", "LCC", "hybrid"):
+        return row["type"]
+    token = str(name).strip()
+    low = token.lower()
+    canonical = _PROVIDER_TO_EN.get(low) or _ZH_TO_EN.get(low) or token
+    if is_lcc(canonical) or is_lcc(token):
+        return "LCC"
+    return "FSC"
+
+
+def tier_of(name: str | None) -> str:
+    """Return airline tier: 'FSC', 'LCC', or 'hybrid'.
+
+    Composite round-trip names like 'EVA Air / Tigerair Taiwan' resolve to 'hybrid'
+    when legs mix FSC and LCC.
+    """
+    parts = _split_airlines(name)
+    if not parts:
+        return "FSC"
+    tiers = {_single_tier(p) for p in parts}
+    if len(tiers) == 1:
+        return next(iter(tiers))
+    return "hybrid"
+
+
+def brand_tier_of(name: str | None) -> str:
+    """Return 'premium_fsc', 'standard_fsc', 'hybrid', or 'lcc'."""
+    parts = _split_airlines(name)
+    if not parts:
+        return "standard_fsc"
+    if len(parts) == 1:
+        row = policy(parts[0])
+        if row and row.get("brand_tier") in BRAND_TIER_SCORES:
+            return row["brand_tier"]
+        t = _single_tier(parts[0])
+        return "lcc" if t == "LCC" else "hybrid" if t == "hybrid" else "standard_fsc"
+    sub_tiers = [brand_tier_of(p) for p in parts]
+    if len(set(sub_tiers)) == 1:
+        return sub_tiers[0]
+    # Average score maps to nearest tier for mixed carriers
+    avg = sum(BRAND_TIER_SCORES.get(t, 0.85) for t in sub_tiers) / len(sub_tiers)
+    if avg >= 0.92:
+        return "premium_fsc"
+    if avg >= 0.75:
+        return "standard_fsc"
+    if avg >= 0.55:
+        return "hybrid"
+    return "lcc"
+
+
+def _single_addon(name: str | None, *, include_bag: bool = True, include_seat: bool = True) -> tuple[int, int]:
+    row = policy(name)
+    if row is not None:
+        bag = int(row.get("bag_fee_twd") or 0) if include_bag else 0
+        seat = int(row.get("seat_fee_twd") or 0) if include_seat else 0
+        return bag, seat
+    if _single_tier(name) == "LCC":
+        bag = DEFAULT_LCC_BAG_FEE_TWD if include_bag else 0
+        seat = DEFAULT_LCC_SEAT_FEE_TWD if include_seat else 0
+        return bag, seat
+    return 0, 0
+
+
+def all_in_addon_twd(
+    name: str | None,
+    *,
+    include_bag: bool = True,
+    include_seat: bool = True,
+) -> dict:
+    """Return estimated round-trip baggage + seat add-on fees in TWD."""
+    parts = _split_airlines(name)
+    if not parts:
+        return {"bag_fee_twd": 0, "seat_fee_twd": 0, "addon_twd": 0}
+    bags, seats = zip(*(_single_addon(p, include_bag=include_bag, include_seat=include_seat) for p in parts))
+    bag_twd = round(sum(bags) / len(bags))
+    seat_twd = round(sum(seats) / len(seats))
+    return {
+        "bag_fee_twd": bag_twd,
+        "seat_fee_twd": seat_twd,
+        "addon_twd": bag_twd + seat_twd,
+    }
+
+
+def all_in_price_twd(
+    base_twd: float | int,
+    name: str | None,
+    *,
+    include_bag: bool = True,
+    include_seat: bool = True,
+) -> int:
+    """All-in Fair Price = base_twd + bag_fee_twd + seat_fee_twd."""
+    addon = all_in_addon_twd(name, include_bag=include_bag, include_seat=include_seat)
+    return round(float(base_twd) + addon["addon_twd"])
+
+
+def fsc_moat_recommendation(
+    fsc_all_in: float,
+    lcc_all_in: float,
+    threshold_twd: float = DEFAULT_FSC_MOAT_TWD,
+) -> dict | None:
+    """Recommend FSC when all-in FSC minus all-in LCC is within threshold_twd."""
+    gap = round(float(fsc_all_in) - float(lcc_all_in))
+    if gap <= float(threshold_twd):
+        if gap <= 0:
+            reason = f"含行李與選位後，傳統航空反而省 NT${abs(gap):,}，建議直上傳統航空"
+        else:
+            reason = f"含行李與選位後，傳統航空僅貴 NT${gap:,}（低於 NT${round(threshold_twd):,} 護城河），建議直上傳統航空"
+        return {
+            "recommended": True,
+            "gap_twd": gap,
+            "threshold_twd": round(float(threshold_twd)),
+            "fsc_all_in_twd": round(float(fsc_all_in)),
+            "lcc_all_in_twd": round(float(lcc_all_in)),
+            "reason": reason,
+        }
+    return None

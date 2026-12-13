@@ -16,6 +16,7 @@ instead of being re-priced at today\'s.
 from __future__ import annotations
 
 import json as _json
+import os
 import threading
 import time
 import urllib.request
@@ -66,7 +67,10 @@ class Conversion:
         return asdict(self)
 
 
-def _fetch_rates() -> dict[str, float]:
+def _fetch_live() -> dict[str, float]:
+    """Live open.er-api.com fetch, blocked in `FLIGHTCLAW_TEST_MODE=1`."""
+    if os.environ.get("FLIGHTCLAW_TEST_MODE") == "1":
+        raise RuntimeError("blocked live FX fetch in test mode")
     req = urllib.request.Request(RATES_URL, headers={"User-Agent": "flightclaw/1.0"})
     with urllib.request.urlopen(req, timeout=5) as resp:
         data = _json.loads(resp.read())
@@ -74,6 +78,10 @@ def _fetch_rates() -> dict[str, float]:
         raise RuntimeError(f"rate API returned result={data.get('result')!r}")
     # The API gives 1 TWD = X foreign; we want 1 foreign = X TWD.
     return {k: 1 / v for k, v in data.get("rates", {}).items() if v}
+
+
+def _fetch_rates() -> dict[str, float]:
+    return _fetch_live()
 
 
 def refresh(force: bool = False) -> dict:

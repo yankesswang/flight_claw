@@ -22,16 +22,18 @@ Everything now goes through `refresh_flight`, which:
 from __future__ import annotations
 
 import json
+import os
 import random
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 try:
-    from . import fx, source_health
+    from . import advice, fx, source_health
     from .database import PriceHistory, TrackedFlight, get_session
     from .flight_links import search_results_url
 except ImportError:  # loaded via sys.path, which is how every entry point runs
+    import advice
     import fx
     import source_health
     from database import PriceHistory, TrackedFlight, get_session
@@ -40,6 +42,13 @@ except ImportError:  # loaded via sys.path, which is how every entry point runs
 from helpers import build_filters
 from official_price_check import PROVIDER_LABELS, cheaper_official_price, official_booking_url
 from search_utils import cheapest_offer, offer_total, search_with_currency
+
+_REAL_SEARCH_WITH_CURRENCY = search_with_currency
+_REAL_CHEAPER_OFFICIAL_PRICE = cheaper_official_price
+
+
+def _is_test_mode() -> bool:
+    return (os.environ.get("FLIGHTCLAW_TEST_MODE") or "").strip() == "1"
 
 SOURCE_NAME = "google_flights"
 
@@ -75,6 +84,8 @@ class ScanOutcome:
     # Populated on failure: the last price we still trust, so the caller can say
     # "keeping the figure from 2 days ago" rather than showing nothing.
     last_known: dict | None = None
+    value_score: float | None = None
+    schedule: dict | None = None
 
     def as_dict(self) -> dict:
         return {
@@ -93,6 +104,8 @@ class ScanOutcome:
             "advice": self.advice,
             "last_known": self.last_known,
             "legs": self.legs,
+            "value_score": self.value_score,
+            "schedule": self.schedule,
         }
 
 
@@ -114,6 +127,8 @@ def _try_official(origin: str, destination: str, date_str: str, current_price_tw
     "no official opinion", not fail the whole refresh. See official_price_check
     for why China Airlines isn't in this list.
     """
+    if _is_test_mode() and cheaper_official_price is _REAL_CHEAPER_OFFICIAL_PRICE:
+        return None
     try:
         travel_date = datetime.strptime(str(date_str), "%Y-%m-%d").date()
         twd = float(current_price_twd) if current_price_twd is not None else None
@@ -153,8 +168,29 @@ def _leg_flights(result) -> list[dict]:
             "arrival_airport": getattr(arr_ap, "value", None) or (str(arr_ap) if arr_ap else None),
             "departure_time": dep.strftime("%H:%M") if hasattr(dep, "strftime") else None,
             "arrival_time": arr.strftime("%H:%M") if hasattr(arr, "strftime") else None,
+            "aircraft": getattr(leg, "aircraft", None),
         })
     return rows
+
+
+def schedule_value_for_legs(
+    legs: dict | None,
+    price_twd: float | None,
+    airline: str | None = None,
+    *,
+    include_bag: bool = True,
+    include_seat: bool = True,
+) -> dict | None:
+    """Compute P1-3 schedule utility and composite value_score for parsed leg dicts."""
+    if price_twd is None or price_twd <= 0:
+        return None
+    return advice.compute_value_score(
+        price_twd,
+        airline,
+        legs=legs,
+        include_bag=include_bag,
+        include_seat=include_seat,
+    )
 
 
 def leg_detail(origin, destination, date, result, raw_price, currency, price_twd,
@@ -234,6 +270,8 @@ def last_known_price(flight_id: str) -> dict | None:
 
 def _attempt(flight) -> tuple[str, object, str | None, str | None]:
     """One search. Returns (category, result, currency, message)."""
+    if _is_test_mode() and search_with_currency is _REAL_SEARCH_WITH_CURRENCY:
+        return source_health.CONNECTION, None, None, "blocked live fli search in test mode"
     try:
         filters = build_filters(
             flight.origin, flight.destination, flight.date,
@@ -263,6 +301,8 @@ def _attempt_leg(origin: str, destination: str, date: str, cabin: str, stops: st
     """One *one-way* search for a single leg. Same contract as `_attempt`,
     minus the flight/snapshot object — used to price each half of a round
     trip independently (see `_refresh_round_trip`)."""
+    if _is_test_mode() and search_with_currency is _REAL_SEARCH_WITH_CURRENCY:
+        return source_health.CONNECTION, None, None, "blocked live fli search in test mode"
     try:
         filters = build_filters(origin, destination, date, None, cabin, stops)
     except KeyError as exc:
@@ -427,11 +467,14 @@ def _refresh_round_trip(flight_id, route, snapshot, source, max_attempts, sleep)
         flight.currency = "TWD"
         session.commit()
 
+    sched = schedule_value_for_legs(legs, total_twd, airline)
     return ScanOutcome(
         flight_id, route, True, source_health.OK,
         price=total_twd, currency="TWD", price_twd=total_twd,
         airline=airline, booking_url=booking_url, attempts=total_attempts,
         price_provider=provider, legs=legs,
+        value_score=sched["value_score"] if sched else None,
+        schedule=sched,
     )
 
 
@@ -550,9 +593,13 @@ def refresh_flight(
         flight.currency = write_currency
         session.commit()
 
+    ow_legs = {"outbound": {"flights": [] if provider else _leg_flights(result)}}
+    sched = schedule_value_for_legs(ow_legs, write_twd, write_airline)
     return ScanOutcome(
         flight_id, route, True, source_health.OK,
         price=write_price, currency=write_currency, price_twd=write_twd,
         airline=write_airline, booking_url=booking_url, attempts=attempts,
         price_provider=provider,
+        value_score=sched["value_score"] if sched else None,
+        schedule=sched,
     )

@@ -1,79 +1,79 @@
-airline,type,checked_kg,carry_on_kg,seat_fee,note
-EVA Air,FSC,23,7,free,經濟艙含 23kg 托運（部分促銷艙等 20kg）。選位免費。
-China Airlines,FSC,23,7,free,經濟艙含 23kg 托運。選位免費。
-Starlux Airlines,FSC,23,7,paid,經濟艙含 23kg 托運。前排與安全門座位需加價。
-STARLUX Airlines,FSC,23,7,paid,經濟艙含 23kg 托運。前排與安全門座位需加價。
-Tigerair Taiwan,LCC,0,10,paid,基本票不含托運，需另購（線上加購比機場便宜很多）。選位全部要錢。
-Uni Airways,FSC,20,7,free,國內外線行李額度依航線不同。
-Japan Airlines,FSC,23,10,free,經濟艙含 2 件 23kg 托運（美洲線），亞洲線 1 件。
-All Nippon Airways,FSC,23,10,free,經濟艙含 23kg 托運，美洲線 2 件。
-Peach Aviation,LCC,0,7,paid,基本票不含托運。手提僅 7kg（含個人物品合計）。選位要錢。
-Jetstar Japan,LCC,0,7,paid,Starter 票種不含托運。手提 7kg 嚴格秤重。
-Zipair,LCC,0,7,paid,Standard 票不含托運。長程廉航，餐食也要另購。
-Spring Airlines Japan,LCC,0,7,paid,基本票不含托運，手提限制嚴格。
-Skymark Airlines,hybrid,20,10,free,日本國內線，含 20kg 托運。
-Korean Air,FSC,23,10,free,經濟艙含 23kg 托運。
-Asiana Airlines,FSC,23,10,free,經濟艙含 23kg 托運。
-Jeju Air,LCC,15,10,paid,部分票種含 15kg 托運，促銷票不含，訂票時要看清楚。
-Jin Air,LCC,15,10,paid,部分票種含 15kg。
-T'way Air,LCC,15,10,paid,部分票種含 15kg，促銷票不含。
-Air Busan,LCC,15,10,paid,部分票種含 15kg。
-Air Seoul,LCC,15,10,paid,部分票種含 15kg。
-Eastar Jet,LCC,15,10,paid,部分票種含 15kg。
-Air Premia,hybrid,23,10,paid,長程中價位航空，經濟艙含 23kg。
-Cathay Pacific,FSC,23,7,free,經濟艙含 23kg 托運。
-Hong Kong Airlines,FSC,20,7,free,經濟艙含 20kg 托運。
-Hong Kong Express Airways,LCC,0,7,paid,基本票不含托運。
-Greater Bay Airlines,LCC,20,7,paid,含 20kg 托運，選位需加價。
-Air Macau,FSC,23,7,free,經濟艙含 23kg。
-Singapore Airlines,FSC,30,7,free,經濟艙含 30kg 托運，額度較高。
-Scoot,LCC,0,10,paid,基本票不含托運。新加坡航空旗下廉航。
-Thai Airways,FSC,30,7,free,經濟艙含 30kg。
-Thai AirAsia,LCC,0,7,paid,基本票不含托運，線上加購便宜。
-Thai Lion Air,LCC,20,7,paid,含 20kg 托運。
-AirAsia,LCC,0,7,paid,基本票不含托運。手提 7kg 嚴格。
-AirAsia X,LCC,0,7,paid,長程廉航，基本票不含托運與餐食。
-Malaysia Airlines,FSC,30,7,free,經濟艙含 30kg。
-Batik Air,hybrid,20,7,paid,含 20kg 托運。
-Vietnam Airlines,FSC,23,10,free,經濟艙含 23kg。
-VietJet Air,LCC,0,7,paid,基本票不含托運。手提限制嚴格且常在登機口秤重。
-Bamboo Airways,hybrid,20,7,paid,含 20kg 托運。
-Philippine Airlines,FSC,23,7,free,經濟艙含 23kg。
-Cebu Pacific,LCC,0,7,paid,基本票不含托運。
-Garuda Indonesia,FSC,30,7,free,經濟艙含 30kg。
-Emirates,FSC,30,7,free,經濟艙含 30kg 托運。
-Qatar Airways,FSC,30,7,free,經濟艙含 30kg 托運。
-Etihad Airways,FSC,30,7,free,經濟艙含 30kg。
-Turkish Airlines,FSC,23,8,free,經濟艙含 23kg。
-Air India,FSC,25,8,free,經濟艙含 25kg。
-IndiGo,LCC,15,7,paid,含 15kg 托運。
-SriLankan Airlines,FSC,30,7,free,經濟艙含 30kg。
-Qantas,FSC,30,7,free,經濟艙含 30kg。
-Jetstar,LCC,0,7,paid,Starter 票不含托運。
-Air New Zealand,FSC,23,7,free,經濟艙含 23kg。
-United Airlines,FSC,23,10,paid,跨太平洋線含 1 件 23kg；美國國內段托運要錢。選位常需加價。
-Delta Air Lines,FSC,23,10,paid,跨太平洋線含 1 件 23kg；國內段托運要錢。
-American Airlines,FSC,23,10,paid,跨太平洋線含 1 件 23kg；國內段托運要錢。
-Air Canada,FSC,23,10,paid,經濟艙基本票（Basic）不含托運，要看票種。
-Alaska Airlines,FSC,0,10,paid,美國國內線，托運要錢。
-British Airways,FSC,23,23,paid,經濟艙含 23kg；Basic 票種不含。手提額度大方。
-Air France,FSC,23,12,paid,經濟艙 Light 票種不含托運。
-KLM,FSC,23,12,paid,經濟艙 Light 票種不含托運。
-Lufthansa,FSC,23,8,paid,經濟艙 Light 票種不含托運。
-Swiss,FSC,23,8,paid,經濟艙 Light 票種不含托運。
-Austrian Airlines,FSC,23,8,paid,經濟艙 Light 票種不含托運。
-KLM Cityhopper,FSC,23,12,paid,同 KLM 票種規則。
-Iberia,FSC,23,10,paid,經濟艙 Basic 票種不含托運。
-Finnair,FSC,23,8,paid,經濟艙 Light 票種不含托運。
-SAS,FSC,23,8,paid,SAS Go Light 不含托運。
-Ryanair,LCC,0,10,paid,基本票只含一個小包（40x20x25cm）。行李與選位費用高於票價是常態。
-Wizz Air,LCC,0,10,paid,基本票只含一個小包。
-easyJet,LCC,0,15,paid,基本票只含一個座位下的小包。
-Vueling,LCC,0,10,paid,Basic 票不含托運。
-Norwegian,LCC,0,10,paid,LowFare 票不含托運。
-Air China,FSC,23,8,free,經濟艙含 23kg。
-China Eastern Airlines,FSC,23,8,free,經濟艙含 23kg。
-China Southern Airlines,FSC,23,8,free,經濟艙含 23kg。
-XiamenAir,FSC,23,8,free,經濟艙含 23kg。
-Juneyao Airlines,hybrid,23,8,paid,經濟艙含 23kg。
-Spring Airlines,LCC,0,7,paid,基本票不含托運，手提 7kg。
+airline,type,checked_kg,carry_on_kg,seat_fee,bag_fee_twd,seat_fee_twd,brand_tier,ontime_score,note
+EVA Air,FSC,23,7,free,0,0,premium_fsc,0.90,經濟艙含 23kg 托運（部分促銷艙等 20kg）。選位免費。
+China Airlines,FSC,23,7,free,0,0,standard_fsc,0.86,經濟艙含 23kg 托運。選位免費。
+Starlux Airlines,FSC,23,7,paid,0,0,premium_fsc,0.89,經濟艙含 23kg 托運。前排與安全門座位需加價。
+STARLUX Airlines,FSC,23,7,paid,0,0,premium_fsc,0.89,經濟艙含 23kg 托運。前排與安全門座位需加價。
+Tigerair Taiwan,LCC,0,10,paid,1800,600,lcc,0.78,基本票不含托運，需另購（線上加購比機場便宜很多）。選位全部要錢。
+Uni Airways,FSC,20,7,free,0,0,standard_fsc,0.85,國內外線行李額度依航線不同。
+Japan Airlines,FSC,23,10,free,0,0,premium_fsc,0.92,經濟艙含 2 件 23kg 托運（美洲線），亞洲線 1 件。
+All Nippon Airways,FSC,23,10,free,0,0,premium_fsc,0.91,經濟艙含 23kg 托運，美洲線 2 件。
+Peach Aviation,LCC,0,7,paid,2000,600,lcc,0.77,基本票不含托運。手提僅 7kg（含個人物品合計）。選位要錢。
+Jetstar Japan,LCC,0,7,paid,1800,600,lcc,0.76,Starter 票種不含托運。手提 7kg 嚴格秤重。
+Zipair,LCC,0,7,paid,2200,800,lcc,0.82,Standard 票不含托運。長程廉航，餐食也要另購。
+Spring Airlines Japan,LCC,0,7,paid,1800,600,lcc,0.75,基本票不含托運，手提限制嚴格。
+Skymark Airlines,hybrid,20,10,free,0,0,hybrid,0.86,日本國內線，含 20kg 托運。
+Korean Air,FSC,23,10,free,0,0,premium_fsc,0.88,經濟艙含 23kg 托運。
+Asiana Airlines,FSC,23,10,free,0,0,standard_fsc,0.84,經濟艙含 23kg 托運。
+Jeju Air,LCC,15,10,paid,0,500,lcc,0.76,部分票種含 15kg 托運，促銷票不含，訂票時要看清楚。
+Jin Air,LCC,15,10,paid,0,500,lcc,0.78,部分票種含 15kg。
+T'way Air,LCC,15,10,paid,0,500,lcc,0.75,部分票種含 15kg，促銷票不含。
+Air Busan,LCC,15,10,paid,0,500,lcc,0.77,部分票種含 15kg。
+Air Seoul,LCC,15,10,paid,0,500,lcc,0.76,部分票種含 15kg。
+Eastar Jet,LCC,15,10,paid,0,500,lcc,0.75,部分票種含 15kg。
+Air Premia,hybrid,23,10,paid,0,600,hybrid,0.81,長程中價位航空，經濟艙含 23kg。
+Cathay Pacific,FSC,23,7,free,0,0,premium_fsc,0.87,經濟艙含 23kg 托運。
+Hong Kong Airlines,FSC,20,7,free,0,0,standard_fsc,0.80,經濟艙含 20kg 托運。
+Hong Kong Express Airways,LCC,0,7,paid,1800,600,lcc,0.76,基本票不含托運。
+Greater Bay Airlines,LCC,20,7,paid,0,500,lcc,0.77,含 20kg 托運，選位需加價。
+Air Macau,FSC,23,7,free,0,0,standard_fsc,0.81,經濟艙含 23kg。
+Singapore Airlines,FSC,30,7,free,0,0,premium_fsc,0.91,經濟艙含 30kg 托運，額度較高。
+Scoot,LCC,0,10,paid,1800,600,lcc,0.78,基本票不含托運。新加坡航空旗下廉航。
+Thai Airways,FSC,30,7,free,0,0,standard_fsc,0.82,經濟艙含 30kg。
+Thai AirAsia,LCC,0,7,paid,1600,500,lcc,0.77,基本票不含托運，線上加購便宜。
+Thai Lion Air,LCC,20,7,paid,0,500,lcc,0.75,含 20kg 托運。
+AirAsia,LCC,0,7,paid,1600,500,lcc,0.76,基本票不含托運。手提 7kg 嚴格。
+AirAsia X,LCC,0,7,paid,2200,700,lcc,0.76,長程廉航，基本票不含托運與餐食。
+Malaysia Airlines,FSC,30,7,free,0,0,standard_fsc,0.83,經濟艙含 30kg。
+Batik Air,hybrid,20,7,paid,0,500,hybrid,0.78,含 20kg 托運。
+Vietnam Airlines,FSC,23,10,free,0,0,standard_fsc,0.83,經濟艙含 23kg。
+VietJet Air,LCC,0,7,paid,1600,500,lcc,0.72,基本票不含托運。手提限制嚴格且常在登機口秤重。
+Bamboo Airways,hybrid,20,7,paid,0,500,hybrid,0.80,含 20kg 托運。
+Philippine Airlines,FSC,23,7,free,0,0,standard_fsc,0.80,經濟艙含 23kg。
+Cebu Pacific,LCC,0,7,paid,1600,500,lcc,0.73,基本票不含托運。
+Garuda Indonesia,FSC,30,7,free,0,0,standard_fsc,0.84,經濟艙含 30kg。
+Emirates,FSC,30,7,free,0,0,premium_fsc,0.89,經濟艙含 30kg 托運。
+Qatar Airways,FSC,30,7,free,0,0,premium_fsc,0.90,經濟艙含 30kg 托運。
+Etihad Airways,FSC,30,7,free,0,0,premium_fsc,0.87,經濟艙含 30kg。
+Turkish Airlines,FSC,23,8,free,0,0,standard_fsc,0.82,經濟艙含 23kg。
+Air India,FSC,25,8,free,0,0,standard_fsc,0.76,經濟艙含 25kg。
+IndiGo,LCC,15,7,paid,0,500,lcc,0.79,含 15kg 托運。
+SriLankan Airlines,FSC,30,7,free,0,0,standard_fsc,0.80,經濟艙含 30kg。
+Qantas,FSC,30,7,free,0,0,premium_fsc,0.86,經濟艙含 30kg。
+Jetstar,LCC,0,7,paid,1800,600,lcc,0.76,Starter 票不含托運。
+Air New Zealand,FSC,23,7,free,0,0,premium_fsc,0.87,經濟艙含 23kg。
+United Airlines,FSC,23,10,paid,0,600,standard_fsc,0.81,跨太平洋線含 1 件 23kg；美國國內段托運要錢。選位常需加價。
+Delta Air Lines,FSC,23,10,paid,0,600,standard_fsc,0.84,跨太平洋線含 1 件 23kg；國內段托運要錢。
+American Airlines,FSC,23,10,paid,0,600,standard_fsc,0.80,跨太平洋線含 1 件 23kg；國內段托運要錢。
+Air Canada,FSC,23,10,paid,0,600,standard_fsc,0.80,經濟艙基本票（Basic）不含托運，要看票種。
+Alaska Airlines,FSC,0,10,paid,2000,600,standard_fsc,0.83,美國國內線，托運要錢。
+British Airways,FSC,23,23,paid,0,600,premium_fsc,0.83,經濟艙含 23kg；Basic 票種不含。手提額度大方。
+Air France,FSC,23,12,paid,0,600,premium_fsc,0.84,經濟艙 Light 票種不含托運。
+KLM,FSC,23,12,paid,0,600,premium_fsc,0.85,經濟艙 Light 票種不含托運。
+Lufthansa,FSC,23,8,paid,0,600,premium_fsc,0.83,經濟艙 Light 票種不含托運。
+Swiss,FSC,23,8,paid,0,600,premium_fsc,0.86,經濟艙 Light 票種不含托運。
+Austrian Airlines,FSC,23,8,paid,0,600,standard_fsc,0.84,經濟艙 Light 票種不含托運。
+KLM Cityhopper,FSC,23,12,paid,0,500,standard_fsc,0.84,同 KLM 票種規則。
+Iberia,FSC,23,10,paid,0,600,standard_fsc,0.84,經濟艙 Basic 票種不含托運。
+Finnair,FSC,23,8,paid,0,600,standard_fsc,0.85,經濟艙 Light 票種不含托運。
+SAS,FSC,23,8,paid,0,600,standard_fsc,0.82,SAS Go Light 不含托運。
+Ryanair,LCC,0,10,paid,2200,800,lcc,0.79,基本票只含一個小包（40x20x25cm）。行李與選位費用高於票價是常態。
+Wizz Air,LCC,0,10,paid,2200,800,lcc,0.76,基本票只含一個小包。
+easyJet,LCC,0,15,paid,2000,700,lcc,0.78,基本票只含一個座位下的小包。
+Vueling,LCC,0,10,paid,2000,700,lcc,0.77,Basic 票不含托運。
+Norwegian,LCC,0,10,paid,2000,700,lcc,0.78,LowFare 票不含托運。
+Air China,FSC,23,8,free,0,0,standard_fsc,0.80,經濟艙含 23kg。
+China Eastern Airlines,FSC,23,8,free,0,0,standard_fsc,0.81,經濟艙含 23kg。
+China Southern Airlines,FSC,23,8,free,0,0,standard_fsc,0.81,經濟艙含 23kg。
+XiamenAir,FSC,23,8,free,0,0,standard_fsc,0.83,經濟艙含 23kg。
+Juneyao Airlines,hybrid,23,8,paid,0,400,hybrid,0.81,經濟艙含 23kg。
+Spring Airlines,LCC,0,7,paid,1600,500,lcc,0.76,基本票不含托運，手提 7kg。
