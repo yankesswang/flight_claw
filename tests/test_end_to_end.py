@@ -330,5 +330,114 @@ class SystemStatusTests(unittest.TestCase):
         self.assertEqual(snapshot["database"]["pending_migrations"], [])
 
 
+class HubIntegrationTests(unittest.TestCase):
+    """M3 hub integration across mounted routers, schedulers, and job kinds."""
+
+    def setUp(self):
+        self._autostart = jobs.AUTOSTART_WORKER
+        jobs.AUTOSTART_WORKER = False
+        self.db = TempDatabase(prefix="flightclaw-hub-e2e-")
+        self.db.start()
+        self.client = TestClient(api.app)
+
+    def tearDown(self):
+        jobs.AUTOSTART_WORKER = self._autostart
+        self.db.stop()
+
+    def test_shopping_share_vote_and_transit_passes_via_api(self):
+        trip_res = self.client.post("/api/trips", json={
+            "name": "關西五日整合測試",
+            "origin": "TPE",
+            "destination": "KIX",
+            "depart_date": "2027-06-10",
+            "return_date": "2027-06-14",
+            "adults": 2,
+            "rooms": 1,
+            "status": "booked",
+            "pnr": "SECRET999",
+            "booked_flight_twd": 22000,
+        })
+        self.assertEqual(trip_res.status_code, 201, trip_res.text)
+        trip_id = trip_res.json()["id"]
+
+        # 1. Shopping router mounted in api.py
+        add_shop = self.client.post(f"/api/trips/{trip_id}/shopping", json={
+            "title": "抹茶餅乾",
+            "area_name": "宇治",
+            "est_jpy": 3200,
+            "tax_free_eligible": True,
+            "weight_kg": 0.6,
+        })
+        self.assertEqual(add_shop.status_code, 201, add_shop.text)
+        item_id = add_shop.json()["item"]["id"]
+
+        list_shop = self.client.get(f"/api/trips/{trip_id}/shopping")
+        self.assertEqual(list_shop.status_code, 200)
+        self.assertEqual(len(list_shop.json()["items"]), 1)
+
+        patch_shop = self.client.patch(f"/api/trips/shopping/{item_id}", json={"bought": True})
+        self.assertEqual(patch_shop.status_code, 200)
+        self.assertTrue(patch_shop.json()["item"]["bought"])
+
+        del_shop = self.client.delete(f"/api/trips/shopping/{item_id}")
+        self.assertEqual(del_shop.status_code, 200)
+
+        # 2. Transit passes route mounted & reachable
+        passes_res = self.client.get(f"/api/trips/{trip_id}/transit-passes")
+        self.assertEqual(passes_res.status_code, 200, passes_res.text)
+        self.assertIn("passes", passes_res.json())
+
+        # 3. Companion share & vote routes reachable and redact sensitive fields
+        share_res = self.client.post(f"/api/trips/{trip_id}/share", json={"ttl_days": 7})
+        self.assertEqual(share_res.status_code, 201, share_res.text)
+        token = share_res.json()["token"]
+
+        page = self.client.get(f"/share/{token}")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("關西五日整合測試", page.text)
+        self.assertNotIn("SECRET999", page.text)
+
+        vote_res = self.client.post(f"/api/share/{token}/vote", json={
+            "item_key": "item:1", "voter_name": "Alice", "vote": 1, "comment": "想去!",
+        })
+        self.assertEqual(vote_res.status_code, 201, vote_res.text)
+        self.assertTrue(vote_res.json()["ok"])
+
+    def test_guardian_and_flight_status_jobs_and_schedulers_offline(self):
+        # Create a booked trip so jobs & schedulers exercise real paths safely offline
+        trip_res = self.client.post("/api/trips", json={
+            "name": "護航排程測試",
+            "origin": "TPE",
+            "destination": "NRT",
+            "depart_date": (datetime.now(timezone.utc) + timedelta(days=5)).date().isoformat(),
+            "return_date": (datetime.now(timezone.utc) + timedelta(days=9)).date().isoformat(),
+            "adults": 2,
+            "rooms": 1,
+            "status": "booked",
+        })
+        self.assertEqual(trip_res.status_code, 201)
+        trip_id = trip_res.json()["id"]
+
+        g_job, created = jobs.enqueue("guardian_check", {"trip_id": trip_id, "notify_user": False})
+        self.assertTrue(created)
+        g_done = jobs.run_job(g_job["id"], sleep=lambda _s: None)
+        self.assertEqual(g_done["status"], "done")
+        self.assertEqual(g_done["done"], 1)
+
+        f_job, f_created = jobs.enqueue("flight_status_check", {"trip_id": trip_id, "notify_user": False})
+        self.assertTrue(f_created)
+        f_done = jobs.run_job(f_job["id"], sleep=lambda _s: None)
+        self.assertEqual(f_done["status"], "done")
+        self.assertEqual(f_done["done"], 1)
+
+        # stay_check.run_scan() + check_rebooking_guardian() run cleanly offline
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("stay_check", str(ROOT / "scripts" / "stay_check.py"))
+        stay_chk = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(stay_chk)
+        scan_summary = stay_chk.run_scan()
+        self.assertIn("rebook_guardian", scan_summary)
+
+
 if __name__ == "__main__":
     unittest.main()

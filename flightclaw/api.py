@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
 """FlightClaw REST API - run with: python3 api.py"""
 
+import asyncio
 import os
 import re
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
 import json as _json
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -37,7 +39,7 @@ try:
     from .flight_links import search_results_url as build_google_flights_url
     from .scripts.search_utils import cheapest_offer, offer_total, search_with_currency
     from . import stay_api
-    from . import routes_fx, routes_itinerary, routes_plan, routes_trip, routes_usage, routes_watches
+    from . import routes_fx, routes_itinerary, routes_plan, routes_shopping, routes_trip, routes_usage, routes_watches
     from . import usage  # noqa: F401 — 讓 create_all 看得到 api_usage
     from .maps import models as maps_models  # noqa: F401 — 讓 create_all 看得到這三張表
 except ImportError:
@@ -66,6 +68,7 @@ except ImportError:
     import usage  # noqa: F401
     from maps import models as maps_models  # noqa: F401
     import routes_plan
+    import routes_shopping
     import routes_trip
     import routes_watches
 
@@ -1836,14 +1839,16 @@ def _serialize_tracked(
 
 try:
     from . import agent as chat_agent
+    from . import tool_registry
     from . import (
         airlines, fx_track, holidays, itinerary_agent, itinerary_chat,
-        itinerary_meals, itinerary_stays, leave, signals, trip_bookings,
-        trip_expenses, trips, watches,
+        itinerary_meals, itinerary_stays, leave, mcp_client, memory, signals,
+        trip_bookings, trip_expenses, trips, watches,
     )
     from .scripts.env_config import env_int
 except ImportError:
     import agent as chat_agent
+    import tool_registry
     import airlines
     import fx_track
     import holidays
@@ -1852,6 +1857,8 @@ except ImportError:
     import itinerary_meals
     import itinerary_stays
     import leave
+    import mcp_client
+    import memory
     import signals
     import trip_bookings
     import trip_expenses
@@ -2510,7 +2517,10 @@ def _agent_create_trip(destination: str, depart_date: str,
                        status: str = "planning",
                        booked_flight_twd: float | None = None,
                        airline: str | None = None,
-                       pnr: str | None = None):
+                       pnr: str | None = None,
+                       trip_type: str | None = None,
+                       open_jaw_return_origin: str | None = None,
+                       multi_city: list[dict[str, Any]] | None = None):
     orig = (origin or settings.home_origin()).strip().upper()
     dest = (destination or "").strip().upper()
     if len(dest) != 3:
@@ -2523,6 +2533,9 @@ def _agent_create_trip(destination: str, depart_date: str,
         adults=max(1, int(adults or 2)),
         rooms=max(1, int(rooms or 1)),
         status=status if status in ("planning", "booked") else "planning",
+        trip_type=trip_type or "roundtrip",
+        open_jaw_return_origin=open_jaw_return_origin,
+        multi_city=multi_city,
     )
     patch = {}
     if booked_flight_twd is not None:
@@ -2544,6 +2557,9 @@ def _agent_create_trip(destination: str, depart_date: str,
         "adults": created.get("adults"),
         "rooms": created.get("rooms"),
         "status": created.get("status"),
+        "trip_type": created.get("trip_type"),
+        "open_jaw_return_origin": created.get("open_jaw_return_origin"),
+        "multi_city": created.get("multi_city"),
         "_navigate_trip_id": created["id"],
     }
 
@@ -2865,7 +2881,7 @@ def _agent_track_currency(base: str, target_rate: float | None = None,
         return {"error": str(e)}
 
 
-_AGENT_TOOL_IMPLS = {
+tool_registry.register_impls({
     "resolve_holiday": _agent_resolve_holiday,
     "resolve_airports": _agent_resolve_airports,
     "search_flights": _agent_search_flights,
@@ -2903,7 +2919,10 @@ _AGENT_TOOL_IMPLS = {
     "list_fx_rates": _agent_list_fx_rates,
     "convert_currency": _agent_convert_currency,
     "track_currency": _agent_track_currency,
-}
+})
+tool_registry.register_wave2_tools()
+
+_AGENT_TOOL_IMPLS = tool_registry.TOOL_IMPLS
 
 # 這個端點經由 gateway 掛上公網；滑動視窗限流擋住 API 額度被盜刷。
 _chat_hits: deque = deque()
@@ -3026,8 +3045,8 @@ def clear_chat_log():
     return {"ok": True, "deleted": deleted}
 
 
-@app.post("/api/chat")
-def chat(req: ChatRequest):
+def _prepare_chat_turn(req: ChatRequest) -> tuple[str, str, list[dict]]:
+    """Pre-stream / pre-run validation (400 empty, 429 rate-limit) and history load."""
     limit = env_int("FLIGHTCLAW_CHAT_HOURLY_LIMIT", 40)
     now = time.time()
     while _chat_hits and now - _chat_hits[0] > 3600:
@@ -3051,6 +3070,24 @@ def chat(req: ChatRequest):
             .all()
         )
     history = [{"role": r.role, "content": r.content} for r in reversed(rows)]
+    return message, sid, history
+
+
+def _persist_chat_turn(sid: str, message: str, result: dict) -> None:
+    with get_session() as session:
+        session.add(ChatMessage(role="user", content=message, session_id=sid))
+        session.add(ChatMessage(
+            role="assistant",
+            content=result.get("reply") or "",
+            actions_json=_json.dumps(result["actions"], ensure_ascii=False) if result.get("actions") else None,
+            session_id=sid,
+        ))
+        session.commit()
+
+
+@app.post("/api/chat")
+def chat(req: ChatRequest):
+    message, sid, history = _prepare_chat_turn(req)
 
     # 這一輪的 LLM 與工具花費全部算在「AI 助理」頭上，並記到這個 session。
     # 工具裡有些會自己打 Google（查地點、查車程），歸戶要跟著整輪走。
@@ -3063,17 +3100,172 @@ def chat(req: ChatRequest):
         raise HTTPException(502, str(e))
 
     # 就算 LLM 中途失敗丟例外，也是在寫入之前 —— 不會留下沒有回覆的半截對話
-    with get_session() as session:
-        session.add(ChatMessage(role="user", content=message, session_id=sid))
-        session.add(ChatMessage(
-            role="assistant",
-            content=result["reply"],
-            actions_json=_json.dumps(result["actions"], ensure_ascii=False) if result.get("actions") else None,
-            session_id=sid,
-        ))
-        session.commit()
+    _persist_chat_turn(sid, message, result)
     result["session_id"] = sid
     return result
+
+
+@app.post("/api/chat/stream")
+async def chat_stream(req: ChatRequest):
+    """SSE streaming chat endpoint (P0-8)."""
+    message, sid, history = _prepare_chat_turn(req)
+    loop = asyncio.get_running_loop()
+    event_queue: asyncio.Queue = asyncio.Queue()
+    sentinel = object()
+
+    def _push(item: Any) -> None:
+        try:
+            loop.call_soon_threadsafe(event_queue.put_nowait, item)
+        except RuntimeError:
+            pass
+
+    def _worker() -> None:
+        try:
+            with usage.attribute("chat", sid):
+                for ev in chat_agent.stream_chat(
+                    message, history, _AGENT_TOOL_IMPLS, context=req.context,
+                ):
+                    if ev.get("event") == "done":
+                        data = dict(ev.get("data") or {})
+                        _persist_chat_turn(sid, message, data)
+                        data["session_id"] = sid
+                        _push({"event": "done", "data": data})
+                    else:
+                        _push(ev)
+        except Exception as exc:  # noqa: BLE001
+            _push({"event": "error", "data": {"message": str(exc)}})
+        finally:
+            _push(sentinel)
+
+    threading.Thread(target=_worker, name=f"chat-stream-{sid}", daemon=True).start()
+
+    async def _sse_generator():
+        while True:
+            item = await event_queue.get()
+            if item is sentinel:
+                break
+            ev_name = item.get("event") or "message"
+            data_json = _json.dumps(item.get("data") or {}, ensure_ascii=False, default=str)
+            yield f"event: {ev_name}\ndata: {data_json}\n\n"
+
+    return StreamingResponse(
+        _sse_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+# ---------- 3-Layer Persistent Memory (P0-10) ----------
+
+class MemoryPutRequest(BaseModel):
+    scope: str = "user"
+    key: str
+    value: Any
+    trip_id: Optional[str] = None
+    category: str = "preference"
+
+
+@app.get("/api/memory")
+def get_memory_bundle_route(trip_id: Optional[str] = None):
+    return memory.get_memory_bundle(trip_id=trip_id)
+
+
+@app.put("/api/memory")
+def put_memory_route(req: MemoryPutRequest):
+    scp = (req.scope or "user").strip().lower()
+    clean_key = (req.key or "").strip()
+    if not clean_key:
+        raise HTTPException(400, "key 不可為空")
+    if req.value is None or req.value == "":
+        raise HTTPException(400, "value 不可為空")
+    if scp == "user":
+        item = memory.set_user_memory(
+            clean_key, req.value, category=(req.category or "preference").strip() or "preference", source="user",
+        )
+        return {"ok": True, "scope": "user", "item": item}
+    if scp == "trip":
+        tid = (req.trip_id or "").strip()
+        if not tid:
+            raise HTTPException(400, "scope='trip' 時必須提供 trip_id")
+        item = memory.set_trip_memory(tid, clean_key, req.value)
+        return {"ok": True, "scope": "trip", "item": item}
+    raise HTTPException(400, f"不支援的 scope：{req.scope}")
+
+
+@app.delete("/api/memory/{scope}/{key}")
+def delete_memory_route(scope: str, key: str, trip_id: Optional[str] = None):
+    scp = (scope or "").strip().lower()
+    clean_key = (key or "").strip()
+    if scp == "user":
+        deleted = memory.delete_user_memory(clean_key)
+        return {"ok": True, "scope": "user", "key": clean_key, "deleted": deleted}
+    if scp == "trip":
+        tid = (trip_id or "").strip()
+        if not tid:
+            raise HTTPException(400, "scope='trip' 時必須提供 trip_id")
+        deleted = memory.delete_trip_memory(tid, clean_key)
+        return {"ok": True, "scope": "trip", "trip_id": tid, "key": clean_key, "deleted": deleted}
+    raise HTTPException(400, f"不支援的 scope：{scope}")
+
+
+# ---------- External MCP Client Bridge (P0-5) ----------
+
+class McpServerPutRequest(BaseModel):
+    transport: str = "stdio"
+    target: str
+    args: Optional[list[str]] = None
+    env: Optional[dict[str, str]] = None
+    env_json: Optional[Any] = None
+    enabled: bool = True
+
+
+@app.get("/api/mcp-servers")
+def list_mcp_servers_route():
+    return {"servers": mcp_client.list_servers_masked(include_disabled=True)}
+
+
+@app.put("/api/mcp-servers/{name}")
+def put_mcp_server_route(name: str, req: McpServerPutRequest):
+    env_payload = req.env
+    if env_payload is None and req.env_json is not None:
+        if isinstance(req.env_json, dict):
+            env_payload = {str(k): str(v) for k, v in req.env_json.items() if k is not None and v is not None}
+        elif isinstance(req.env_json, str) and req.env_json.strip():
+            try:
+                parsed = _json.loads(req.env_json)
+            except ValueError as exc:
+                raise HTTPException(400, f"env_json 格式錯誤：{exc}")
+            if not isinstance(parsed, dict):
+                raise HTTPException(400, "env_json 必須為 JSON 物件")
+            env_payload = {str(k): str(v) for k, v in parsed.items() if k is not None and v is not None}
+    try:
+        server = mcp_client.upsert_server(
+            name,
+            req.transport,
+            req.target,
+            args=req.args,
+            env=env_payload,
+            enabled=req.enabled,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True, "server": server}
+
+
+@app.delete("/api/mcp-servers/{name}")
+def delete_mcp_server_route(name: str):
+    deleted = mcp_client.delete_server(name)
+    if not deleted:
+        raise HTTPException(404, f"找不到 MCP server：{name}")
+    return {"ok": True, "name": name, "deleted": True}
+
+
+@app.post("/api/mcp-servers/{name}/test")
+def test_mcp_server_route(name: str):
+    res = mcp_client.test_server_connection(name)
+    if not res.get("ok") and str(res.get("error") or "").startswith("找不到"):
+        raise HTTPException(404, res["error"])
+    return res
 
 
 # ---------- 今日機會 ----------
@@ -3255,6 +3447,7 @@ app.include_router(stay_api.router)
 app.include_router(routes_plan.router)
 app.include_router(routes_trip.router)
 app.include_router(routes_itinerary.router)
+app.include_router(routes_shopping.router)
 
 # ---------- 匯率追蹤 ----------
 #

@@ -1,16 +1,25 @@
 #!/usr/bin/env python3
 # Run with: python3 server.py
-"""FlightClaw MCP Server - flight search, tracking, and booking as MCP tools."""
+"""FlightClaw MCP Server - flight search, tracking, trips, itinerary, stays, and FX as MCP tools & resources."""
 
+from __future__ import annotations
+
+import inspect
+import json
 import os
 import sys
 import urllib.parse
 from datetime import datetime, timedelta
+from typing import Any, Callable, Optional
 
 from mcp.server.fastmcp import FastMCP
 
-# Add scripts dir to path so we can import search_utils
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "scripts"))
+_ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+_SCRIPTS_DIR = os.path.join(_ROOT_DIR, "scripts")
+if _ROOT_DIR not in sys.path:
+    sys.path.insert(0, _ROOT_DIR)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
 
 from fli.models import (
     Airport,
@@ -43,6 +52,38 @@ install_fli_proxy_rotation()
 mcp = FastMCP("flightclaw")
 
 BOOKING_BASE_URL = "https://www.google.com/travel/flights/booking?tfs="
+
+LEGACY_MCP_TOOLS: frozenset[str] = frozenset({
+    "search_flights",
+    "search_dates",
+    "book_flight",
+    "track_flight",
+    "check_prices",
+    "list_tracked",
+    "remove_tracked",
+})
+
+COLLISION_ALIASES: dict[str, str] = {
+    "search_flights": "fc_search_flights",
+    "track_flight": "fc_track_flight",
+    "list_tracked": "fc_list_tracked",
+}
+
+_JSON_TYPE_MAP: dict[str, Any] = {
+    "string": str,
+    "integer": int,
+    "number": float,
+    "boolean": bool,
+    "array": list[Any],
+    "object": dict[str, Any],
+}
+
+
+def _import_local(name: str):
+    try:
+        return __import__(f"{__package__}.{name}", fromlist=[name]) if __package__ else __import__(name)
+    except ImportError:
+        return __import__(name)
 
 
 @mcp.tool()
@@ -296,8 +337,159 @@ def book_flight(
     return "\n".join(lines)
 
 
-# Register tracking tools on our mcp instance
+# Register the 4 legacy tracking tools on our mcp instance
 register_tracking_tools(mcp)
+
+
+# ---------- Full Tool Registry Bridge (P1-8) ----------
+
+def _make_mcp_wrapper(mcp_name: str, fn_spec: dict, impl: Callable) -> Callable:
+    """Wrap a `tool_registry.TOOL_IMPLS` function with an explicit signature from its JSON schema."""
+    params_schema = fn_spec.get("parameters") or {}
+    props = params_schema.get("properties") or {}
+    required = set(params_schema.get("required") or [])
+
+    ordered_names = [k for k in props if k in required] + [k for k in props if k not in required]
+    sig_params: list[inspect.Parameter] = []
+    annotations: dict[str, Any] = {"return": str}
+
+    for pname in ordered_names:
+        prop = props.get(pname) or {}
+        py_type = _JSON_TYPE_MAP.get(prop.get("type"), Any)
+        if pname in required:
+            sig_params.append(
+                inspect.Parameter(pname, inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=py_type)
+            )
+            annotations[pname] = py_type
+        else:
+            opt_type = Optional[py_type] if py_type is not Any else Any
+            sig_params.append(
+                inspect.Parameter(
+                    pname,
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                    default=None,
+                    annotation=opt_type,
+                )
+            )
+            annotations[pname] = opt_type
+
+    sig = inspect.Signature(sig_params, return_annotation=str)
+
+    def _wrapper(*args, **kwargs) -> str:
+        bound = sig.bind(*args, **kwargs)
+        bound.apply_defaults()
+        call_kwargs = {k: v for k, v in bound.arguments.items() if v is not None}
+        result = impl(**call_kwargs)
+        if isinstance(result, str):
+            return result
+        return json.dumps(result, ensure_ascii=False, default=str)
+
+    _wrapper.__name__ = mcp_name
+    _wrapper.__doc__ = fn_spec.get("description") or ""
+    _wrapper.__annotations__ = annotations
+    _wrapper.__signature__ = sig
+    return _wrapper
+
+
+def register_registry_tools(target_mcp: FastMCP) -> list[str]:
+    """Register all non-colliding `tool_registry` tools plus `fc_*` collision aliases."""
+    tool_registry = _import_local("tool_registry")
+    tool_registry.ensure_populated()
+
+    existing = set()
+    tool_manager = getattr(target_mcp, "_tool_manager", None)
+    if tool_manager is not None and hasattr(tool_manager, "_tools"):
+        existing = set(tool_manager._tools.keys())
+
+    registered: list[str] = []
+    for schema in tool_registry.TOOL_SCHEMAS:
+        fn_spec = schema.get("function") or {}
+        reg_name = fn_spec.get("name")
+        if not reg_name:
+            continue
+        impl = tool_registry.TOOL_IMPLS.get(reg_name)
+        if impl is None:
+            continue
+
+        mcp_name = COLLISION_ALIASES.get(reg_name, reg_name)
+        if mcp_name in LEGACY_MCP_TOOLS:
+            mcp_name = f"fc_{reg_name}"
+        if mcp_name in existing:
+            continue
+
+        wrapper = _make_mcp_wrapper(mcp_name, fn_spec, impl)
+        target_mcp.add_tool(
+            wrapper,
+            name=mcp_name,
+            description=fn_spec.get("description") or "",
+        )
+        existing.add(mcp_name)
+        registered.append(mcp_name)
+
+    return registered
+
+
+register_registry_tools(mcp)
+
+
+# ---------- MCP Resources (P1-8) ----------
+
+@mcp.resource("trip://{trip_id}/overview", mime_type="application/json")
+def resource_trip_overview(trip_id: str) -> str:
+    """Read full trip overview (booking status, stays coverage, budget, checklist, climate)."""
+    trips_mod = _import_local("trips")
+    data = trips_mod.dashboard(trip_id)
+    if data is None:
+        return json.dumps({"error": "Trip not found", "trip_id": trip_id}, ensure_ascii=False)
+    return json.dumps(data, ensure_ascii=False, default=str)
+
+
+@mcp.resource("itinerary://{trip_id}/plan", mime_type="application/json")
+def resource_itinerary_plan(trip_id: str) -> str:
+    """Read scheduled day-by-day itinerary and candidate pool for a trip."""
+    itinerary_mod = _import_local("itinerary")
+    data = itinerary_mod.plan(trip_id)
+    if data is None:
+        return json.dumps({"error": "Itinerary not found", "trip_id": trip_id}, ensure_ascii=False)
+    return json.dumps(data, ensure_ascii=False, default=str)
+
+
+@mcp.resource("deals://opportunities", mime_type="application/json")
+def resource_deals_opportunities() -> str:
+    """Read current flight deal opportunities and urgency signals."""
+    today_mod = _import_local("today")
+    data = today_mod.opportunities(limit=10)
+    return json.dumps(data, ensure_ascii=False, default=str)
+
+
+@mcp.resource("fx://rates", mime_type="application/json")
+def resource_fx_rates() -> str:
+    """Read current TWD FX rates, freshness status, and tracked currencies."""
+    fx_mod = _import_local("fx")
+    fx_track_mod = _import_local("fx_track")
+    if (
+        os.environ.get("FLIGHTCLAW_TEST_MODE") == "1"
+        and fx_mod.status().get("source") == "none"
+        and getattr(fx_mod._fetch_rates, "__module__", "") == "fx"
+    ):
+        rates_data = dict(fx_mod.DEFAULT_TWD_RATES)
+        fx_status = {**fx_mod.status(), "source": "fallback", "currencies": len(rates_data)}
+    else:
+        rates_data = fx_mod.rates()
+        fx_status = fx_mod.status()
+    try:
+        tracked = fx_track_mod.list_tracked()
+    except Exception:
+        tracked = []
+    return json.dumps(
+        {
+            "rates": rates_data,
+            "status": fx_status,
+            "tracked": tracked,
+        },
+        ensure_ascii=False,
+        default=str,
+    )
 
 
 if __name__ == "__main__":

@@ -88,7 +88,17 @@ class ChatbotPipelineE2ETests(unittest.TestCase):
         label_names = set(self.agent._ACTION_LABELS.keys())
         self.assertEqual(schema_names, impl_names)
         self.assertEqual(schema_names, label_names)
-        self.assertGreaterEqual(len(schema_names), 35)
+        self.assertEqual(len(schema_names), 56)
+        wave2_expected = {
+            "anchor_flex_scan", "search_travel_web", "revert_itinerary_version",
+            "optimise_itinerary_day", "regenerate_itinerary_day", "add_custom_itinerary_item",
+            "manage_trip_expense", "manage_trip_stay", "manage_trip_reservation",
+            "manage_memory", "manage_shopping", "compare_transit_passes",
+            "extract_places_from_source", "parse_travel_intake", "get_flight_status",
+            "get_guardian_suggestions", "create_trip_share", "generate_trip_retrospective",
+            "research_travel_spots",
+        }
+        self.assertTrue(wave2_expected.issubset(schema_names))
 
     def test_custom_base_url_allows_non_sk_key(self):
         res = self.client.put("/api/chat/settings", json={
@@ -467,6 +477,147 @@ class ChatbotPipelineE2ETests(unittest.TestCase):
         finally:
             self.agent._claude_cli_text = orig_claude
             self.agent.find_cli = orig_find
+
+    def test_chat_stream_sse_and_pre_stream_validation(self):
+        # 1. Pre-stream 400 on empty message
+        r_empty = self.client.post("/api/chat/stream", json={"message": "   "})
+        self.assertEqual(r_empty.status_code, 400)
+
+        # 2. Pre-stream 429 when hourly quota exhausted
+        import os
+        prev_limit = os.environ.get("FLIGHTCLAW_CHAT_HOURLY_LIMIT")
+        os.environ["FLIGHTCLAW_CHAT_HOURLY_LIMIT"] = "0"
+        try:
+            r_limit = self.client.post("/api/chat/stream", json={"message": "hello"})
+            self.assertEqual(r_limit.status_code, 429)
+        finally:
+            if prev_limit is None:
+                os.environ.pop("FLIGHTCLAW_CHAT_HOURLY_LIMIT", None)
+            else:
+                os.environ["FLIGHTCLAW_CHAT_HOURLY_LIMIT"] = prev_limit
+
+        # 3. Provider unready emits `error` event and persists NO ChatMessage rows
+        self.database.set_setting("chat_provider", "openai")
+        self.database.set_setting("chat_base_url", "https://api.openai.com/v1")
+        self.database.set_setting("chat_api_key", "")
+        with self.client.stream("POST", "/api/chat/stream", json={"message": "hi"}) as resp:
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.headers.get("cache-control"), "no-cache")
+            self.assertEqual(resp.headers.get("x-accel-buffering"), "no")
+            err_body = "".join(resp.iter_text())
+        self.assertIn("event: error", err_body)
+        self.assertEqual(self.client.get("/api/chat/history").json(), [])
+
+        # 4. Full SSE stream with tool call + delta + done persists ChatMessage rows
+        def sse_script(payload, call_no):
+            if call_no == 1:
+                return 200, {
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": "call_fx_sse",
+                                "type": "function",
+                                "function": {
+                                    "name": "convert_currency",
+                                    "arguments": json.dumps({"amount": 10000, "base": "JPY", "quote": "TWD"}),
+                                },
+                            }],
+                        }
+                    }],
+                    "usage": {"prompt_tokens": 20, "completion_tokens": 10},
+                }
+            return 200, {
+                "choices": [{"message": {"role": "assistant", "content": "一萬日幣約 NT$2,100。"}}],
+                "usage": {"prompt_tokens": 30, "completion_tokens": 12},
+            }
+
+        stub = _MockOpenAIServer(sse_script)
+        base_url = stub.start()
+        try:
+            self.database.set_setting("chat_base_url", base_url)
+            self.database.set_setting("chat_api_key", "sk-sse-test")
+            with self.client.stream("POST", "/api/chat/stream", json={"message": "一萬日幣多少台幣"}) as resp:
+                self.assertEqual(resp.status_code, 200)
+                self.assertIn("text/event-stream", resp.headers.get("content-type", ""))
+                self.assertEqual(resp.headers.get("cache-control"), "no-cache")
+                self.assertEqual(resp.headers.get("x-accel-buffering"), "no")
+                raw = "".join(resp.iter_text())
+        finally:
+            stub.stop()
+
+        events = []
+        for frame in raw.strip().split("\n\n"):
+            ev_name = None
+            data_line = None
+            for line in frame.splitlines():
+                if line.startswith("event:"):
+                    ev_name = line[6:].strip()
+                elif line.startswith("data:"):
+                    data_line = line[5:].strip()
+            if ev_name and data_line:
+                events.append((ev_name, json.loads(data_line)))
+
+        ev_names = [name for name, _ in events]
+        self.assertIn("status", ev_names)
+        self.assertIn("tool_done", ev_names)
+        self.assertIn("delta", ev_names)
+        self.assertEqual(ev_names[-1], "done")
+        done_payload = events[-1][1]
+        self.assertIn("NT$2,100", done_payload["reply"])
+        self.assertEqual(done_payload["actions"][0]["tool"], "convert_currency")
+        self.assertTrue(done_payload["session_id"])
+
+        history = self.client.get("/api/chat/history").json()
+        self.assertEqual(len(history), 2)
+        self.assertEqual(history[0]["content"], "一萬日幣多少台幣")
+        self.assertIn("NT$2,100", history[1]["content"])
+
+    def test_memory_and_mcp_servers_rest_endpoints(self):
+        # 1. 3-Layer Memory REST CRUD
+        r_u = self.client.put("/api/memory", json={
+            "scope": "user", "key": "diet_avoid", "value": "不吃牛肉", "category": "diet",
+        })
+        self.assertEqual(r_u.status_code, 200, r_u.text)
+        r_t = self.client.put("/api/memory", json={
+            "scope": "trip", "trip_id": "trip-hub-1", "key": "excluded_areas", "value": ["新宿"],
+        })
+        self.assertEqual(r_t.status_code, 200, r_t.text)
+
+        bundle = self.client.get("/api/memory?trip_id=trip-hub-1").json()
+        self.assertEqual(bundle["user"][0]["key"], "diet_avoid")
+        self.assertEqual(bundle["trip"][0]["value"], ["新宿"])
+
+        del_u = self.client.delete("/api/memory/user/diet_avoid").json()
+        self.assertTrue(del_u["deleted"])
+        del_t = self.client.delete("/api/memory/trip/excluded_areas?trip_id=trip-hub-1").json()
+        self.assertTrue(del_t["deleted"])
+
+        # 2. MCP Servers REST CRUD + env masking
+        put_mcp = self.client.put("/api/mcp-servers/tavily", json={
+            "transport": "streamable_http",
+            "target": "http://127.0.0.1:9999/mcp",
+            "env": {"TAVILY_API_KEY": "tvly-super-secret"},
+            "enabled": True,
+        })
+        self.assertEqual(put_mcp.status_code, 200, put_mcp.text)
+        self.assertEqual(put_mcp.json()["server"]["env"], {"TAVILY_API_KEY": "***"})
+
+        listed = self.client.get("/api/mcp-servers").json()
+        self.assertEqual(len(listed["servers"]), 1)
+        srv = listed["servers"][0]
+        self.assertEqual(srv["env"], {"TAVILY_API_KEY": "***"})
+        self.assertNotIn("tvly-super-secret", json.dumps(listed))
+
+        # Test connection returns structured failure without crashing when server offline
+        test_res = self.client.post("/api/mcp-servers/tavily/test")
+        self.assertEqual(test_res.status_code, 200)
+        self.assertFalse(test_res.json()["ok"])
+
+        del_mcp = self.client.delete("/api/mcp-servers/tavily")
+        self.assertEqual(del_mcp.status_code, 200)
+        self.assertEqual(self.client.get("/api/mcp-servers").json()["servers"], [])
 
 
 if __name__ == "__main__":

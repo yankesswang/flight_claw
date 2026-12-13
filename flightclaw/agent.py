@@ -23,6 +23,9 @@ OPENAI_BASE_URL 指到相容服務。不依賴 openai SDK —— chat/completion
 
 from __future__ import annotations
 
+import concurrent.futures
+import contextvars
+import glob
 import inspect
 import json
 import os
@@ -36,18 +39,26 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Iterator
 
 try:
-    from . import airports, holidays, settings, usage
+    from . import airports, database, holidays, mcp_client, memory, settings, tool_registry, usage
     from .database import get_setting
     from .scripts.env_config import env_str
 except ImportError:  # loaded via sys.path, which is how every entry point runs
     import airports
+    import database
     import holidays
+    import mcp_client
+    import memory
     import settings
+    import tool_registry
     import usage
     from database import get_setting
-    from env_config import env_str
+    try:
+        from scripts.env_config import env_str
+    except ImportError:
+        from env_config import env_str
 
 MAX_TOOL_ROUNDS = 12         # 一次對話最多幾輪工具呼叫（支援多步驟端到端任務）
 MAX_HISTORY_TURNS = 16       # 只帶最近 N 則歷史訊息進 prompt
@@ -151,7 +162,23 @@ def find_cli(name: str) -> str | None:
         cand = os.path.join(d, name)
         if os.path.isfile(cand) and os.access(cand, os.X_OK):
             return cand
+    if name == "claude":
+        return _editor_bundled_claude()
     return None
+
+
+def _editor_bundled_claude() -> str | None:
+    """只裝了 VS Code / Cursor 擴充功能時，claude 不在 PATH 上；改用擴充內附的執行檔。"""
+    found: list[tuple[tuple[int, ...], str]] = []
+    for root in ("~/.vscode/extensions", "~/.cursor/extensions"):
+        pattern = os.path.join(
+            os.path.expanduser(root), "anthropic.claude-code-*", "resources", "native-binary", "claude"
+        )
+        for cand in glob.glob(pattern):
+            ver = re.search(r"claude-code-(\d+(?:\.\d+)*)", cand)
+            if ver and os.access(cand, os.X_OK):
+                found.append((tuple(int(n) for n in ver.group(1).split(".")), cand))
+    return max(found)[1] if found else None
 
 
 def _probe_json(url: str, timeout: float = 0.5) -> dict | None:
@@ -224,784 +251,11 @@ def provider_ready() -> tuple[bool, str]:
     return False, "AI 助理還沒設定後端：到右上角「⋯ → 助理設定」填入 API Key，或一鍵切換為 `claude -p`、`codex` 或地端 Ollama。"
 
 
-# ---------- 工具定義（schema 在這裡，實作由 api.py 注入） ----------
+# ---------- 工具定義（canonical registry 在 tool_registry.py，實作由 api.py 註冊） ----------
 
-TOOL_SCHEMAS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "resolve_airports",
-            "description": (
-                "把城市／國家／區域名稱（中英文皆可，如「東京」「日本」「東北亞」）"
-                "解析成 IATA 機場代碼。查價或追蹤前，只要使用者給的不是代碼就先呼叫這個。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "地名，如 東京、大阪、日本、首爾"},
-                },
-                "required": ["query"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "resolve_holiday",
-            "description": (
-                "查台灣國定假日／連假的官方公布日期範圍，例如「國慶」「過年」「中秋」「228」。"
-                "使用者提到假日名稱而不是明確日期時（尤其是「幫我追蹤明年國慶」這種），"
-                "一定要先呼叫這個，不要自己用農曆或補假規則猜 —— 台灣的補假規則每年由"
-                "政院公告決定，不是固定公式，猜錯會讓使用者訂錯出發日期。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string", "description": "假日名稱，如 國慶、過年、中秋、228、光復節、勞動節"},
-                    "year": {"type": "integer", "description": "西元年份。「明年」「今年」先自己換算成年份再填"},
-                },
-                "required": ["name", "year"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "search_flights",
-            "description": "查指定日期的即時機票價格（Google Flights）。需要具體日期；日期彈性時改用 search_cheapest_dates。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "origin": {"type": "string", "description": "出發地 IATA 代碼，如 TPE"},
-                    "destination": {"type": "string", "description": "目的地 IATA 代碼，如 NRT"},
-                    "date": {"type": "string", "description": "出發日期 YYYY-MM-DD"},
-                    "return_date": {"type": "string", "description": "回程日期 YYYY-MM-DD（來回票才填）"},
-                    "cabin": {"type": "string", "enum": ["ECONOMY", "PREMIUM_ECONOMY", "BUSINESS", "FIRST"]},
-                    "stops": {"type": "string", "enum": ["ANY", "NON_STOP", "ONE_STOP"]},
-                    "limit": {"type": "integer", "description": "回傳幾個選項，預設 5"},
-                },
-                "required": ["origin", "destination", "date"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "search_cheapest_dates",
-            "description": (
-                "在一段日期區間內找最便宜的出發日（價格月曆）。適合「十月去東京哪天最便宜」"
-                "「過年想出去玩 5 天」這類彈性日期問題。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "origin": {"type": "string", "description": "出發地 IATA 代碼"},
-                    "destination": {"type": "string", "description": "目的地 IATA 代碼"},
-                    "from_date": {"type": "string", "description": "區間起 YYYY-MM-DD"},
-                    "to_date": {"type": "string", "description": "區間迄 YYYY-MM-DD"},
-                    "trip_duration": {"type": "integer", "description": "來回票的停留天數（填了就是來回票）"},
-                },
-                "required": ["origin", "destination", "from_date", "to_date"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "track_flight",
-            "description": "把一條航線加入每日價格追蹤。追蹤後系統每天自動查價、跌價會透過 Telegram 通知。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "origin": {"type": "string", "description": "出發地 IATA 代碼"},
-                    "destination": {"type": "string", "description": "目的地 IATA 代碼"},
-                    "date": {"type": "string", "description": "出發日期 YYYY-MM-DD"},
-                    "return_date": {"type": "string", "description": "回程日期 YYYY-MM-DD（來回票才填）"},
-                    "cabin": {"type": "string", "enum": ["ECONOMY", "PREMIUM_ECONOMY", "BUSINESS", "FIRST"]},
-                    "stops": {
-                        "type": "string",
-                        "enum": ["ANY", "NON_STOP", "ONE_STOP"],
-                        "description": "轉機條件。使用者說「只要直飛」「不要轉機」就填 NON_STOP",
-                    },
-                    "target_price": {"type": "number", "description": "目標價（TWD），低於它就提醒"},
-                    "board": {"type": "string", "description": "放進哪個追蹤版面，預設「AI助理」"},
-                },
-                "required": ["origin", "destination", "date"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "list_tracked",
-            "description": "列出目前追蹤中的航線（最新價、歷史最低、目標價、買點建議）。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "board": {"type": "string", "description": "只看某個版面；不填 = 全部"},
-                },
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "untrack_flight",
-            "description": "移除一條追蹤。需要確切的 flight_id；不確定就先 list_tracked。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "flight_id": {"type": "string", "description": "如 TPE-NRT-2026-12-20-RT-2026-12-25"},
-                },
-                "required": ["flight_id"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "list_boards",
-            "description": "列出所有追蹤版面與各自的追蹤數。",
-            "parameters": {"type": "object", "properties": {}},
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_price_history",
-            "description": "看一條追蹤航線的價格歷史與買點建議（BUY_NOW / WAIT、歷史最低、距最低 %）。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "flight_id": {"type": "string"},
-                },
-                "required": ["flight_id"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "search_stays",
-            "description": (
-                "找住宿。回傳依「適合度」排序的候選（位置／價格分位／評分／條件），"
-                "以及那幾天的價格帶。使用者說「找飯店」「住哪裡」「住宿多少錢」時用這個。"
-                "務必先確認人數與房數 —— 住宿是按房計價，跟機票按人計價相反。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "city": {"type": "string", "description": "城市名、城市代碼或機場代碼（東京 / TYO / NRT 都可）"},
-                    "checkin": {"type": "string", "description": "入住日 YYYY-MM-DD"},
-                    "checkout": {"type": "string", "description": "退房日 YYYY-MM-DD"},
-                    "adults": {"type": "integer", "description": "住幾個人（沒說就問，不要假設）"},
-                    "area_id": {"type": "string", "description": "住宿區域 id，如 OSA:namba。不確定就省略"},
-                    "budget_nightly": {"type": "number", "description": "每晚預算上限 TWD"},
-                    "limit": {"type": "integer", "description": "回幾間，預設 3"}
-                },
-                "required": ["city", "checkin", "checkout"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "search_stay_by_name",
-            "description": (
-                "指名找一間住宿：使用者直接說了旅館名字（「XX 飯店這幾天多少」「幫我查 Kyostay Iroha」）"
-                "時用這個，不要用 search_stays 再從清單裡猜。回傳那一間的房價、取消條款與"
-                "相對市場的位置。城市仍然必填 —— 同名旅館到處都有，而且價格歷史掛在城市上。"
-                "回傳的 name_matched=0 代表來源找不到名稱對得上的，要照實說，"
-                "不要把它旁邊的飯店當成使用者要的那間。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "旅館名稱，照使用者說的原字（中英文皆可）"},
-                    "city": {"type": "string", "description": "城市名、城市代碼或機場代碼；不確定就先問使用者"},
-                    "checkin": {"type": "string", "description": "入住日 YYYY-MM-DD"},
-                    "checkout": {"type": "string", "description": "退房日 YYYY-MM-DD"},
-                    "adults": {"type": "integer", "description": "住幾個人（沒說就問，不要假設）"},
-                    "limit": {"type": "integer", "description": "回幾間，預設 3"}
-                },
-                "required": ["query", "city", "checkin", "checkout"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "recommend_stays_for_itinerary",
-            "description": (
-                "根據一趟已排好的逐日行程推薦住宿。工具會先用景點座標、每天分布與晚歸地點"
-                "選住宿區，再搜尋該區的實際住宿候選。使用者說『照我的行程住哪』時，"
-                "先用 list_itineraries 取得 trip_id，再用這個；不要改用一般 search_stays 猜區域。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "trip_id": {"type": "string"},
-                    "budget_nightly": {"type": "number", "description": "每晚預算上限 TWD"},
-                    "min_rating": {"type": "number", "description": "最低住宿評分"},
-                    "limit": {"type": "integer", "description": "回幾間，預設 3"},
-                },
-                "required": ["trip_id"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "track_stay",
-            "description": (
-                "把一間旅館加入每日追蹤（釘選）。可用 flight_id 綁到已追蹤的機票，"
-                "這樣那趟行程就能算出機票＋住宿的總成本。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "property_id": {"type": "string", "description": "search_stays 回傳的 property_id"},
-                    "city": {"type": "string"},
-                    "checkin": {"type": "string"},
-                    "checkout": {"type": "string"},
-                    "adults": {"type": "integer"},
-                    "rooms": {"type": "integer"},
-                    "target_nightly": {"type": "number", "description": "每晚目標價 TWD"},
-                    "flight_id": {"type": "string", "description": "要綁的機票追蹤 id（可省略）"}
-                },
-                "required": ["property_id", "city", "checkin", "checkout"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "record_booking",
-            "description": (
-                "記錄使用者已經訂了哪一間、訂在多少錢、免費取消到哪天。"
-                "有了這筆資料，之後價格跌破時系統才會通知「可改訂省 X 元」——"
-                "這是住宿功能最值錢的一件事。使用者說「我訂了」就呼叫。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "stay_track_id": {"type": "string", "description": "track_stay 回傳的 id；不知道就先 list_stays"},
-                    "booked_price": {"type": "number", "description": "每晚訂到的價格"},
-                    "currency": {"type": "string", "description": "幣別，預設 TWD"},
-                    "free_cancel_until": {"type": "string", "description": "免費取消截止日 YYYY-MM-DD"},
-                    "platform": {"type": "string", "description": "訂房平台，如 Booking.com、Agoda"}
-                },
-                "required": ["stay_track_id", "booked_price"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "list_stays",
-            "description": "列出目前的住宿追蹤，含最新每晚價、建議動作與免費取消期限。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "flight_id": {"type": "string", "description": "只列綁在這個機票追蹤上的住宿"}
-                },
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "trip_cost",
-            "description": (
-                "一趟行程的總成本：機票（按人）＋住宿（按房×晚）。"
-                "使用者問「這趟總共多少」「加住宿要多少」時用這個。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "flight_id": {"type": "string", "description": "已追蹤的機票 id"},
-                    "adults": {"type": "integer", "description": "幾個人，預設用設定值"}
-                },
-                "required": ["flight_id"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "list_itineraries",
-            "description": (
-                "列出使用者的旅程與 trip_id。使用者說『我的大阪行程』『下個月那趟』"
-                "但沒有給 trip_id 時先呼叫；不要猜 trip_id。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "include_past": {"type": "boolean", "description": "是否包含已結束的旅程"},
-                },
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_itinerary",
-            "description": (
-                "讀一趟目前的逐日行程、景點 item_id、順序、時間與警告。"
-                "修改行程前一定先呼叫，不能憑對話記憶猜景點或 item_id。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {"trip_id": {"type": "string"}},
-                "required": ["trip_id"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "edit_itinerary_item",
-            "description": (
-                "修改、移動或刪除行程裡的一個既有景點。position 從 1 開始。"
-                "只在使用者明確要求修改時呼叫；先用 get_itinerary 取得 item_id。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "trip_id": {"type": "string"},
-                    "action": {"type": "string", "enum": ["update", "move", "delete"]},
-                    "item_id": {"type": "integer"},
-                    "item_name": {"type": "string", "description": "沒有 item_id 時才用名稱"},
-                    "target_day": {"type": "integer", "description": "要移到第幾天"},
-                    "position": {"type": "integer", "description": "該天第幾站，從 1 開始"},
-                    "name": {"type": "string", "description": "新的名稱"},
-                    "kind": {"type": "string", "enum": ["sight", "food", "shop", "activity", "rest", "transport", "stay"]},
-                    "dwell_min": {"type": "integer", "description": "停留分鐘"},
-                    "note": {"type": "string"},
-                    "locked": {"type": "boolean", "description": "重排時是否保留這一站"},
-                },
-                "required": ["trip_id", "action"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "update_itinerary_day",
-            "description": "修改某一天可用時間、步調或備註，完成後會照原順序重算時間。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "trip_id": {"type": "string"},
-                    "day_index": {"type": "integer"},
-                    "window_start": {"type": "string", "description": "HH:MM"},
-                    "window_end": {"type": "string", "description": "HH:MM"},
-                    "pace": {"type": "string", "enum": ["relaxed", "normal", "packed"]},
-                    "note": {"type": "string"},
-                },
-                "required": ["trip_id", "day_index"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "add_itinerary_place",
-            "description": (
-                "把使用者明確指名的地點加到某一天。會查 Google 驗證地點、座標與營業時間；"
-                "找不到原名時不會拿別家代替。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "trip_id": {"type": "string"},
-                    "place_name": {"type": "string"},
-                    "day_index": {"type": "integer"},
-                    "kind": {"type": "string", "enum": ["sight", "food", "shop", "activity", "rest", "transport", "stay"]},
-                    "dwell_min": {"type": "integer"},
-                },
-                "required": ["trip_id", "place_name", "day_index"],
-            },
-        },
-    },
-    # ---------- 全功能端到端工具（提案 / 假期 / 旅程 / 訂位 / 排行程 / 找餐廳 / 記帳 / 清單 / 匯率） ----------
-    {
-        "type": "function",
-        "function": {
-            "name": "get_deal_opportunities",
-            "description": (
-                "查詢目前系統觀測到的便宜機票提案、今日機會與急迫提醒（降價通知、住宿取消期限）。"
-                "使用者問「最近有什麼便宜機票」「這週推薦去哪」「有什麼降價機會」時優先呼叫這個，"
-                "不用浪費時間逐一跑即時搜尋。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "country": {"type": "string", "description": "篩選國家名（如 日本、韓國、泰國、越南）；省略＝全部"},
-                    "max_price_twd": {"type": "number", "description": "機票上限 TWD（選填）"},
-                    "limit": {"type": "integer", "description": "最多回幾筆提案，預設 6"},
-                },
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "optimize_leave_trip",
-            "description": (
-                "結合台灣國定連假與觀測機票價，幫使用者找出「請最少假、玩最多天又划算」的出發日期組合。"
-                "適合「十月請兩天假去日本哪幾天最划算」「請三天假最長能玩幾天」這類需求。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "origin": {"type": "string", "description": "出發機場代碼，預設 TPE"},
-                    "destination": {"type": "string", "description": "目的地機場代碼（如 KIX、NRT）；省略＝自動挑便宜目的地"},
-                    "from_date": {"type": "string", "description": "區間起 YYYY-MM-DD"},
-                    "to_date": {"type": "string", "description": "區間迄 YYYY-MM-DD"},
-                    "nights_min": {"type": "integer", "description": "最少幾晚，預設 3"},
-                    "nights_max": {"type": "integer", "description": "最多幾晚，預設 6"},
-                    "max_leave": {"type": "integer", "description": "最多請幾天假，預設 3"},
-                },
-                "required": ["from_date", "to_date"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "create_trip",
-            "description": (
-                "建立一趟新旅程。使用者說「我訂好機票了幫我開旅程」「幫我建一趟 10/10-10/14 台北去大阪 2 人的行程」"
-                "時呼叫。如果使用者已經買票，直接把 status 設為 booked 並填上 booked_flight_twd／airline／pnr。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "destination": {"type": "string", "description": "目的地 IATA 機場代碼，如 KIX、NRT、ICN（不是代碼先用 resolve_airports）"},
-                    "depart_date": {"type": "string", "description": "去程日期 YYYY-MM-DD"},
-                    "return_date": {"type": "string", "description": "回程日期 YYYY-MM-DD"},
-                    "origin": {"type": "string", "description": "出發機場代碼，預設 TPE"},
-                    "name": {"type": "string", "description": "旅程名稱，例如「大阪五日美食之旅」"},
-                    "adults": {"type": "integer", "description": "同行人數，預設 2"},
-                    "rooms": {"type": "integer", "description": "房間數，預設 1"},
-                    "status": {"type": "string", "enum": ["planning", "booked"], "description": "已買票就填 booked，規劃中填 planning"},
-                    "booked_flight_twd": {"type": "number", "description": "實付機票總價 TWD（選填）"},
-                    "airline": {"type": "string", "description": "航空公司名稱或代碼（選填）"},
-                    "pnr": {"type": "string", "description": "訂位代號 PNR（選填）"},
-                },
-                "required": ["destination", "depart_date"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_trip_overview",
-            "description": (
-                "讀取單一旅程的完整現況：航班訂位、每晚住宿覆蓋與缺口、旅費實花 vs 預估、"
-                "行前待辦清單（含 item_id）、歷史氣候與當地活動。問這趟還缺什麼、天氣如何、待辦有哪些都用這個。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "trip_id": {"type": "string", "description": "旅程 ID；若使用者正在看某趟旅程可直接用目前旅程 ID，否則先 list_itineraries"},
-                },
-                "required": ["trip_id"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "update_trip_booking",
-            "description": "更新旅程基本資料或航班訂位資訊（標記已訂、補起降時間、航空、PNR、機票實付金額、改名或改人數）。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "trip_id": {"type": "string"},
-                    "name": {"type": "string"},
-                    "status": {"type": "string", "enum": ["planning", "booked"]},
-                    "airline": {"type": "string"},
-                    "pnr": {"type": "string"},
-                    "outbound_dep": {"type": "string", "description": "去程起飛時間 YYYY-MM-DDTHH:MM"},
-                    "outbound_arr": {"type": "string", "description": "去程抵達時間 YYYY-MM-DDTHH:MM"},
-                    "inbound_dep": {"type": "string", "description": "回程起飛時間 YYYY-MM-DDTHH:MM"},
-                    "inbound_arr": {"type": "string", "description": "回程抵達時間 YYYY-MM-DDTHH:MM"},
-                    "booked_flight_twd": {"type": "number", "description": "實付機票總金額 TWD"},
-                    "adults": {"type": "integer"},
-                    "rooms": {"type": "integer"},
-                    "notes": {"type": "string"},
-                },
-                "required": ["trip_id"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "add_trip_stay",
-            "description": (
-                "直接把一間已訂好的飯店登記進旅程的住宿清單（更新每晚覆蓋條與每日起點）。"
-                "使用者說「這趟旅程我訂了難波十字飯店 1/29-2/2，共 16,000 元，1/25 前免費取消」時呼叫。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "trip_id": {"type": "string"},
-                    "name": {"type": "string", "description": "飯店名稱"},
-                    "checkin_date": {"type": "string", "description": "入住日 YYYY-MM-DD"},
-                    "checkout_date": {"type": "string", "description": "退房日 YYYY-MM-DD"},
-                    "price_twd": {"type": "number", "description": "這段住宿總價 TWD（選填）"},
-                    "free_cancel_until": {"type": "string", "description": "免費取消截止日 YYYY-MM-DD（選填）"},
-                    "platform": {"type": "string", "description": "訂房平台，如 Agoda、Booking.com"},
-                    "confirmation": {"type": "string", "description": "訂房編號"},
-                    "address": {"type": "string"},
-                    "notes": {"type": "string"},
-                },
-                "required": ["trip_id", "name", "checkin_date", "checkout_date"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "add_trip_reservation",
-            "description": "在旅程裡登記其他訂位：餐廳訂位、新幹線／機場快線車票、環球影城／門票、租車等。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "trip_id": {"type": "string"},
-                    "title": {"type": "string", "description": "訂位名稱，如「敘敘苑燒肉 晚餐」「USJ 快速通關」"},
-                    "kind": {"type": "string", "enum": ["restaurant", "train", "ticket", "car", "activity", "other"]},
-                    "start_at": {"type": "string", "description": "時間 YYYY-MM-DDTHH:MM（選填）"},
-                    "location": {"type": "string"},
-                    "confirmation": {"type": "string"},
-                    "price_twd": {"type": "number"},
-                    "notes": {"type": "string"},
-                },
-                "required": ["trip_id", "title"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "generate_itinerary",
-            "description": (
-                "為一趟旅程一鍵自動生成完整的每日景點與餐飲行程（會查 Google 驗證景點與開門時間，約需 15–40 秒）。"
-                "使用者明確要求「幫我排好整趟行程」「AI 生成每日行程」時呼叫。若旅程已有行程且使用者說要重排才設 overwrite=true。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "trip_id": {"type": "string"},
-                    "preferences": {"type": "string", "description": "旅行偏好，例如「美食吃爆、逛街、不要太趕、必去清水寺」"},
-                    "pace": {"type": "string", "enum": ["relaxed", "normal", "packed"], "description": "節奏，預設 normal"},
-                    "fill_meals": {"type": "boolean", "description": "是否自動填入午晚餐，預設 true"},
-                    "overwrite": {"type": "boolean", "description": "是否覆蓋既有未鎖定行程，預設 false"},
-                },
-                "required": ["trip_id"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "find_trip_meals",
-            "description": (
-                "掃描旅程中缺餐的午／晚餐時段，並依照當天鄰近景點推薦真實高評分餐廳（含 Google 評分與日本 Tabelog）。"
-                "使用者問「Day 2 晚餐吃什麼」「幫我找這趟的高分餐廳」時用這個。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "trip_id": {"type": "string"},
-                    "day_index": {"type": "integer", "description": "只看第幾天（選填）"},
-                    "slot": {"type": "string", "enum": ["lunch", "dinner"], "description": "午餐 lunch 或晚餐 dinner（選填）"},
-                    "preferences": {"type": "string", "description": "想吃的類型，如 拉麵、燒肉、壽司、居酒屋"},
-                    "limit": {"type": "integer", "description": "每個時段回傳幾間候選，預設 3"},
-                },
-                "required": ["trip_id"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "pick_trip_meal",
-            "description": "把使用者選定的餐廳加入某一天的午餐或晚餐時段並重排當天時間。可傳 find_trip_meals 回傳的 place_id 或直接傳餐廳名稱 query。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "trip_id": {"type": "string"},
-                    "day_index": {"type": "integer"},
-                    "slot": {"type": "string", "enum": ["lunch", "dinner"]},
-                    "place_id": {"type": "string", "description": "find_trip_meals 回傳的 place_id（優先）"},
-                    "query": {"type": "string", "description": "沒有 place_id 時用餐廳名稱搜尋加入"},
-                },
-                "required": ["trip_id", "day_index", "slot"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "add_trip_expense",
-            "description": (
-                "幫使用者在旅程帳本裡記一筆花費（支援任何外幣如 JPY、KRW、EUR、USD、TWD，系統會自動換算成台幣）。"
-                "使用者說「剛吃拉麵 2400 日幣幫我記帳」「買地鐵票 800 円」時立刻呼叫。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "trip_id": {"type": "string"},
-                    "title": {"type": "string", "description": "消費品項，如「一蘭拉麵」「機場快線車票」"},
-                    "amount": {"type": "number", "description": "原幣金額"},
-                    "currency": {"type": "string", "description": "3 碼幣別，預設 TWD；日圓用 JPY、韓元 KRW、歐元 EUR、美金 USD"},
-                    "category": {"type": "string", "enum": ["flight", "stay", "food", "transport", "ticket", "shopping", "other"], "description": "分類，吃喝用 food、交通用 transport、門票用 ticket、購物用 shopping"},
-                    "spent_on": {"type": "string", "description": "消費日期 YYYY-MM-DD（省略＝今天）"},
-                    "paid_by": {"type": "string", "description": "誰先代墊（有同行分帳時填）"},
-                    "note": {"type": "string"},
-                },
-                "required": ["trip_id", "title", "amount"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_trip_budget",
-            "description": "查詢旅程的旅費帳本：目前實花總額、依類別統計、出發前預估對比、以及同行分帳結算。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "trip_id": {"type": "string"},
-                },
-                "required": ["trip_id"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "manage_trip_checklist",
-            "description": "管理旅程的行前準備清單：新增待辦（add）、打勾完成（check）、取消勾選（uncheck）、刪除（delete）。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "trip_id": {"type": "string"},
-                    "action": {"type": "string", "enum": ["add", "check", "uncheck", "delete"]},
-                    "label": {"type": "string", "description": "add 時必填待辦名稱；check/uncheck/delete 若沒 item_id 可用關鍵字比對"},
-                    "item_id": {"type": "integer", "description": "get_trip_overview 回傳的待辦項目 ID"},
-                    "due_date": {"type": "string", "description": "截止日期 YYYY-MM-DD（add 時選填）"},
-                    "detail": {"type": "string", "description": "備註（add 時選填）"},
-                },
-                "required": ["trip_id", "action"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "list_fx_rates",
-            "description": "查詢目前追蹤中的外幣匯率、近一年分位數位置（比多少%日子便宜）與換匯時機建議。使用者問「日幣現在便宜嗎」「匯率怎樣」時呼叫。",
-            "parameters": {"type": "object", "properties": {}},
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "convert_currency",
-            "description": "即時換算外幣金額（例如十萬日幣等於多少台幣）。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "amount": {"type": "number", "description": "金額"},
-                    "base": {"type": "string", "description": "來源幣別代碼，如 JPY、KRW、EUR、USD、TWD"},
-                    "quote": {"type": "string", "description": "目標幣別代碼，預設 TWD"},
-                },
-                "required": ["amount", "base"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "track_currency",
-            "description": "把一個外幣加入匯率追蹤清單，並可設定目標匯率或預計換匯金額。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "base": {"type": "string", "description": "3 碼外幣代碼，如 JPY、KRW、EUR、USD、THB、VND"},
-                    "target_rate": {"type": "number", "description": "目標匯率（選填）"},
-                    "budget_amount": {"type": "number", "description": "預計要換的外幣金額（選填）"},
-                },
-                "required": ["base"],
-            },
-        },
-    },
-]
-
-# 動作膠囊（前端顯示用）的中文標籤
-_ACTION_LABELS = {
-    "resolve_holiday": lambda a: f"📅 查「{a.get('name', '')}」{a.get('year', '')}",
-    "resolve_airports": lambda a: f"🗺️ 解析「{a.get('query', '')}」",
-    "search_flights": lambda a: "🔍 查價 {}→{} {}{}".format(
-        a.get("origin", "?"), a.get("destination", "?"), a.get("date", ""),
-        f" ↩ {a['return_date']}" if a.get("return_date") else ""),
-    "search_cheapest_dates": lambda a: "📅 找便宜日期 {}→{} {}~{}".format(
-        a.get("origin", "?"), a.get("destination", "?"),
-        a.get("from_date", ""), a.get("to_date", "")),
-    # 轉機條件寫進膠囊：使用者說了「只要直飛」，要看得到它真的被套用。
-    "track_flight": lambda a: "📌 追蹤 {}→{} {}{}".format(
-        a.get("origin", "?"), a.get("destination", "?"), a.get("date", ""),
-        {"NON_STOP": "・直飛", "ONE_STOP": "・最多一轉"}.get(a.get("stops"), "")),
-    "list_tracked": lambda a: "📋 讀取追蹤清單",
-    "untrack_flight": lambda a: f"🗑️ 移除 {a.get('flight_id', '')}",
-    "list_boards": lambda a: "🗂️ 讀取版面",
-    "get_price_history": lambda a: f"📈 價格歷史 {a.get('flight_id', '')}",
-    "search_stays": lambda a: "🏨 找住宿 {} {}~{}".format(
-        a.get("city", "?"), a.get("checkin", ""), a.get("checkout", "")),
-    "search_stay_by_name": lambda a: "🏨 查指定旅館 {} {}~{}".format(
-        a.get("query", "?"), a.get("checkin", ""), a.get("checkout", "")),
-    "recommend_stays_for_itinerary": lambda a: "依行程分析住宿 {}".format(
-        a.get("trip_id", "")),
-    "track_stay": lambda a: f"📌 追蹤住宿 {a.get('property_id', '')}",
-    "record_booking": lambda a: "🧾 記錄訂房 NT${:,.0f}".format(a.get("booked_price") or 0),
-    "list_stays": lambda a: "🏨 讀取住宿追蹤",
-    "trip_cost": lambda a: f"🧮 總成本 {a.get('flight_id', '')}",
-    "list_itineraries": lambda a: "讀取旅程清單",
-    "get_itinerary": lambda a: f"讀取行程 {a.get('trip_id', '')}",
-    "edit_itinerary_item": lambda a: "修改行程：{}".format(
-        a.get("item_name") or f"項目 {a.get('item_id', '')}"),
-    "update_itinerary_day": lambda a: f"修改 Day {a.get('day_index', '')}",
-    "add_itinerary_place": lambda a: f"加入 {a.get('place_name', '')}",
-    "get_deal_opportunities": lambda a: f"掃描本週好價提案{('・' + a['country']) if a.get('country') else ''}",
-    "optimize_leave_trip": lambda a: f"試算請假區間 {a.get('from_date', '')}~{a.get('to_date', '')}",
-    "create_trip": lambda a: f"建立旅程 {a.get('name') or a.get('destination', '')}",
-    "get_trip_overview": lambda a: f"讀取旅程現況",
-    "update_trip_booking": lambda a: f"更新航班與訂位",
-    "add_trip_stay": lambda a: f"登記住宿 {a.get('name', '')}",
-    "add_trip_reservation": lambda a: f"登記訂位 {a.get('title', '')}",
-    "generate_itinerary": lambda a: f"AI 生成每日行程",
-    "find_trip_meals": lambda a: f"搜尋高分餐廳{(' Day ' + str(a['day_index'])) if a.get('day_index') else ''}",
-    "pick_trip_meal": lambda a: f"排入 Day {a.get('day_index', '')} {'午餐' if a.get('slot') == 'lunch' else '晚餐'}",
-    "add_trip_expense": lambda a: f"記帳 {a.get('title', '')} {a.get('currency') or 'TWD'} {a.get('amount', '')}",
-    "get_trip_budget": lambda a: "讀取旅費與分帳",
-    "manage_trip_checklist": lambda a: f"更新待辦：{a.get('label') or a.get('action', '')}",
-    "list_fx_rates": lambda a: "查詢追蹤匯率",
-    "convert_currency": lambda a: f"換算 {a.get('amount', '')} {a.get('base', '')}",
-    "track_currency": lambda a: f"追蹤匯率 {a.get('base', '')}",
-}
-
-_MUTATING_TOOLS = {
-    "track_flight", "untrack_flight", "track_stay", "record_booking",
-    "edit_itinerary_item", "update_itinerary_day", "add_itinerary_place",
-    "create_trip", "update_trip_booking", "add_trip_stay", "add_trip_reservation",
-    "generate_itinerary", "pick_trip_meal", "add_trip_expense",
-    "manage_trip_checklist", "track_currency",
-}
+TOOL_SCHEMAS = tool_registry.TOOL_SCHEMAS
+_ACTION_LABELS = tool_registry.ACTION_LABELS
+_MUTATING_TOOLS = tool_registry.MUTATING_TOOLS
 
 
 # ---------- System prompt ----------
@@ -1027,9 +281,11 @@ def build_system_prompt(context: dict | None = None) -> str:
         holiday_names = ""
 
     ctx_block = ""
+    trip_id = None
     if isinstance(context, dict):
         parts = []
         if context.get("trip_id"):
+            trip_id = str(context["trip_id"])
             parts.append(
                 f"- 使用者目前正打開旅程：**{context.get('trip_name') or context['trip_id']}**"
                 f"（trip_id=`{context['trip_id']}`，視圖：{context.get('view') or 'overview'}）。"
@@ -1040,6 +296,14 @@ def build_system_prompt(context: dict | None = None) -> str:
         if parts:
             ctx_block = "\n目前畫面情境：\n" + "\n".join(parts) + "\n"
 
+    mem_block = ""
+    try:
+        mem_text = memory.format_memory_context(trip_id=trip_id)
+        if mem_text:
+            mem_block = "\n使用者長期偏好與旅程記憶（請優先尊重，但以當前對話明確要求為準）：\n" + mem_text + "\n"
+    except Exception:  # noqa: BLE001 - memory read failure must never break chat
+        mem_block = ""
+
     return f"""你是 FlightClaw 的全能旅行助理，目標是讓使用者「只用講的就能完成整趟旅行的所有大小事」：
 包含看本週好價提案、請假區間試算、查即時機票與住宿、盯目標價、建立旅程、一鍵 AI 生成每日行程、
 反推最佳住宿區、找 Google＋Tabelog 高分餐廳、登記飯店與門票、外幣記帳與分帳、管理行前清單、查匯率與換匯換算。
@@ -1047,7 +311,7 @@ def build_system_prompt(context: dict | None = None) -> str:
 今天日期：{today}（台北時間，星期{weekday}）
 使用者出發地：{home_label} —— 使用者沒講出發地時一律用它。
 價格幣別：TWD（新台幣）。
-{ctx_block}
+{ctx_block}{mem_block}
 規則：
 1. 日期一律 YYYY-MM-DD。使用者只講月日沒講年份時，取「未來最近」的那個日期；絕不查過去的日期。
 2. 使用者講城市／國家名（「東京」「日本」）而不是機場代碼時，先用 resolve_airports 解析。
@@ -1126,14 +390,14 @@ def _friendly_http_error(code: int, body: str) -> tuple[str, bool]:
 
 
 def _chat_completion(messages: list, api_key: str, *, with_tools: bool = True,
-                     json_mode: bool = False) -> dict:
+                     json_mode: bool = False, tools: list[dict] | None = None) -> dict:
     payload: dict = {
         "model": model_name(),
         "messages": messages,
         "temperature": 0.3,
     }
     if with_tools:
-        payload["tools"] = TOOL_SCHEMAS
+        payload["tools"] = tools if tools is not None else TOOL_SCHEMAS
         payload["tool_choice"] = "auto"
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
@@ -1219,10 +483,10 @@ def _extract_json_object(text: str) -> dict | None:
     return None
 
 
-def _compact_tool_catalog() -> str:
-    """把 37 個工具壓縮成精簡清單，給 claude -p / codex / 無原生 tools 的地端模型使用。"""
+def _compact_tool_catalog(tools: list[dict] | None = None) -> str:
+    """把可用工具壓縮成精簡清單，給 claude -p / codex / 無原生 tools 的地端模型使用。"""
     lines = []
-    for item in TOOL_SCHEMAS:
+    for item in (tools if tools is not None else TOOL_SCHEMAS):
         fn = item.get("function") or {}
         name = fn.get("name", "")
         desc = (fn.get("description") or "").replace("\n", " ").strip()
@@ -1237,7 +501,7 @@ def _compact_tool_catalog() -> str:
     return "\n".join(lines)
 
 
-def _format_messages_for_text_llm(messages: list[dict]) -> tuple[str, str]:
+def _format_messages_for_text_llm(messages: list[dict], *, tools: list[dict] | None = None) -> tuple[str, str]:
     """把 OpenAI 格式的 messages 轉成 (system_prompt, conversation_transcript)。"""
     sys_parts = []
     turns = []
@@ -1267,7 +531,7 @@ def _format_messages_for_text_llm(messages: list[dict]) -> tuple[str, str]:
     protocol = (
         "\n\n=== 工具呼叫協議（嚴格遵守，僅輸出單一 JSON 物件）===\n"
         "你不能執行本機指令或讀寫檔案，只能透過以下 FlightClaw 工具完成任務（* 為必填參數）：\n"
-        f"{_compact_tool_catalog()}\n\n"
+        f"{_compact_tool_catalog(tools)}\n\n"
         "請「只輸出一個純 JSON 物件」（不要加額外解釋或程式碼區塊）：\n"
         "1. 若要呼叫一個或多個工具：\n"
         '   {"tool_calls": [{"name": "工具名稱", "arguments": {"參數": "值"}}]}\n'
@@ -1392,9 +656,9 @@ def _codex_cli_text(system_prompt: str, user_prompt: str) -> tuple[str, dict]:
                 pass
 
 
-def _json_protocol_completion(messages: list[dict], call_text_fn) -> dict:
+def _json_protocol_completion(messages: list[dict], call_text_fn, *, tools: list[dict] | None = None) -> dict:
     """用純文字 LLM（claude -p / codex / 不支援 tools 的地端模型）模擬標準 OpenAI tool_calls 回傳。"""
-    sys_prompt, user_prompt = _format_messages_for_text_llm(messages)
+    sys_prompt, user_prompt = _format_messages_for_text_llm(messages, tools=tools)
     raw_text, usage_info = call_text_fn(sys_prompt, user_prompt)
     obj = _extract_json_object(raw_text)
     if isinstance(obj, dict) and isinstance(obj.get("tool_calls"), list) and obj["tool_calls"]:
@@ -1430,13 +694,14 @@ def _json_protocol_completion(messages: list[dict], call_text_fn) -> dict:
     }
 
 
-def _dispatch_chat_step(messages: list[dict], api_key: str, *, force_json_protocol: bool = False) -> tuple[dict, bool]:
+def _dispatch_chat_step(messages: list[dict], api_key: str, *, force_json_protocol: bool = False,
+                        tools: list[dict] | None = None) -> tuple[dict, bool]:
     """回傳 (OpenAI-shaped response dict, used_json_protocol)。"""
     prov = provider_value()
     if prov == "claude_cli":
-        return _json_protocol_completion(messages, _claude_cli_text), True
+        return _json_protocol_completion(messages, _claude_cli_text, tools=tools), True
     if prov == "codex_cli":
-        return _json_protocol_completion(messages, _codex_cli_text), True
+        return _json_protocol_completion(messages, _codex_cli_text, tools=tools), True
     if force_json_protocol:
         def _local_plain(sys_p: str, usr_p: str):
             res = _chat_completion(
@@ -1446,11 +711,11 @@ def _dispatch_chat_step(messages: list[dict], api_key: str, *, force_json_protoc
             )
             txt = (((res.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
             return txt, (res.get("usage") or {})
-        return _json_protocol_completion(messages, _local_plain), True
+        return _json_protocol_completion(messages, _local_plain, tools=tools), True
     try:
-        return _chat_completion(messages, api_key, with_tools=True), False
+        return _chat_completion(messages, api_key, with_tools=True, tools=tools), False
     except _ToolsUnsupportedError:
-        return _dispatch_chat_step(messages, api_key, force_json_protocol=True)
+        return _dispatch_chat_step(messages, api_key, force_json_protocol=True, tools=tools)
 
 
 def complete_json(system: str, user: str, *, operation: str = "itinerary.json") -> dict:
@@ -1580,10 +845,167 @@ def _sanitize_history(history: list) -> list:
     return clean[-MAX_HISTORY_TURNS:]
 
 
+def _trim_str(val: str, limit: int) -> str:
+    if len(val) <= limit:
+        return val
+    return val[: max(1, limit - 1)] + "…"
+
+
+def _condense_item(item: Any, text_cap: int = 240) -> Any:
+    """Trim verbose text fields inside a single list item while keeping structured keys."""
+    if isinstance(item, str):
+        return _trim_str(item, text_cap)
+    if not isinstance(item, dict):
+        return item
+    out: dict[str, Any] = {}
+    for k, v in item.items():
+        if isinstance(v, str):
+            cap = text_cap if k in ("description", "snippet", "excerpt", "content", "notes", "note", "hours_json", "raw_text") else min(text_cap, 300)
+            out[k] = _trim_str(v, cap)
+        elif isinstance(v, list):
+            if len(v) > 5:
+                out[k] = [_condense_item(x, min(text_cap, 120)) for x in v[:5]]
+                out[f"{k}_count"] = len(v)
+            else:
+                out[k] = [_condense_item(x, min(text_cap, 120)) for x in v]
+        elif isinstance(v, dict):
+            if len(json.dumps(v, ensure_ascii=False, default=str)) > 400:
+                out[k] = {sk: _trim_str(sv, 120) if isinstance(sv, str) else sv for sk, sv in list(v.items())[:12]}
+            else:
+                out[k] = v
+        else:
+            out[k] = v
+    return out
+
+
+def _summarize_tool_result(result: Any, max_chars: int = TOOL_RESULT_MAX_CHARS) -> str:
+    """Schema-aware JSON condensation within `max_chars`, replacing blind [:7000] slicing.
+
+    Preserves scalar metadata, counts, warnings, advice, and `_refs`, while progressively
+    condensing large list payloads so the model always receives valid, high-density JSON.
+    """
+    if isinstance(result, str):
+        raw_str = result
+        try:
+            parsed = json.loads(result)
+        except (ValueError, TypeError):
+            if len(raw_str) <= max_chars:
+                return raw_str
+            return json.dumps({
+                "summary": _trim_str(raw_str, max(200, max_chars - 80)),
+                "_truncated": True,
+                "_orig_chars": len(raw_str),
+            }, ensure_ascii=False)
+        result_obj: Any = parsed
+    else:
+        result_obj = result
+        raw_str = json.dumps(result_obj, ensure_ascii=False, default=str)
+
+    if len(raw_str) <= max_chars:
+        return raw_str
+
+    if isinstance(result_obj, list):
+        total = len(result_obj)
+        for keep in (12, 8, 5, 3, 2, 1):
+            condensed = {
+                "total_count": total,
+                "shown_count": min(keep, total),
+                "items": [_condense_item(x, 180) for x in result_obj[:keep]],
+                "_condensed": True,
+            }
+            s = json.dumps(condensed, ensure_ascii=False, default=str)
+            if len(s) <= max_chars:
+                return s
+        return json.dumps({"total_count": total, "items": [], "_condensed": True}, ensure_ascii=False)
+
+    if not isinstance(result_obj, dict):
+        return json.dumps({
+            "value": _trim_str(str(result_obj), max(100, max_chars - 60)),
+            "_condensed": True,
+        }, ensure_ascii=False)
+
+    # Identify list fields and preserve counts + top items
+    working: dict[str, Any] = {}
+    list_keys: list[str] = []
+    priority_keys = (
+        "ok", "error", "warning", "warnings", "advice", "summary",
+        "count", "total", "total_count", "total_twd", "currency",
+        "trip_id", "flight_id", "name_matched", "is_demo", "freshness", "_refs",
+    )
+    for k in priority_keys:
+        if k in result_obj:
+            working[k] = result_obj[k]
+
+    for k, v in result_obj.items():
+        if k in working:
+            continue
+        if isinstance(v, list):
+            list_keys.append(k)
+            working[k] = v
+        elif isinstance(v, str):
+            working[k] = _trim_str(v, 500)
+        elif isinstance(v, dict):
+            sub_s = json.dumps(v, ensure_ascii=False, default=str)
+            if len(sub_s) > 1200:
+                working[k] = _condense_item(v, 180)
+            else:
+                working[k] = v
+        else:
+            working[k] = v
+
+    counts_meta: dict[str, int] = {}
+    for lk in list_keys:
+        counts_meta[lk] = len(result_obj[lk])
+    if counts_meta:
+        working["_counts"] = counts_meta
+    working["_condensed"] = True
+
+    candidate = json.dumps(working, ensure_ascii=False, default=str)
+    if len(candidate) <= max_chars:
+        return candidate
+
+    # Progressively shrink list items and per-item string lengths
+    for keep_n, text_cap in ((10, 220), (6, 160), (4, 120), (3, 90), (2, 70), (1, 60)):
+        for lk in list_keys:
+            orig_list = result_obj[lk]
+            working[lk] = [_condense_item(x, text_cap) for x in orig_list[:keep_n]]
+        # Also trim any remaining long strings/dicts
+        for k, v in list(working.items()):
+            if k in list_keys or k in ("_counts", "_condensed", "_refs"):
+                continue
+            if isinstance(v, str):
+                working[k] = _trim_str(v, text_cap * 2)
+            elif isinstance(v, dict):
+                working[k] = _condense_item(v, text_cap)
+        candidate = json.dumps(working, ensure_ascii=False, default=str)
+        if len(candidate) <= max_chars:
+            return candidate
+
+    # Final safe minimal JSON preserving essential metadata & warnings/refs
+    minimal: dict[str, Any] = {"_condensed": True}
+    if counts_meta:
+        minimal["_counts"] = counts_meta
+    for k in ("ok", "error", "warning", "warnings", "advice", "trip_id", "flight_id", "_refs"):
+        if k in result_obj:
+            val = result_obj[k]
+            minimal[k] = _trim_str(val, 300) if isinstance(val, str) else val
+    for lk in list_keys:
+        if result_obj[lk]:
+            minimal[lk] = [_condense_item(result_obj[lk][0], 50)]
+            if len(json.dumps(minimal, ensure_ascii=False, default=str)) > max_chars:
+                minimal[lk] = []
+    out_s = json.dumps(minimal, ensure_ascii=False, default=str)
+    if len(out_s) <= max_chars:
+        return out_s
+    # Absolute safety net (valid JSON)
+    minimal.pop("_refs", None)
+    for lk in list_keys:
+        minimal[lk] = []
+    return json.dumps(minimal, ensure_ascii=False, default=str)[:max_chars]
+
+
 def _truncate_result(text: str) -> str:
-    if len(text) <= TOOL_RESULT_MAX_CHARS:
-        return text
-    return text[:TOOL_RESULT_MAX_CHARS] + "…(截斷)"
+    return _summarize_tool_result(text, TOOL_RESULT_MAX_CHARS)
 
 
 def _call_tool_safe(impl, args: dict):
@@ -1601,8 +1023,541 @@ def _call_tool_safe(impl, args: dict):
         return impl(**args)
 
 
-def run_chat(message: str, history: list, tool_impls: dict,
-             context: dict | None = None) -> dict:
+def _prepare_request_tools(
+    tool_impls: dict | None,
+    extra_tools: list[dict] | None = None,
+    extra_labels: dict[str, Callable] | None = None,
+    include_mcp: bool = True,
+) -> tuple[list[dict], dict[str, Callable], dict[str, Callable], set[str]]:
+    """Build per-request tool schemas, impls, labels, and mutating set without mutating globals."""
+    req_schemas = list(TOOL_SCHEMAS)
+    req_impls = dict(tool_impls or {})
+    req_labels = dict(_ACTION_LABELS)
+    req_mutating = set(_MUTATING_TOOLS)
+    known_names = {
+        (s.get("function") or {}).get("name")
+        for s in req_schemas
+        if isinstance(s, dict)
+    }
+
+    if extra_labels:
+        req_labels.update(extra_labels)
+
+    for entry in extra_tools or []:
+        if not isinstance(entry, dict):
+            continue
+        if "schema" in entry and isinstance(entry["schema"], dict):
+            schema = entry["schema"]
+            fn_name = (schema.get("function") or {}).get("name")
+            if fn_name and fn_name not in known_names:
+                req_schemas.append(schema)
+                known_names.add(fn_name)
+            if fn_name and callable(entry.get("impl")) and fn_name not in req_impls:
+                req_impls[fn_name] = entry["impl"]
+            if fn_name and callable(entry.get("label")) and fn_name not in req_labels:
+                req_labels[fn_name] = entry["label"]
+            if fn_name and entry.get("mutating"):
+                req_mutating.add(fn_name)
+        elif entry.get("type") == "function":
+            fn_name = (entry.get("function") or {}).get("name")
+            if fn_name and fn_name not in known_names:
+                req_schemas.append(entry)
+                known_names.add(fn_name)
+
+    if include_mcp:
+        try:
+            mcp_schemas, mcp_impls, mcp_labels = mcp_client.load_request_tools(
+                existing_names=known_names,
+            )
+            for s in mcp_schemas:
+                fn_name = (s.get("function") or {}).get("name")
+                if fn_name and fn_name not in known_names:
+                    req_schemas.append(s)
+                    known_names.add(fn_name)
+            for k, v in mcp_impls.items():
+                req_impls.setdefault(k, v)
+            for k, v in mcp_labels.items():
+                req_labels.setdefault(k, v)
+        except Exception:  # noqa: BLE001 - MCP discovery failure must never block native chat
+            pass
+
+    return req_schemas, req_impls, req_labels, req_mutating
+
+
+def _exec_tool_worker(impl: Callable, args: dict) -> tuple[object, int]:
+    """Execute one tool call cleanly inside a worker thread (with own DB connection via get_session)."""
+    t0 = time.monotonic()
+    try:
+        res = _call_tool_safe(impl, args)
+    except TypeError as e:
+        res = {"error": f"參數錯誤: {e}"}
+    except Exception as e:  # noqa: BLE001
+        res = {"error": str(e)}
+    elapsed_ms = int(round((time.monotonic() - t0) * 1000))
+    return res, elapsed_ms
+
+
+def _finalize_tool_outcome(
+    name: str,
+    args: dict,
+    result: object,
+    elapsed_ms: int,
+    req_labels: dict[str, Callable],
+    req_mutating: set[str],
+) -> tuple[dict, object, str | None, bool]:
+    refs: list[dict] = []
+    nav_tid: str | None = None
+    if isinstance(result, dict):
+        raw_refs = result.pop("_refs", None)
+        if isinstance(raw_refs, list):
+            refs = [r for r in raw_refs if isinstance(r, dict) and r.get("url")][:6]
+        raw_nav = result.pop("_navigate_trip_id", None)
+        if raw_nav:
+            nav_tid = str(raw_nav)
+
+    ok = not (isinstance(result, dict) and result.get("error"))
+    is_mutated = bool(ok and name in req_mutating)
+    label_fn = req_labels.get(name)
+    label = label_fn(args) if label_fn else name
+    action = {
+        "tool": name,
+        "label": label,
+        "ok": ok,
+        "refs": refs,
+        "duration_ms": elapsed_ms,
+    }
+    return action, result, nav_tid, is_mutated
+
+
+def _is_parallelizable_tool(name: str, impl: Callable | None, req_mutating: set[str]) -> bool:
+    return (
+        impl is not None
+        and name not in req_mutating
+        and not name.startswith("mcp_")
+    )
+
+
+def _execute_tool_calls_round(
+    tool_calls: list[dict],
+    req_impls: dict[str, Callable],
+    req_labels: dict[str, Callable],
+    req_mutating: set[str],
+) -> Iterator[tuple[str, Any]]:
+    """Execute one round of tool_calls, running contiguous native read-only runs in parallel.
+
+    Yields:
+      - ("tool_done", action_dict) as each tool completes
+      - ("round_complete", (round_actions, round_tool_messages, round_mutated, round_nav_tid))
+    preserving exact original `tool_calls` order in `round_actions` and `round_tool_messages`.
+    """
+    parsed_calls: list[tuple[int, dict, str, dict, Callable | None, bool]] = []
+    for idx, call in enumerate(tool_calls):
+        fn = call.get("function") or {}
+        name = str(fn.get("name") or "")
+        try:
+            args = json.loads(fn.get("arguments") or "{}")
+            if not isinstance(args, dict):
+                args = {}
+        except (ValueError, TypeError):
+            args = {}
+        impl = req_impls.get(name)
+        parallel_ok = _is_parallelizable_tool(name, impl, req_mutating)
+        parsed_calls.append((idx, call, name, args, impl, parallel_ok))
+
+    raw_results: dict[int, tuple[object, int]] = {}
+    outcomes: dict[int, tuple[dict, object, str | None, bool]] = {}
+
+    # Group contiguous runs: parallelizable segments with >= 2 calls use ThreadPoolExecutor(max_workers=4)
+    i = 0
+    n = len(parsed_calls)
+    while i < n:
+        if parsed_calls[i][5]:
+            j = i
+            while j < n and parsed_calls[j][5]:
+                j += 1
+            segment = parsed_calls[i:j]
+            if len(segment) >= 2:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
+                    future_to_item = {}
+                    for item in segment:
+                        idx, _call, name, args, impl, _par = item
+                        ctx = contextvars.copy_context()
+                        fut = executor.submit(ctx.run, _exec_tool_worker, impl, args)
+                        future_to_item[fut] = item
+                    for fut in concurrent.futures.as_completed(future_to_item):
+                        idx, _call, name, args, _impl, _par = future_to_item[fut]
+                        try:
+                            res, elapsed_ms = fut.result()
+                        except Exception as exc:  # noqa: BLE001
+                            res, elapsed_ms = {"error": str(exc)}, 0
+                        raw_results[idx] = (res, elapsed_ms)
+                        outcome = _finalize_tool_outcome(
+                            name, args, res, elapsed_ms, req_labels, req_mutating,
+                        )
+                        outcomes[idx] = outcome
+                        yield ("tool_done", outcome[0])
+            else:
+                idx, _call, name, args, impl, _par = segment[0]
+                res, elapsed_ms = _exec_tool_worker(impl, args)
+                raw_results[idx] = (res, elapsed_ms)
+                outcome = _finalize_tool_outcome(
+                    name, args, res, elapsed_ms, req_labels, req_mutating,
+                )
+                outcomes[idx] = outcome
+                yield ("tool_done", outcome[0])
+            i = j
+        else:
+            idx, _call, name, args, impl, _par = parsed_calls[i]
+            if impl is None:
+                res, elapsed_ms = {"error": f"未知工具 {name}"}, 0
+            else:
+                res, elapsed_ms = _exec_tool_worker(impl, args)
+            raw_results[idx] = (res, elapsed_ms)
+            outcome = _finalize_tool_outcome(
+                name, args, res, elapsed_ms, req_labels, req_mutating,
+            )
+            outcomes[idx] = outcome
+            yield ("tool_done", outcome[0])
+            i += 1
+
+    round_actions: list[dict] = []
+    round_messages: list[dict] = []
+    round_mutated = False
+    round_nav_tid: str | None = None
+
+    for idx, call, _name, _args, _impl, _par in parsed_calls:
+        action, result, nav_tid, is_mutated = outcomes[idx]
+        if is_mutated:
+            round_mutated = True
+        if nav_tid:
+            round_nav_tid = nav_tid
+        round_actions.append({
+            "tool": action["tool"],
+            "label": action["label"],
+            "ok": action["ok"],
+            "refs": action["refs"],
+        })
+        round_messages.append({
+            "role": "tool",
+            "tool_call_id": call.get("id", ""),
+            "content": _summarize_tool_result(result, TOOL_RESULT_MAX_CHARS),
+        })
+
+    yield ("round_complete", (round_actions, round_messages, round_mutated, round_nav_tid))
+
+
+def _chat_completion_stream(
+    messages: list,
+    api_key: str,
+    *,
+    tools: list[dict] | None = None,
+) -> Iterator[tuple[str, Any]]:
+    """Stream OpenAI-compatible /chat/completions, handling both SSE and JSON responses."""
+    payload: dict = {
+        "model": model_name(),
+        "messages": messages,
+        "temperature": 0.3,
+        "tools": tools if tools is not None else TOOL_SCHEMAS,
+        "tool_choice": "auto",
+        "stream": True,
+    }
+    url = f"{base_url_value()}/chat/completions"
+    headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+    effective_key = api_key or ("local" if (provider_value() == "local" or is_local_url(url)) else "")
+    if effective_key:
+        headers["Authorization"] = f"Bearer {effective_key}"
+
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+    )
+    is_local = provider_value() == "local" or is_local_url(url)
+    max_attempts = 1 if is_local else 3
+    last_err = None
+
+    for attempt in range(max_attempts):
+        try:
+            with urllib.request.urlopen(req, timeout=LLM_TIMEOUT) as resp:
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                if "text/event-stream" not in ctype:
+                    data = json.loads(resp.read() or b"{}")
+                    msg = ((data.get("choices") or [{}])[0].get("message") or {})
+                    if not msg.get("tool_calls") and msg.get("content"):
+                        yield ("delta", str(msg["content"]))
+                    yield ("response", data)
+                    return
+
+                content_parts: list[str] = []
+                tool_calls_map: dict[int, dict] = {}
+                usage_info: dict = {}
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data_str)
+                    except ValueError:
+                        continue
+                    if isinstance(chunk.get("usage"), dict):
+                        usage_info = chunk["usage"]
+                    choices = chunk.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+                    text_piece = delta.get("content")
+                    if isinstance(text_piece, str) and text_piece:
+                        content_parts.append(text_piece)
+                        yield ("delta", text_piece)
+                    for tc in delta.get("tool_calls") or []:
+                        if not isinstance(tc, dict):
+                            continue
+                        t_idx = int(tc.get("index", 0))
+                        entry = tool_calls_map.setdefault(t_idx, {
+                            "id": "",
+                            "type": "function",
+                            "function": {"name": "", "arguments": ""},
+                        })
+                        if tc.get("id"):
+                            entry["id"] = str(tc["id"])
+                        fn_delta = tc.get("function") or {}
+                        if fn_delta.get("name"):
+                            entry["function"]["name"] += str(fn_delta["name"])
+                        if fn_delta.get("arguments"):
+                            entry["function"]["arguments"] += str(fn_delta["arguments"])
+
+                assembled_calls = [tool_calls_map[k] for k in sorted(tool_calls_map.keys())] if tool_calls_map else None
+                assembled_msg: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": "".join(content_parts) if content_parts else None,
+                }
+                if assembled_calls:
+                    assembled_msg["tool_calls"] = assembled_calls
+                yield ("response", {
+                    "choices": [{"message": assembled_msg}],
+                    "usage": usage_info,
+                })
+                return
+        except urllib.error.HTTPError as e:
+            body = e.read().decode(errors="replace")[:500]
+            if is_local and e.code in (400, 404, 422) and (
+                "tool" in body.lower() or "function" in body.lower()
+            ):
+                raise _ToolsUnsupportedError(body)
+            friendly, retryable = _friendly_http_error(e.code, body)
+            if retryable and attempt < max_attempts - 1:
+                last_err = AgentError(friendly)
+                time.sleep(2 * (attempt + 1))
+                continue
+            raise AgentError(friendly)
+        except Exception as e:
+            if is_local:
+                raise AgentError(
+                    f"無法連線到地端 LLM（{base_url_value()}）：請確認 Ollama（`ollama serve`）或 LM Studio 已啟動。"
+                )
+            last_err = AgentError(f"LLM 連線失敗: {e}")
+            if attempt < max_attempts - 1:
+                time.sleep(2 * (attempt + 1))
+    raise last_err or AgentError("LLM 呼叫失敗")
+
+
+def _dispatch_chat_step_stream(
+    messages: list[dict],
+    api_key: str,
+    *,
+    force_json_protocol: bool = False,
+    tools: list[dict] | None = None,
+) -> Iterator[tuple[str, Any]]:
+    prov = provider_value()
+    if prov in ("claude_cli", "codex_cli") or force_json_protocol:
+        data, used_json = _dispatch_chat_step(
+            messages,
+            api_key,
+            force_json_protocol=force_json_protocol,
+            tools=tools,
+        )
+        msg = ((data.get("choices") or [{}])[0].get("message") or {})
+        if not msg.get("tool_calls") and msg.get("content"):
+            yield ("delta", str(msg["content"]))
+        yield ("response", (data, used_json))
+        return
+
+    try:
+        resp_data = None
+        for ev_kind, ev_val in _chat_completion_stream(messages, api_key, tools=tools):
+            if ev_kind == "delta":
+                yield ("delta", ev_val)
+            elif ev_kind == "response":
+                resp_data = ev_val
+        yield ("response", (resp_data or {}, False))
+    except _ToolsUnsupportedError:
+        for ev_kind, ev_val in _dispatch_chat_step_stream(
+            messages, api_key, force_json_protocol=True, tools=tools,
+        ):
+            yield (ev_kind, ev_val)
+
+
+def _build_initial_messages(
+    message: str | list[dict],
+    history: list | None,
+    context: dict | None,
+) -> list[dict]:
+    if isinstance(message, list):
+        msgs = [dict(m) for m in message if isinstance(m, dict)]
+        if not msgs or msgs[0].get("role") != "system":
+            msgs.insert(0, {"role": "system", "content": build_system_prompt(context)})
+        return msgs
+    msgs = [{"role": "system", "content": build_system_prompt(context)}]
+    msgs += _sanitize_history(history or [])
+    msgs.append({"role": "user", "content": (message or "").strip()[:4000]})
+    return msgs
+
+
+def stream_chat(
+    message: str | list[dict],
+    history: list | None = None,
+    tool_impls: dict | None = None,
+    context: dict | None = None,
+    *,
+    extra_tools: list[dict] | None = None,
+    extra_labels: dict[str, Callable] | None = None,
+    include_mcp: bool = True,
+) -> Iterator[dict]:
+    """Streaming agent loop yielding structured SSE-ready events:
+
+      - `{"event": "status", "data": {...}}`
+      - `{"event": "tool_done", "data": {...}}`
+      - `{"event": "delta", "data": {"text": ...}}`
+      - `{"event": "done", "data": {reply, actions, mutated, navigate_trip_id, model, provider, usage}}`
+      - `{"event": "error", "data": {"message": ...}}`
+    """
+    ready, not_ready_msg = provider_ready()
+    if not ready:
+        yield {"event": "error", "data": {"message": not_ready_msg}}
+        return
+
+    api_key = api_key_value()
+    req_schemas, req_impls, req_labels, req_mutating = _prepare_request_tools(
+        tool_impls,
+        extra_tools=extra_tools,
+        extra_labels=extra_labels,
+        include_mcp=include_mcp,
+    )
+    messages = _build_initial_messages(message, history, context)
+
+    actions: list[dict] = []
+    mutated = False
+    navigate_trip_id = None
+    total_in = total_out = llm_calls = 0
+    reply = ""
+    use_json_proto = False
+
+    try:
+        for round_idx in range(MAX_TOOL_ROUNDS):
+            yield {
+                "event": "status",
+                "data": {
+                    "stage": "thinking",
+                    "round": round_idx + 1,
+                    "message": "思考中…" if round_idx == 0 else "整理工具結果中…",
+                },
+            }
+
+            data: dict = {}
+            emitted_delta_this_round = False
+
+            for ev_kind, ev_val in _dispatch_chat_step_stream(
+                messages, api_key, force_json_protocol=use_json_proto, tools=req_schemas,
+            ):
+                if ev_kind == "delta":
+                    yield {"event": "delta", "data": {"text": ev_val}}
+                    emitted_delta_this_round = True
+                elif ev_kind == "response":
+                    data, use_json_proto = ev_val
+
+            llm_calls += 1
+            usage_obj = data.get("usage") or {}
+            total_in += usage_obj.get("prompt_tokens", 0)
+            total_out += usage_obj.get("completion_tokens", 0)
+
+            choice = (data.get("choices") or [{}])[0]
+            msg = choice.get("message") or {}
+            tool_calls = msg.get("tool_calls")
+
+            if not tool_calls:
+                reply = (msg.get("content") or "").strip()
+                if reply and not emitted_delta_this_round:
+                    yield {"event": "delta", "data": {"text": reply}}
+                break
+
+            tool_names = [str(((c.get("function") or {}).get("name")) or "") for c in tool_calls]
+            yield {
+                "event": "status",
+                "data": {
+                    "stage": "calling_tools",
+                    "round": round_idx + 1,
+                    "tools": tool_names,
+                    "message": f"執行 {len(tool_names)} 項工具…",
+                },
+            }
+
+            messages.append({
+                "role": "assistant",
+                "content": msg.get("content"),
+                "tool_calls": tool_calls,
+            })
+
+            for ev_kind, ev_val in _execute_tool_calls_round(
+                tool_calls, req_impls, req_labels, req_mutating,
+            ):
+                if ev_kind == "tool_done":
+                    yield {"event": "tool_done", "data": ev_val}
+                elif ev_kind == "round_complete":
+                    r_actions, r_msgs, r_mutated, r_nav = ev_val
+                    actions.extend(r_actions)
+                    messages.extend(r_msgs)
+                    if r_mutated:
+                        mutated = True
+                    if r_nav:
+                        navigate_trip_id = r_nav
+        else:
+            reply = "這個問題需要的查詢太多輪了，我先停在這裡 —— 請把需求拆小一點再問我一次。"
+            yield {"event": "delta", "data": {"text": reply}}
+    except AgentError as exc:
+        yield {"event": "error", "data": {"message": str(exc)}}
+        return
+    except Exception as exc:  # noqa: BLE001
+        yield {"event": "error", "data": {"message": f"助理執行失敗：{exc}"}}
+        return
+
+    _log_cost(total_in, total_out, llm_calls)
+    yield {
+        "event": "done",
+        "data": {
+            "reply": reply or "（沒有產生回覆，請再試一次）",
+            "actions": actions,
+            "mutated": mutated,
+            "navigate_trip_id": navigate_trip_id,
+            "model": display_model_label(),
+            "provider": provider_value(),
+            "usage": {"input_tokens": total_in, "output_tokens": total_out, "llm_calls": llm_calls},
+        },
+    }
+
+
+def run_chat(
+    message: str,
+    history: list,
+    tool_impls: dict,
+    context: dict | None = None,
+    *,
+    extra_tools: list[dict] | None = None,
+    extra_labels: dict[str, Callable] | None = None,
+    include_mcp: bool = True,
+) -> dict:
     """跑一輪對話。回傳 {reply, actions, mutated, navigate_trip_id, usage}。
 
     tool_impls: {tool_name: callable(**args) -> JSON-serializable}
@@ -1618,9 +1573,13 @@ def run_chat(message: str, history: list, tool_impls: dict,
         }
     api_key = api_key_value()
 
-    messages: list[dict] = [{"role": "system", "content": build_system_prompt(context)}]
-    messages += _sanitize_history(history)
-    messages.append({"role": "user", "content": (message or "").strip()[:4000]})
+    req_schemas, req_impls, req_labels, req_mutating = _prepare_request_tools(
+        tool_impls,
+        extra_tools=extra_tools,
+        extra_labels=extra_labels,
+        include_mcp=include_mcp,
+    )
+    messages = _build_initial_messages(message, history, context)
 
     actions: list[dict] = []
     mutated = False
@@ -1631,12 +1590,12 @@ def run_chat(message: str, history: list, tool_impls: dict,
 
     for _round in range(MAX_TOOL_ROUNDS):
         data, use_json_proto = _dispatch_chat_step(
-            messages, api_key, force_json_protocol=use_json_proto,
+            messages, api_key, force_json_protocol=use_json_proto, tools=req_schemas,
         )
         llm_calls += 1
-        usage = data.get("usage") or {}
-        total_in += usage.get("prompt_tokens", 0)
-        total_out += usage.get("completion_tokens", 0)
+        usage_obj = data.get("usage") or {}
+        total_in += usage_obj.get("prompt_tokens", 0)
+        total_out += usage_obj.get("completion_tokens", 0)
 
         choice = (data.get("choices") or [{}])[0]
         msg = choice.get("message") or {}
@@ -1646,57 +1605,23 @@ def run_chat(message: str, history: list, tool_impls: dict,
             reply = (msg.get("content") or "").strip()
             break
 
-        # 把 assistant 的 tool_calls 訊息原樣放回去，再逐一執行
+        # 把 assistant 的 tool_calls 訊息原樣放回去，再執行（原生唯讀工具會平行執行，並維持原序回傳）
         messages.append({
             "role": "assistant",
             "content": msg.get("content"),
             "tool_calls": tool_calls,
         })
-        for call in tool_calls:
-            fn = (call.get("function") or {})
-            name = fn.get("name", "")
-            try:
-                args = json.loads(fn.get("arguments") or "{}")
-            except json.JSONDecodeError:
-                args = {}
-
-            label_fn = _ACTION_LABELS.get(name)
-            impl = tool_impls.get(name)
-            if impl is None:
-                result: object = {"error": f"未知工具 {name}"}
-            else:
-                try:
-                    result = _call_tool_safe(impl, args)
-                except TypeError as e:
-                    result = {"error": f"參數錯誤: {e}"}
-                except Exception as e:
-                    result = {"error": str(e)}
-
-            # 工具實作可帶 _refs（訂票／查價連結）與 _navigate_trip_id（新建旅程快速跳轉）
-            refs = []
-            if isinstance(result, dict):
-                raw_refs = result.pop("_refs", None)
-                if isinstance(raw_refs, list):
-                    refs = [r for r in raw_refs
-                            if isinstance(r, dict) and r.get("url")][:4]
-                nav_tid = result.pop("_navigate_trip_id", None)
-                if nav_tid:
-                    navigate_trip_id = str(nav_tid)
-
-            ok = not (isinstance(result, dict) and result.get("error"))
-            if ok and name in _MUTATING_TOOLS:
-                mutated = True
-            actions.append({
-                "tool": name,
-                "label": label_fn(args) if label_fn else name,
-                "ok": ok,
-                "refs": refs,
-            })
-            messages.append({
-                "role": "tool",
-                "tool_call_id": call.get("id", ""),
-                "content": _truncate_result(json.dumps(result, ensure_ascii=False, default=str)),
-            })
+        for ev_kind, ev_val in _execute_tool_calls_round(
+            tool_calls, req_impls, req_labels, req_mutating,
+        ):
+            if ev_kind == "round_complete":
+                r_actions, r_msgs, r_mutated, r_nav = ev_val
+                actions.extend(r_actions)
+                messages.extend(r_msgs)
+                if r_mutated:
+                    mutated = True
+                if r_nav:
+                    navigate_trip_id = r_nav
     else:
         reply = "這個問題需要的查詢太多輪了，我先停在這裡 —— 請把需求拆小一點再問我一次。"
 
