@@ -4,7 +4,8 @@ import { Linking, RefreshControl, ScrollView, StyleSheet, Text, View } from 'rea
 import { api, useFetch } from '../api';
 import { Badge, Card, Empty, ErrorBox, Loading, PageHead, Segmented, Sparkline } from '../components/ui';
 import { num, relTime, shortDate, twd } from '../format';
-import { color, space, toneFor } from '../theme';
+import { color, space } from '../theme';
+import { OfflineBanner } from './TripSections';
 
 // ---------- 機票追蹤 ----------
 type TrackedLeg = { price_twd?: number | null; airline?: string | null; flights?: { flight_number?: string | null }[] };
@@ -71,7 +72,8 @@ function FlightTrackCard({ f }: { f: Tracked }) {
 }
 
 function FlightsTab() {
-  const { data, error, loading, refreshing, refresh } = useFetch<Tracked[]>('/api/flights');
+  const { data, error, loading, refreshing, isOffline, cachedAt, refresh } =
+    useFetch<Tracked[]>('/api/flights', [], { cacheKey: 'tracks_flights' });
   if (loading && !data) return <Loading />;
   if (error && !data) return <ErrorBox message={error} onRetry={refresh} />;
   const active = (data ?? []).filter((f) => !f.archived);
@@ -80,6 +82,7 @@ function FlightsTab() {
       contentContainerStyle={{ paddingBottom: space(8) }}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={color.accent} />}
     >
+      <OfflineBanner isOffline={isOffline} cachedAt={cachedAt} onRetry={refresh} />
       {active.length === 0 ? (
         <Empty
           icon="airplane-outline"
@@ -146,8 +149,8 @@ function StayTrackCard({ t }: { t: StayTrack }) {
 }
 
 function StaysTab() {
-  const { data, error, loading, refreshing, refresh } =
-    useFetch<{ tracks: StayTrack[] }>('/api/stays/tracks');
+  const { data, error, loading, refreshing, isOffline, cachedAt, refresh } =
+    useFetch<{ tracks: StayTrack[] }>('/api/stays/tracks', [], { cacheKey: 'tracks_stays' });
   if (loading && !data) return <Loading />;
   if (error && !data) return <ErrorBox message={error} onRetry={refresh} />;
   const tracks = data?.tracks ?? [];
@@ -156,6 +159,7 @@ function StaysTab() {
       contentContainerStyle={{ paddingBottom: space(8) }}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={color.accent} />}
     >
+      <OfflineBanner isOffline={isOffline} cachedAt={cachedAt} onRetry={refresh} />
       {tracks.length === 0 ? (
         <Empty icon="bed-outline" title="還沒有追蹤中的住宿" sub="在網頁版搜尋住宿並加入追蹤後，這裡會同步顯示。" />
       ) : tracks.map((t) => <StayTrackCard key={t.track?.id} t={t} />)}
@@ -172,8 +176,12 @@ type FxItem = {
 type FxBoardRow = { base: string; label?: string; flag?: string; pair: string; rate?: number; as_of?: string | null };
 
 function FxTab() {
-  const tracked = useFetch<{ home_currency: string; items: FxItem[] }>('/api/fx/tracked');
-  const board = useFetch<{ quote: string; rows: FxBoardRow[] }>('/api/fx/board');
+  const tracked = useFetch<{ home_currency: string; items: FxItem[] }>(
+    '/api/fx/tracked', [], { cacheKey: 'tracks_fx' },
+  );
+  const board = useFetch<{ quote: string; rows: FxBoardRow[] }>(
+    '/api/fx/board', [], { cacheKey: 'tracks_fx_board' },
+  );
   const [histories, setHistories] = useState<Record<string, number[]>>({});
 
   const items = tracked.data?.items ?? [];
@@ -208,6 +216,11 @@ function FxTab() {
         />
       }
     >
+      <OfflineBanner
+        isOffline={tracked.isOffline}
+        cachedAt={tracked.cachedAt}
+        onRetry={() => { tracked.refresh(); board.refresh(); }}
+      />
       {items.length === 0 ? (
         <Empty icon="swap-horizontal-outline" title="還沒有追蹤中的貨幣" sub="在網頁版加入要換的貨幣後，這裡會顯示現在換划不划算。" />
       ) : items.map((it) => {

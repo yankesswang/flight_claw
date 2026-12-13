@@ -1,8 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
-import React, { useState } from 'react';
-import { Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { AppState, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { hydrateServerUrl, syncOfflineQueue } from './src/api';
 import ChatScreen from './src/screens/ChatScreen';
 import TodayScreen from './src/screens/TodayScreen';
 import TrackScreen from './src/screens/TrackScreen';
@@ -22,6 +23,27 @@ type TabKey = (typeof TABS)[number]['key'];
 function Shell() {
   const [tab, setTab] = useState<TabKey>('today');
   const insets = useSafeAreaInsets();
+
+  useEffect(() => {
+    let active = true;
+    hydrateServerUrl()
+      .then(() => {
+        if (active) return syncOfflineQueue();
+      })
+      .catch(() => {});
+
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        hydrateServerUrl()
+          .then(() => syncOfflineQueue())
+          .catch(() => {});
+      }
+    });
+    return () => {
+      active = false;
+      sub.remove();
+    };
+  }, []);
 
   return (
     <View style={{ flex: 1, backgroundColor: color.bg }}>

@@ -1,14 +1,21 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Modal, RefreshControl, ScrollView, StyleSheet, Text, View,
 } from 'react-native';
-import { api, useFetch } from '../api';
+import { api, isNetworkError, syncOfflineQueue, useFetch, useOfflineQueue } from '../api';
 import { Card, Empty, ErrorBox, KV, Loading, PageHead, PressScale, SectionTitle, Segmented } from '../components/ui';
 import { dateRange, shortDate, twd } from '../format';
+import { enqueueOfflineMutation, writeCache } from '../offline';
+import {
+  applyPendingChecklist,
+  applyPendingExpenses,
+  extractTripOfflineSnapshot,
+} from '../offlineLogic';
 import { color, space } from '../theme';
 import {
-  AddExpenseSheet, CalendarButton, Coverage, Ledger, LedgerSection, Reservation, Stay, StaysSection,
+  AddExpenseSheet, CalendarButton, Coverage, Ledger, LedgerSection, OfflineBanner,
+  Reservation, Stay, StaysSection,
 } from './TripSections';
 
 type Trip = {
@@ -44,6 +51,32 @@ type TripDetail = {
   ledger?: Ledger;
 };
 
+type ItineraryItem = {
+  id: number;
+  name: string;
+  kind?: string;
+  planned_start?: string | null;
+  planned_end?: string | null;
+  dwell_min?: number | null;
+  note?: string | null;
+  area_name?: string | null;
+};
+
+type ItineraryDay = {
+  day_index: number;
+  date?: string | null;
+  weekday_zh?: string | null;
+  note?: string | null;
+  area?: { name?: string } | null;
+  items?: ItineraryItem[];
+};
+
+type ItineraryPlan = {
+  days?: ItineraryDay[];
+  candidates?: ItineraryItem[];
+  stats?: { day_count?: number; item_count?: number };
+};
+
 // 區間估算 → 「NT$640（384–1,024）」；沒有中位值就給 '—'
 function band(b?: CostBand): string {
   if (!b || b.mid == null) return '—';
@@ -55,7 +88,8 @@ function band(b?: CostBand): string {
 }
 
 const PHASE_LABEL: Record<string, string> = {
-  planning: '規劃中', booked: '已訂', upcoming: '即將出發', ongoing: '旅途中', done: '已結束',
+  planning: '規劃中', booked: '已訂', upcoming: '即將出發', ongoing: '旅途中',
+  travelling: '旅途中', done: '已結束',
 };
 
 function TripCard({ t, onPress }: { t: Trip; onPress: () => void }) {
@@ -90,12 +124,12 @@ function flightLine(dep?: string | null, arr?: string | null, from?: string, to?
 }
 
 // 總覽的第一張卡：這趟現在最該做的一件事。跟網頁版同一套判斷。
-function NextCard({ trip, data, onAddExpense, onGo }: {
-  trip?: Trip; data: TripDetail | null; onAddExpense: () => void;
-  onGo: (k: 'overview' | 'bookings' | 'money' | 'prep') => void;
+function NextCard({ trip, data, checklist, onAddExpense, onGo }: {
+  trip?: Trip; data: TripDetail | null; checklist: ChecklistItem[]; onAddExpense: () => void;
+  onGo: (k: 'overview' | 'itinerary' | 'bookings' | 'money' | 'prep') => void;
 }) {
   if (!trip || !data) return null;
-  const todo = (data.checklist || []).filter((c) => !c.done).slice(0, 3);
+  const todo = checklist.filter((c) => !c.done).slice(0, 3);
   let title = trip.countdown || '';
   let lines: string[] = [];
   let action: { label: string; onPress: () => void } | null = null;
@@ -129,24 +163,64 @@ function NextCard({ trip, data, onAddExpense, onGo }: {
 
 function TripDetailSheet({ tripId, onClose }: { tripId: string; onClose: () => void }) {
   const path = `/api/trips/${encodeURIComponent(tripId)}`;
-  const { data, error, loading, refresh } = useFetch<TripDetail>(path);
+  const itinPath = `/api/trips/${encodeURIComponent(tripId)}/itinerary`;
+  const { data, error, loading, isOffline, cachedAt, refresh } = useFetch<TripDetail>(
+    path, [tripId], { cacheKey: 'trip_detail', cacheId: tripId },
+  );
+  const itin = useFetch<ItineraryPlan>(
+    itinPath, [tripId], { cacheKey: 'trip_itinerary', cacheId: tripId },
+  );
+  const { queue } = useOfflineQueue();
   const [busy, setBusy] = useState<number | null>(null);
   const [adding, setAdding] = useState(false);
-  // 跟網頁版同一組分頁（手機沒有「行程」—— 排行程在電腦上做）。一次只看一塊，
-  // 不用捲過帳本才找到清單。
-  const [section, setSection] = useState<'overview' | 'bookings' | 'money' | 'prep'>('overview');
+  const [section, setSection] = useState<'overview' | 'itinerary' | 'bookings' | 'money' | 'prep'>('overview');
+
+  // Persist combined offline snapshot (overview, itinerary, stays, reservations, PNR) when fresh data arrives.
+  useEffect(() => {
+    if (data?.trip?.id) {
+      const snap = extractTripOfflineSnapshot(data, itin.data || null);
+      writeCache('trip_snapshot', snap, data.trip.id).catch(() => {});
+    }
+  }, [data, itin.data]);
+
+  const effectiveChecklist = useMemo(
+    () => applyPendingChecklist(data?.checklist ?? [], queue),
+    [data?.checklist, queue],
+  );
+
+  const effectiveLedger = useMemo(() => {
+    if (!data?.ledger) return undefined;
+    return {
+      ...data.ledger,
+      expenses: applyPendingExpenses(data.ledger.expenses, queue, tripId),
+    };
+  }, [data?.ledger, queue, tripId]);
 
   const toggle = async (item: ChecklistItem) => {
     setBusy(item.id);
+    const nextDone = !item.done;
     try {
-      await api.put(`/api/trips/checklist/${item.id}`, { done: !item.done });
+      await api.put(`/api/trips/checklist/${item.id}`, { done: nextDone });
+      syncOfflineQueue().catch(() => {});
       await refresh();
-    } catch {}
-    setBusy(null);
+    } catch (e: any) {
+      if (isNetworkError(e)) {
+        await enqueueOfflineMutation({
+          kind: 'toggleChecklist',
+          payload: { itemId: item.id, tripId, done: nextDone },
+        });
+      }
+    } finally {
+      setBusy(null);
+    }
   };
 
   const t = data?.trip;
-  const cs = data?.checklist_summary;
+  const doneCount = effectiveChecklist.filter((c) => c.done).length;
+  const totalCount = effectiveChecklist.length;
+  const overdueCount = effectiveChecklist.filter((c) => !c.done && c.overdue).length;
+  const days = itin.data?.days ?? [];
+
   return (
     <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <View style={{ flex: 1, backgroundColor: color.bg }}>
@@ -162,32 +236,82 @@ function TripDetailSheet({ tripId, onClose }: { tripId: string; onClose: () => v
             <Segmented
               options={[
                 { key: 'overview', label: '總覽' },
+                { key: 'itinerary', label: '行程' },
                 { key: 'bookings', label: '訂位' },
                 { key: 'money', label: '花費' },
-                { key: 'prep', label: cs ? `準備 ${cs.done}/${cs.total}` : '準備' },
+                { key: 'prep', label: totalCount ? `準備 ${doneCount}/${totalCount}` : '準備' },
               ]}
               value={section}
               onChange={(k) => setSection(k as typeof section)}
             />
           </View>
           <ScrollView contentContainerStyle={{ paddingTop: space(2), paddingBottom: space(10) }}>
+            <OfflineBanner
+              isOffline={isOffline || itin.isOffline}
+              cachedAt={cachedAt || itin.cachedAt}
+              onRetry={() => { refresh(); itin.refresh(); }}
+            />
+
             {section === 'overview' && (
               <>
-                <NextCard trip={t} data={data} onAddExpense={() => setAdding(true)} onGo={setSection} />
+                <NextCard
+                  trip={t}
+                  data={data}
+                  checklist={effectiveChecklist}
+                  onAddExpense={() => setAdding(true)}
+                  onGo={setSection}
+                />
                 <Card>
                   <KV k="日期" v={dateRange(t?.depart_date, t?.return_date)} />
                   <KV k="天數" v={`${t?.nights ?? '—'} 晚`} />
                   {t?.countdown ? <KV k="倒數" v={t.countdown} strong /> : null}
-                  {data?.ledger ? <KV k="實花" v={twd(data.ledger.total_twd)} /> : null}
+                  {t?.pnr ? <KV k="訂位代號 PNR" v={t.pnr} strong /> : null}
+                  {effectiveLedger ? <KV k="實花" v={twd(effectiveLedger.total_twd)} /> : null}
                   {data?.stay_coverage?.nights ? (
                     <KV k="住宿" v={`${data.stay_coverage.covered}/${data.stay_coverage.nights} 晚已登記`} />
                   ) : null}
-                  {/* 天氣是一句話不是一個值，放進左右對排的 KV 會把「天氣」兩個字擠成直排。 */}
                   {data?.weather?.summary ? (
                     <Text style={s.weatherLine}>天氣　{data.weather.summary}</Text>
                   ) : null}
                 </Card>
                 <CalendarButton tripId={tripId} />
+              </>
+            )}
+
+            {section === 'itinerary' && (
+              <>
+                {days.length === 0 ? (
+                  <Empty
+                    icon="map-outline"
+                    title="還沒有排好的每日行程"
+                    sub="在網頁版或透過 AI 助理排好行程後，手機會自動離線快取每天時間軸。"
+                  />
+                ) : days.map((d) => (
+                  <Card key={d.day_index}>
+                    <View style={s.rowBetween}>
+                      <Text style={s.nextTitle}>
+                        Day {d.day_index}
+                        {d.date ? ` · ${shortDate(d.date)}` : ''}
+                        {d.weekday_zh ? `（${d.weekday_zh}）` : ''}
+                      </Text>
+                      {d.area?.name ? <Text style={s.phase}>{d.area.name}</Text> : null}
+                    </View>
+                    {d.note ? <Text style={s.subSmall}>{d.note}</Text> : null}
+                    <View style={{ marginTop: space(2), gap: 8 }}>
+                      {(d.items ?? []).length === 0 ? (
+                        <Text style={s.subSmall}>這天還沒有安排景點</Text>
+                      ) : (d.items ?? []).map((it) => (
+                        <View key={it.id} style={s.itinRow}>
+                          <Text style={s.itinTime}>{it.planned_start || '—'}</Text>
+                          <View style={{ flex: 1 }}>
+                            <Text style={s.checkLabel}>{it.name}</Text>
+                            {it.note ? <Text style={s.subSmall}>{it.note}</Text> : null}
+                          </View>
+                        </View>
+                      ))}
+                    </View>
+                  </Card>
+                ))}
               </>
             )}
 
@@ -197,7 +321,7 @@ function TripDetailSheet({ tripId, onClose }: { tripId: string; onClose: () => v
                 <Card>
                   <KV k="去程" v={flightLine(t?.outbound_dep, t?.outbound_arr, t?.origin, t?.destination)} />
                   <KV k="回程" v={flightLine(t?.inbound_dep, t?.inbound_arr, t?.destination, t?.origin)} />
-                  {t?.pnr ? <KV k="訂位代號" v={t.pnr} /> : null}
+                  {t?.pnr ? <KV k="訂位代號" v={t.pnr} strong /> : null}
                 </Card>
                 <StaysSection
                   stays={data?.stays ?? []}
@@ -214,8 +338,8 @@ function TripDetailSheet({ tripId, onClose }: { tripId: string; onClose: () => v
 
             {section === 'money' && (
               <>
-                {data?.ledger ? (
-                  <LedgerSection ledger={data.ledger} onAdd={() => setAdding(true)} onChanged={refresh} />
+                {effectiveLedger ? (
+                  <LedgerSection ledger={effectiveLedger} onAdd={() => setAdding(true)} onChanged={refresh} />
                 ) : null}
                 {data?.cost?.total?.mid != null && (
                   <>
@@ -234,15 +358,19 @@ function TripDetailSheet({ tripId, onClose }: { tripId: string; onClose: () => v
 
             {section === 'prep' && (
               <>
-              {(data?.checklist?.length ?? 0) > 0 && (
+              {effectiveChecklist.length > 0 && (
                 <>
                   <SectionTitle
-                    right={cs ? <Text style={s.subSmall}>{cs.done}/{cs.total} 完成{cs.overdue ? ` · ${cs.overdue} 逾期` : ''}</Text> : undefined}
+                    right={totalCount ? (
+                      <Text style={s.subSmall}>
+                        {doneCount}/{totalCount} 完成{overdueCount ? ` · ${overdueCount} 逾期` : ''}
+                      </Text>
+                    ) : undefined}
                   >
                     行前清單
                   </SectionTitle>
                   <Card style={{ paddingVertical: 6 }}>
-                    {data!.checklist.map((item) => (
+                    {effectiveChecklist.map((item) => (
                       <PressScale
                         key={item.id}
                         onPress={() => toggle(item)}
@@ -267,7 +395,7 @@ function TripDetailSheet({ tripId, onClose }: { tripId: string; onClose: () => v
                   </Card>
                 </>
               )}
-                {!(data?.checklist?.length) ? (
+                {effectiveChecklist.length === 0 ? (
                   <Empty icon="checkmark-done-outline" title="沒有待辦" sub="行前清單都做完了。" />
                 ) : null}
               </>
@@ -276,12 +404,12 @@ function TripDetailSheet({ tripId, onClose }: { tripId: string; onClose: () => v
           </>
         )}
       </View>
-      {adding && data?.ledger && t ? (
+      {adding && effectiveLedger && t ? (
         <AddExpenseSheet
           tripId={tripId}
           departDate={t.depart_date}
           returnDate={t.return_date}
-          ledger={data.ledger}
+          ledger={effectiveLedger}
           onClose={() => setAdding(false)}
           onSaved={() => { setAdding(false); refresh(); }}
         />
@@ -292,7 +420,8 @@ function TripDetailSheet({ tripId, onClose }: { tripId: string; onClose: () => v
 
 export default function TripsScreen() {
   // 已結束的也列（回來之後還要對帳），但分在最後一組。
-  const { data, error, loading, refreshing, refresh } = useFetch<{ trips: Trip[] }>('/api/trips?include_past=true');
+  const { data, error, loading, refreshing, isOffline, cachedAt, refresh } =
+    useFetch<{ trips: Trip[] }>('/api/trips?include_past=true', [], { cacheKey: 'trips_list' });
   const [openId, setOpenId] = useState<string | null>(null);
 
   if (loading && !data) return <Loading />;
@@ -305,7 +434,8 @@ export default function TripsScreen() {
         contentContainerStyle={{ paddingBottom: space(8) }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={color.accent} />}
       >
-        <PageHead eyebrow="TRIPS" title="我的旅程" copy="每一趟的倒數、行前清單與費用全貌。" />
+        <PageHead eyebrow="TRIPS" title="我的旅程" copy="每一趟的倒數、行程快取、行前清單與離線記帳。" />
+        <OfflineBanner isOffline={isOffline} cachedAt={cachedAt} onRetry={refresh} />
         {trips.length === 0 ? (
           <Empty icon="briefcase-outline" title="還沒有旅程" sub="從追蹤的機票建一趟旅程，行前清單和費用預估會自動長出來。" />
         ) : (
@@ -343,6 +473,14 @@ const s = StyleSheet.create({
   checkRow: { flexDirection: 'row', gap: 10, paddingVertical: 10, alignItems: 'flex-start' },
   checkLabel: { color: color.ink, fontSize: 14.5, fontWeight: '600', lineHeight: 20 },
   checkDone: { color: color.faint, textDecorationLine: 'line-through' },
+  itinRow: {
+    flexDirection: 'row', gap: 10, paddingVertical: 6,
+    borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.line,
+  },
+  itinTime: {
+    color: color.muted, fontSize: 12.5, fontWeight: '700', width: 44,
+    fontVariant: ['tabular-nums'], marginTop: 2,
+  },
   segBar: {
     paddingHorizontal: space(4), paddingVertical: space(2), backgroundColor: color.surface,
     borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.line,

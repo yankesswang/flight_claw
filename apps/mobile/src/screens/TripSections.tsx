@@ -1,17 +1,77 @@
-// 旅程詳情的三塊：住宿與訂位、花費帳本、行事曆。
+// 旅程詳情的三塊：住宿與訂位、花費帳本、行事曆，以及離線橫幅共用元件。
 //
 // 手機版的分工跟網頁版不同：住宿與訂位在出發前用電腦填（表單長、要查 Google），
 // 手機只看；**帳本可以直接記** —— 吃完拉麵當下就記，回到旅館才補就會漏。
+// 離線時記帳會帶 client_ref 排入本機佇列，連上網後冪等自動同步。
 import { Ionicons } from '@expo/vector-icons';
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
-  Alert, KeyboardAvoidingView, Linking, Modal, Platform, ScrollView, StyleSheet, Text,
-  TextInput, View,
+  ActivityIndicator, Alert, KeyboardAvoidingView, Linking, Modal, Platform, ScrollView,
+  StyleSheet, Text, TextInput, View,
 } from 'react-native';
-import { API_BASE, api } from '../api';
+import { api, getApiBase, isNetworkError, syncOfflineQueue, useOfflineQueue } from '../api';
 import { Card, KV, PressScale, SectionTitle } from '../components/ui';
 import { shortDate, twd } from '../format';
+import { enqueueOfflineMutation } from '../offline';
+import { formatCachedAge, generateClientRef } from '../offlineLogic';
 import { color, radius, space } from '../theme';
+
+// ---------- 離線快取與同步狀態橫幅 ----------
+
+export function OfflineBanner({
+  isOffline,
+  cachedAt,
+  onRetry,
+}: {
+  isOffline?: boolean;
+  cachedAt?: string | null;
+  onRetry?: () => void;
+}) {
+  const { pendingCount, syncing, syncNow } = useOfflineQueue();
+  if (!isOffline && pendingCount === 0) return null;
+
+  const handleSync = async () => {
+    const res = await syncNow();
+    if (res.flushed > 0 && onRetry) {
+      onRetry();
+    } else if (res.remaining > 0) {
+      Alert.alert('同步尚未完成', `仍有 ${res.remaining} 筆離線操作待連線後同步。`);
+    }
+  };
+
+  return (
+    <View style={s.offlineBanner}>
+      <Ionicons
+        name={isOffline ? 'cloud-offline-outline' : 'cloud-upload-outline'}
+        size={16}
+        color={isOffline ? color.warn : color.accent}
+      />
+      <View style={{ flex: 1 }}>
+        <Text style={s.offlineTitle}>
+          {isOffline
+            ? `離線模式（顯示${formatCachedAge(cachedAt)}資料）`
+            : `有 ${pendingCount} 筆離線操作待同步`}
+        </Text>
+        {isOffline && pendingCount > 0 ? (
+          <Text style={s.offlineSub}>另有 {pendingCount} 筆待同步記帳／勾選</Text>
+        ) : null}
+      </View>
+      {pendingCount > 0 ? (
+        <PressScale onPress={handleSync} disabled={syncing} style={s.syncBtn}>
+          {syncing ? (
+            <ActivityIndicator size="small" color="#fff" />
+          ) : (
+            <Text style={s.syncBtnText}>立即同步</Text>
+          )}
+        </PressScale>
+      ) : onRetry ? (
+        <PressScale onPress={onRetry} style={s.retryChip}>
+          <Text style={s.retryChipText}>重試</Text>
+        </PressScale>
+      ) : null}
+    </View>
+  );
+}
 
 // ---------- 型別（對應 /api/trips/{id} 的 stays / reservations / ledger）----------
 
@@ -32,6 +92,7 @@ export type Coverage = { nights: number; covered: number; gaps: string[] } | nul
 export type Expense = {
   id: number; spent_on?: string | null; category: string; category_label: string; title: string;
   amount: number; currency: string; amount_twd: number; paid_by?: string | null;
+  client_ref?: string | null; pending?: boolean; pending_fx?: boolean;
 };
 
 export type Ledger = {
@@ -113,6 +174,10 @@ export function LedgerSection({ ledger, onAdd, onChanged }: {
   ledger: Ledger; onAdd: () => void; onChanged: () => void;
 }) {
   const remove = (e: Expense) => {
+    if (e.pending || e.id < 0) {
+      Alert.alert('待同步項目', '這筆花費仍在離線佇列中，連線後會自動送出並取得正式編號。');
+      return;
+    }
     Alert.alert('刪除這筆？', `${e.title} ${twd(e.amount_twd)}`, [
       { text: '取消', style: 'cancel' },
       {
@@ -163,15 +228,24 @@ export function LedgerSection({ ledger, onAdd, onChanged }: {
       {ledger.expenses.length > 0 && (
         <Card style={{ paddingVertical: 4 }}>
           {ledger.expenses.map((e) => (
-            <PressScale key={e.id} onPress={() => remove(e)} style={s.row} haptic={false}>
+            <PressScale key={e.client_ref || e.id} onPress={() => remove(e)} style={s.row} haptic={false}>
               <View style={{ flexDirection: 'row', gap: 10 }}>
                 <Text style={s.date}>{e.spent_on ? e.spent_on.slice(5).replace('-', '/') : '—'}</Text>
                 <View style={{ flex: 1 }}>
-                  <Text style={s.rowTitle}>{e.title}</Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Text style={s.rowTitle}>{e.title}</Text>
+                    {e.pending ? (
+                      <View style={s.pendingPill}>
+                        <Text style={s.pendingText}>待同步</Text>
+                      </View>
+                    ) : null}
+                  </View>
                   <Text style={s.note}>{e.category_label}{e.paid_by ? ` · ${e.paid_by} 付` : ''}</Text>
                 </View>
                 <View style={{ alignItems: 'flex-end' }}>
-                  <Text style={s.amount}>{twd(e.amount_twd)}</Text>
+                  <Text style={s.amount}>
+                    {e.pending_fx || (e.pending && e.currency !== 'TWD') ? '待換算' : twd(e.amount_twd)}
+                  </Text>
                   {e.currency !== 'TWD' ? (
                     <Text style={s.note}>{e.currency} {e.amount.toLocaleString('en-US')}</Text>
                   ) : null}
@@ -179,14 +253,14 @@ export function LedgerSection({ ledger, onAdd, onChanged }: {
               </View>
             </PressScale>
           ))}
-          <Text style={[s.note, { paddingVertical: 8 }]}>點一筆可以刪除。要編輯請到網頁版。</Text>
+          <Text style={[s.note, { paddingVertical: 8 }]}>點一筆可以刪除。離線記帳會標記「待同步」並自動送出。</Text>
         </Card>
       )}
     </>
   );
 }
 
-// ---------- 記一筆 ----------
+// ---------- 記一筆（支援離線佇列 + client_ref 冪等）----------
 
 const QUICK_CURRENCIES = ['TWD', 'JPY', 'KRW', 'USD', 'EUR', 'THB'];
 const QUICK_CATEGORIES = ['food', 'transport', 'activity', 'shopping', 'other'];
@@ -208,6 +282,7 @@ export function AddExpenseSheet({ tripId, departDate, returnDate, ledger, onClos
   const [category, setCategory] = useState('food');
   const [paidBy, setPaidBy] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const clientRefRef = useRef(generateClientRef('exp'));
   const currencies = QUICK_CURRENCIES.includes(currency) ? QUICK_CURRENCIES : [currency, ...QUICK_CURRENCIES];
   const today = todayIso();
   const spentOn = today >= departDate && today <= (returnDate || departDate) ? today : departDate;
@@ -219,13 +294,33 @@ export function AddExpenseSheet({ tripId, departDate, returnDate, ledger, onClos
       return;
     }
     setSaving(true);
+    const payload = {
+      title: title.trim(),
+      amount: value,
+      currency,
+      category,
+      spent_on: spentOn,
+      ...(paidBy ? { paid_by: paidBy } : {}),
+      client_ref: clientRefRef.current,
+    };
     try {
-      await api.post(`/api/trips/${encodeURIComponent(tripId)}/expenses`, {
-        title: title.trim(), amount: value, currency, category, spent_on: spentOn,
-        ...(paidBy ? { paid_by: paidBy } : {}),
-      });
+      await api.post(`/api/trips/${encodeURIComponent(tripId)}/expenses`, payload);
+      syncOfflineQueue().catch(() => {});
       onSaved();
     } catch (e: any) {
+      if (isNetworkError(e)) {
+        await enqueueOfflineMutation({
+          kind: 'addExpense',
+          client_ref: clientRefRef.current,
+          payload: {
+            tripId,
+            ...payload,
+          },
+        });
+        Alert.alert('已暫存離線記帳', '目前連不上伺服器，已將這筆花費排入同步佇列，連線後會自動送出。');
+        onSaved();
+        return;
+      }
       Alert.alert('存不進去', e?.message || '連線失敗');
       setSaving(false);
     }
@@ -257,7 +352,7 @@ export function AddExpenseSheet({ tripId, departDate, returnDate, ledger, onClos
                 value={paidBy || ''} onChange={(k) => setPaidBy(k === paidBy ? null : k)} />
             </>
           )}
-          <Text style={s.note}>記在 {shortDate(spentOn)}。外幣用今天的匯率換成台幣後固定下來。</Text>
+          <Text style={s.note}>記在 {shortDate(spentOn)}。外幣用今天的匯率換成台幣後固定下來；離線時會先存在手機裡。</Text>
         </ScrollView>
       </KeyboardAvoidingView>
     </Modal>
@@ -283,12 +378,12 @@ function Chips({ options, value, onChange }: {
 
 // ---------- 行事曆 ----------
 //
-// 打開 webcal:// 連結，iOS 會直接跳出「訂閱行事曆」。網址的主機是 API_BASE ——
-// 開發時就是跑後端的那台電腦的區網 IP，手機在同一個 Wi-Fi 下才連得到。
+// 打開 webcal:// 連結，iOS 會直接跳出「訂閱行事曆」。網址的主機是 getApiBase() ——
+// 開發時是區網 IP，出國設定 Tailscale 後就是遠端主機位址。
 
 export function CalendarButton({ tripId }: { tripId: string }) {
   const subscribe = async () => {
-    const url = `${API_BASE.replace(/^https?:/, 'webcal:')}/api/trips/${encodeURIComponent(tripId)}/calendar.ics`;
+    const url = `${getApiBase().replace(/^https?:/, 'webcal:')}/api/trips/${encodeURIComponent(tripId)}/calendar.ics`;
     try {
       await Linking.openURL(url);
     } catch {
@@ -310,6 +405,31 @@ export function CalendarButton({ tripId }: { tripId: string }) {
 }
 
 const s = StyleSheet.create({
+  offlineBanner: {
+    flexDirection: 'row', alignItems: 'center', gap: 10,
+    marginHorizontal: space(4), marginBottom: space(3),
+    paddingHorizontal: space(3.5), paddingVertical: space(2.5),
+    borderRadius: radius.inner, backgroundColor: color.warnSoft,
+    borderWidth: 1, borderColor: '#FDE68A',
+  },
+  offlineTitle: { color: color.ink, fontSize: 12.5, fontWeight: '700' },
+  offlineSub: { color: color.muted, fontSize: 11.5, marginTop: 1 },
+  syncBtn: {
+    backgroundColor: color.accent, borderRadius: radius.chip,
+    paddingHorizontal: 12, paddingVertical: 6, minWidth: 68, alignItems: 'center',
+  },
+  syncBtnText: { color: '#fff', fontSize: 12, fontWeight: '800' },
+  retryChip: {
+    backgroundColor: color.surface, borderRadius: radius.chip,
+    borderWidth: StyleSheet.hairlineWidth, borderColor: color.line,
+    paddingHorizontal: 10, paddingVertical: 5,
+  },
+  retryChipText: { color: color.ink, fontSize: 12, fontWeight: '700' },
+  pendingPill: {
+    backgroundColor: color.warnSoft, borderRadius: 6,
+    paddingHorizontal: 6, paddingVertical: 2,
+  },
+  pendingText: { color: color.warn, fontSize: 10.5, fontWeight: '800' },
   row: { paddingVertical: 10, flexDirection: 'row', gap: 10 },
   rowIcon: { marginTop: 1 },
   rowTitle: { color: color.ink, fontSize: 14.5, fontWeight: '700', lineHeight: 20 },

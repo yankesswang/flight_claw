@@ -4,11 +4,20 @@ import {
   ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView,
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
-import { api } from '../api';
+import { api, getApiBase, hydrateServerUrl } from '../api';
 import { PressScale } from '../components/ui';
+import { readCache, writeCache } from '../offline';
+import { SseEvent, parseSseBuffer } from '../offlineLogic';
 import { color, space } from '../theme';
 
-type Msg = { role: 'user' | 'assistant'; content: string; actions?: { label?: string; type?: string }[] };
+type ActionPill = { label?: string; type?: string; tool?: string };
+type Msg = { role: 'user' | 'assistant'; content: string; actions?: ActionPill[] };
+
+type StreamStep = {
+  id: string;
+  label: string;
+  done: boolean;
+};
 
 // 後端回覆帶少量 markdown（**粗體**、`code`）；原生 Text 不解析，直接拿掉記號
 function plain(text: string): string {
@@ -22,17 +31,91 @@ const SUGGESTIONS = [
   '京都那趟還缺什麼沒準備？',
 ];
 
+async function streamChatRequest(
+  baseUrl: string,
+  message: string,
+  onEvent: (ev: SseEvent) => void,
+): Promise<{ supported: boolean }> {
+  const url = `${baseUrl}/api/chat/stream`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 120000);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      signal: ctrl.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify({ message }),
+    });
+    if (res.status === 404 || res.status === 405 || res.status === 501) {
+      return { supported: false };
+    }
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const body = await res.json();
+        if (body?.detail) detail = String(body.detail);
+      } catch {}
+      throw new Error(detail);
+    }
+
+    const reader = (res as any)?.body?.getReader?.();
+    if (reader) {
+      const decoder = new TextDecoder();
+      let buf = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const parsed = parseSseBuffer(buf);
+        buf = parsed.rest;
+        for (const ev of parsed.events) onEvent(ev);
+      }
+      if (buf.trim()) {
+        const tail = parseSseBuffer(`${buf}\n\n`);
+        for (const ev of tail.events) onEvent(ev);
+      }
+      return { supported: true };
+    }
+
+    // Fallback for environments where fetch response.body is a full text payload or XHR is needed.
+    const text = await res.text();
+    const parsed = parseSseBuffer(text.endsWith('\n\n') ? text : `${text}\n\n`);
+    for (const ev of parsed.events) onEvent(ev);
+    const ctype = res.headers?.get?.('content-type')?.toLowerCase() || '';
+    return { supported: parsed.events.length > 0 || ctype.includes('text/event-stream') };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export default function ChatScreen() {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [streamStatus, setStreamStatus] = useState<string | null>(null);
+  const [streamSteps, setStreamSteps] = useState<StreamStep[]>([]);
+  const [streamDraft, setStreamDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<ScrollView>(null);
 
   useEffect(() => {
+    let alive = true;
+    readCache<Msg[]>('chat_history').then((cached) => {
+      if (alive && cached?.data?.length) {
+        setMsgs((prev) => (prev.length ? prev : cached.data));
+      }
+    });
     api.get<Msg[]>('/api/chat/history?limit=50')
-      .then((rows) => setMsgs(rows.filter((r) => r.role === 'user' || r.role === 'assistant')))
+      .then((rows) => {
+        const cleaned = rows.filter((r) => r.role === 'user' || r.role === 'assistant');
+        if (alive) setMsgs(cleaned);
+        writeCache('chat_history', cleaned).catch(() => {});
+      })
       .catch(() => {});
+    return () => { alive = false; };
   }, []);
 
   const scrollDown = () => setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
@@ -42,18 +125,106 @@ export default function ChatScreen() {
     if (!message || sending) return;
     setInput('');
     setError(null);
+    setStreamStatus('連線中…');
+    setStreamSteps([]);
+    setStreamDraft('');
     setMsgs((m) => [...m, { role: 'user', content: message }]);
     setSending(true);
     scrollDown();
+
     try {
-      const res = await api.post<{ reply: string; actions?: Msg['actions'] }>('/api/chat', { message }, 120000);
-      setMsgs((m) => [...m, { role: 'assistant', content: res.reply, actions: res.actions }]);
+      await hydrateServerUrl();
+      let donePayload: { reply?: string; actions?: ActionPill[] } | null = null;
+      let streamError: string | null = null;
+      let accumulatedDelta = '';
+      const collectedActions: ActionPill[] = [];
+
+      const handleEvent = (ev: SseEvent) => {
+        const payload = (ev.data && typeof ev.data === 'object' ? ev.data : {}) as Record<string, any>;
+        if (ev.event === 'status') {
+          const label = String(payload.label || payload.message || payload.status || '思考中…');
+          setStreamStatus(label);
+          setStreamSteps((prev) => {
+            if (prev.some((p) => p.label === label)) return prev;
+            return [...prev, { id: `${prev.length}:${label}`, label, done: false }];
+          });
+        } else if (ev.event === 'tool_done') {
+          const label = String(payload.label || payload.tool || '完成查詢');
+          collectedActions.push({ label, type: payload.tool || payload.type });
+          setStreamSteps((prev) => {
+            let matched = false;
+            const updated = prev.map((p) => {
+              if (!matched && !p.done && (p.label === label || (payload.tool && p.label.includes(payload.tool)))) {
+                matched = true;
+                return { ...p, done: true };
+              }
+              return p;
+            });
+            return matched ? updated : [...updated, { id: `done:${updated.length}:${label}`, label, done: true }];
+          });
+        } else if (ev.event === 'delta') {
+          const chunk = String(payload.text ?? payload.delta ?? payload.content ?? '');
+          if (chunk) {
+            accumulatedDelta += chunk;
+            setStreamDraft(accumulatedDelta);
+            scrollDown();
+          }
+        } else if (ev.event === 'done') {
+          donePayload = {
+            reply: String(payload.reply ?? accumulatedDelta),
+            actions: Array.isArray(payload.actions) ? payload.actions : collectedActions,
+          };
+        } else if (ev.event === 'error') {
+          streamError = String(payload.error || payload.detail || payload.message || '串流失敗');
+        }
+      };
+
+      const { supported } = await streamChatRequest(getApiBase(), message, handleEvent);
+      if (streamError) {
+        throw new Error(streamError);
+      }
+
+      if (supported) {
+        if (donePayload) {
+          const dp = donePayload as { reply?: string; actions?: ActionPill[] };
+          setMsgs((m) => {
+            const next: Msg[] = [
+              ...m,
+              { role: 'assistant', content: dp.reply || accumulatedDelta, actions: dp.actions },
+            ];
+            writeCache('chat_history', next).catch(() => {});
+            return next;
+          });
+        } else if (accumulatedDelta) {
+          setMsgs((m) => {
+            const next: Msg[] = [
+              ...m,
+              { role: 'assistant', content: accumulatedDelta, actions: collectedActions },
+            ];
+            writeCache('chat_history', next).catch(() => {});
+            return next;
+          });
+        } else {
+          throw new Error('串流意外中斷，未收到完成訊息');
+        }
+      } else {
+        // Fallback to synchronous POST /api/chat only when SSE endpoint is absent
+        const res = await api.post<{ reply: string; actions?: Msg['actions'] }>('/api/chat', { message }, 120000);
+        setMsgs((m) => {
+          const next: Msg[] = [...m, { role: 'assistant', content: res.reply, actions: res.actions }];
+          writeCache('chat_history', next).catch(() => {});
+          return next;
+        });
+      }
     } catch (e: any) {
       setError(e?.message || '傳送失敗，請再試一次');
       setMsgs((m) => m.slice(0, -1));
       setInput(message);
     } finally {
       setSending(false);
+      setStreamStatus(null);
+      setStreamSteps([]);
+      setStreamDraft('');
       scrollDown();
     }
   };
@@ -62,6 +233,7 @@ export default function ChatScreen() {
     try {
       await api.post('/api/chat/session');
       setMsgs([]);
+      writeCache('chat_history', []).catch(() => {});
     } catch {}
   };
 
@@ -120,9 +292,30 @@ export default function ChatScreen() {
           </View>
         ))}
         {sending && (
-          <View style={[s.bubble, s.bubbleBot, { flexDirection: 'row', gap: 8, alignItems: 'center' }]}>
-            <ActivityIndicator size="small" color={color.accent} />
-            <Text style={{ color: color.muted, fontSize: 13 }}>思考中，可能會查價，稍等…</Text>
+          <View style={[s.bubble, s.bubbleBot, { gap: 8 }]}>
+            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+              <ActivityIndicator size="small" color={color.accent} />
+              <Text style={{ color: color.muted, fontSize: 13, fontWeight: '600' }}>
+                {streamStatus || '思考中，可能會查價，稍等…'}
+              </Text>
+            </View>
+            {streamSteps.length > 0 ? (
+              <View style={s.actionsWrap}>
+                {streamSteps.map((st) => (
+                  <View key={st.id} style={s.actionPill}>
+                    <Ionicons
+                      name={st.done ? 'checkmark-circle' : 'ellipsis-horizontal'}
+                      size={12}
+                      color={st.done ? color.good : color.accent}
+                    />
+                    <Text style={[s.actionText, st.done && { color: color.good }]}>{st.label}</Text>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+            {streamDraft ? (
+              <Text style={s.bubbleText}>{plain(streamDraft)}</Text>
+            ) : null}
           </View>
         )}
         {error && <Text style={s.error}>{error}</Text>}
@@ -180,7 +373,7 @@ const s = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth, borderColor: color.line,
   },
   bubbleText: { color: color.ink, fontSize: 15, lineHeight: 22 },
-  actionsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 },
+  actionsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 },
   actionPill: {
     flexDirection: 'row', alignItems: 'center', gap: 4,
     backgroundColor: color.accentSoft, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5,
