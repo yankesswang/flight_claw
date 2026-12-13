@@ -71,11 +71,17 @@
   let busy = false;
   let loaded = false;
   let cfg = null;
+  let streamState = null;
 
   function escHtml(s) {
     return String(s).replace(/[&<>"']/g, c => (
       { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
     ));
+  }
+
+  function safeHttpUrl(url) {
+    const raw = String(url == null ? '' : url).trim();
+    return (/^https?:\/\//i.test(raw) || raw.startsWith('/')) ? raw : '';
   }
 
   // 極簡 markdown：**粗體**、`code`、[文字](url)、裸網址、換行。
@@ -163,16 +169,29 @@
   }
 
   function refsHtml(m) {
-    const refs = collectRefs(m);
+    const refs = collectRefs(m).filter(r => safeHttpUrl(r.url));
     const navTrip = m.navigate_trip_id;
     if (!refs.length && !navTrip) return '';
     const tripBtn = navTrip
-      ? `<button type="button" class="fc-ref-jump" onclick="Workbench.openJourney('${escHtml(navTrip)}')">開啟旅程畫布 →</button>`
+      ? `<button type="button" class="fc-ref-jump" data-jump-trip="${escHtml(navTrip)}">開啟旅程畫布 →</button>`
       : '';
-    return '<div class="fc-refs">' + tripBtn + refs.map(r =>
-      `<a href="${escHtml(r.url)}" target="_blank" rel="noopener">${escHtml(r.label || '查看詳情')} ↗</a>`
-    ).join('') + '</div>';
+    return '<div class="fc-refs">' + tripBtn + refs.map(r => {
+      const title = r.title || r.label || '查證來源';
+      const src = r.source ? `<span class="fc-ref-src">${escHtml(r.source)}</span>` : '';
+      const pub = r.published_at ? `<span class="fc-ref-date">${escHtml(r.published_at)}</span>` : '';
+      const href = safeHttpUrl(r.url);
+      return `<a class="fc-ref-badge" href="${escHtml(href)}" target="_blank" rel="noopener" title="${escHtml(title)}">${src}<span class="fc-ref-title">${escHtml(title)}</span>${pub}<span class="fc-ref-ext">↗</span></a>`;
+    }).join('') + '</div>';
   }
+
+  document.addEventListener('click', (ev) => {
+    const btn = ev.target.closest?.('.fc-ref-jump[data-jump-trip]');
+    if (!btn) return;
+    const tripId = btn.dataset.jumpTrip;
+    if (tripId && typeof Workbench !== 'undefined' && typeof Workbench.openJourney === 'function') {
+      Workbench.openJourney(tripId);
+    }
+  });
 
   // 聊天面板只顯示當前 session 的訊息（主頁歷史紀錄顯示全部）。
   // 沒有 session_id 的是前端剛推進去、還沒重新抓的訊息 → 一定屬於當前對話。
@@ -226,10 +245,38 @@
       }
     }
     if (busy) {
-      const t = document.createElement('div');
-      t.className = 'fc-typing';
-      t.innerHTML = '<i></i><i></i><i></i>';
-      msgs.appendChild(t);
+      if (streamState) {
+        const prog = document.createElement('div');
+        prog.className = 'fc-stream-progress';
+        const statusRow = document.createElement('div');
+        statusRow.className = 'fc-stream-status';
+        statusRow.innerHTML = `<span class="fc-stream-dot"></span><span>${escHtml(streamState.statusText || '處理中…')}</span>`;
+        prog.appendChild(statusRow);
+        if (streamState.steps && streamState.steps.length) {
+          const stepsWrap = document.createElement('div');
+          stepsWrap.className = 'fc-stream-steps';
+          for (const st of streamState.steps) {
+            const chip = document.createElement('span');
+            chip.className = 'fc-step-chip' + (st.ok === false ? ' bad' : ' ok');
+            const ms = (typeof st.duration_ms === 'number' && st.duration_ms > 0) ? ` · ${st.duration_ms}ms` : '';
+            chip.textContent = `${st.ok === false ? '✗' : '✓'} ${st.label || st.tool}${ms}`;
+            stepsWrap.appendChild(chip);
+          }
+          prog.appendChild(stepsWrap);
+        }
+        msgs.appendChild(prog);
+        if (streamState.partialText) {
+          const partialDiv = document.createElement('div');
+          partialDiv.className = 'fc-msg bot fc-streaming-msg';
+          partialDiv.innerHTML = mdRender(streamState.partialText);
+          msgs.appendChild(partialDiv);
+        }
+      } else {
+        const t = document.createElement('div');
+        t.className = 'fc-typing';
+        t.innerHTML = '<i></i><i></i><i></i>';
+        msgs.appendChild(t);
+      }
     }
     sugs.innerHTML = '';
     if (isEmpty) {
@@ -289,6 +336,117 @@
     renderAll();
   }
 
+  async function syncAfterMutation() {
+    // 全站即時同步：追蹤清單、提案首頁、旅程清單、以及正在檢視的旅程畫布
+    if (typeof loadTracked === 'function') { try { loadTracked(); } catch (e) {} }
+    if (typeof Workbench !== 'undefined') {
+      try { Workbench.reloadRadar(); } catch (e) {}
+      try { Workbench.reloadHome(); } catch (e) {}
+    }
+    if (typeof currentTrip !== 'undefined' && currentTrip && currentTrip.trip && typeof openTrip === 'function') {
+      const activeId = currentTrip.trip.id;
+      const activeView = (typeof _tripView !== 'undefined' && _tripView) || 'overview';
+      try { await openTrip(activeId, activeView, { push: false }); } catch (e) {}
+    } else if (typeof loadItinerary === 'function' && typeof _itinTrip !== 'undefined' && _itinTrip) {
+      try { await loadItinerary(_itinTrip); } catch (e) {}
+    }
+  }
+
+  function applyDonePayload(data) {
+    hist.push({
+      role: 'assistant',
+      content: data.reply,
+      actions: data.actions || [],
+      navigate_trip_id: data.navigate_trip_id || null,
+      session_id: data.session_id,
+    });
+    if (data.session_id) {
+      const mine = hist.filter(x => x.role === 'user' && !x.session_id);
+      for (const x of mine) x.session_id = data.session_id;
+      if (cfg) cfg.session_id = data.session_id;
+    }
+    if (data.model && cfg) { cfg.model = data.model; applyCfg(); }
+  }
+
+  async function submitViaSse(text, ctx) {
+    const res = await fetch(`${apiBase}/api/chat/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
+      body: JSON.stringify({ message: text, context: ctx }),
+    });
+    if (res.status === 404 || res.status === 405) return { fallback: true };
+    const ctype = (res.headers.get('Content-Type') || '').toLowerCase();
+    if (!res.ok) {
+      let detail = res.statusText;
+      try {
+        const errJson = await res.json();
+        detail = errJson.detail || detail;
+      } catch (_) {}
+      throw new Error(detail);
+    }
+    if (!ctype.includes('text/event-stream') || !res.body || !res.body.getReader) {
+      const data = await res.json();
+      return { fallback: false, data };
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    let donePayload = null;
+    let streamErr = null;
+
+    const handleFrame = (rawFrame) => {
+      const lines = rawFrame.split(/\r?\n/);
+      let evName = 'message';
+      const dataLines = [];
+      for (const line of lines) {
+        if (line.startsWith('event:')) evName = line.slice(6).trim();
+        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+      }
+      if (!dataLines.length) return;
+      let payload = null;
+      try { payload = JSON.parse(dataLines.join('\n')); } catch (_) { return; }
+
+      if (evName === 'status') {
+        streamState.statusText = payload.message || (payload.stage === 'calling_tools' ? '執行工具中…' : '思考中…');
+        renderAll();
+      } else if (evName === 'tool_done') {
+        streamState.steps.push(payload);
+        renderAll();
+      } else if (evName === 'delta') {
+        streamState.partialText += (payload.text || '');
+        renderAll();
+      } else if (evName === 'done') {
+        donePayload = payload;
+      } else if (evName === 'error') {
+        streamErr = new Error(payload.message || '執行失敗');
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let sepIdx;
+      while ((sepIdx = buffer.search(/\r?\n\r?\n/)) >= 0) {
+        const frame = buffer.slice(0, sepIdx);
+        const match = buffer.slice(sepIdx).match(/^\r?\n\r?\n/);
+        buffer = buffer.slice(sepIdx + (match ? match[0].length : 2));
+        if (frame.trim()) handleFrame(frame);
+      }
+    }
+    if (buffer.trim()) handleFrame(buffer);
+    if (streamErr) throw streamErr;
+    if (!donePayload) {
+      if (streamState.partialText) {
+        donePayload = { reply: streamState.partialText, actions: streamState.steps, mutated: false };
+      } else {
+        throw new Error('串流意外中斷，未收到完成訊息');
+      }
+    }
+    return { fallback: false, data: donePayload };
+  }
+
   async function submit(text) {
     text = (text || '').trim();
     if (!text || busy) return;
@@ -296,47 +454,30 @@
     input.style.height = '';
     hist.push({ role: 'user', content: text });
     busy = true; send.disabled = true;
+    streamState = { statusText: '思考中…', steps: [], partialText: '' };
     renderAll();
     const ctx = contextState().payload || null;
     try {
-      const res = await fetch(`${apiBase}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: text, context: ctx }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || res.statusText);
-      hist.push({
-        role: 'assistant',
-        content: data.reply,
-        actions: data.actions || [],
-        navigate_trip_id: data.navigate_trip_id || null,
-        session_id: data.session_id,
-      });
-      if (data.session_id) {
-        const mine = hist.filter(x => x.role === 'user' && !x.session_id);
-        for (const x of mine) x.session_id = data.session_id;
-        if (cfg) cfg.session_id = data.session_id;
+      let data = null;
+      const sseRes = await submitViaSse(text, ctx);
+      if (sseRes.fallback) {
+        const res = await fetch(`${apiBase}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: text, context: ctx }),
+        });
+        const body = await res.json();
+        if (!res.ok) throw new Error(body.detail || res.statusText);
+        data = body;
+      } else {
+        data = sseRes.data;
       }
-      if (data.model && cfg) { cfg.model = data.model; applyCfg(); }
-      if (data.mutated) {
-        // 全站即時同步：追蹤清單、提案首頁、旅程清單、以及正在檢視的旅程畫布
-        if (typeof loadTracked === 'function') { try { loadTracked(); } catch (e) {} }
-        if (typeof Workbench !== 'undefined') {
-          try { Workbench.reloadRadar(); } catch (e) {}
-          try { Workbench.reloadHome(); } catch (e) {}
-        }
-        if (typeof currentTrip !== 'undefined' && currentTrip && currentTrip.trip && typeof openTrip === 'function') {
-          const activeId = currentTrip.trip.id;
-          const activeView = (typeof _tripView !== 'undefined' && _tripView) || 'overview';
-          try { await openTrip(activeId, activeView, { push: false }); } catch (e) {}
-        } else if (typeof loadItinerary === 'function' && typeof _itinTrip !== 'undefined' && _itinTrip) {
-          try { await loadItinerary(_itinTrip); } catch (e) {}
-        }
-      }
+      applyDonePayload(data);
+      if (data.mutated) await syncAfterMutation();
     } catch (e) {
       hist.push({ role: 'assistant', content: '連線或執行失敗：' + (e.message || '請稍後再試'), error: true });
     }
+    streamState = null;
     busy = false; send.disabled = false;
     renderAll();
     input.focus();
@@ -768,4 +909,157 @@
       if (typeof setLoading === 'function') setLoading(reset ? 'ai-set-reset' : 'ai-set-save', false);
     }
   };
+
+  // ===== 3-Layer 記憶快速存取（在聊天面板標題列掛載「記憶」抽屜，不改 index.html） =====
+  (function initMemoryQuickAccess() {
+    const head = panel ? panel.querySelector('.fc-chat-head') : null;
+    if (!head || !panel) return;
+
+    const memBtn = document.createElement('button');
+    memBtn.id = 'fcChatMemoryBtn';
+    memBtn.type = 'button';
+    memBtn.textContent = '記憶';
+    memBtn.title = '個人偏好與旅程記憶';
+    memBtn.setAttribute('aria-label', '個人偏好與旅程記憶');
+    const newBtn = document.getElementById('fcChatNew');
+    if (newBtn && newBtn.parentNode === head) head.insertBefore(memBtn, newBtn);
+    else head.appendChild(memBtn);
+
+    const drawer = document.createElement('div');
+    drawer.id = 'fcChatMemDrawer';
+    drawer.className = 'fc-mem-drawer';
+    drawer.hidden = true;
+    drawer.innerHTML = `
+      <div class="fc-mem-head">
+        <strong>三層記憶（個人偏好 / 旅程決策 / 覆盤）</strong>
+        <button type="button" class="fc-mem-close" aria-label="關閉記憶面板">×</button>
+      </div>
+      <div class="fc-mem-body" id="fcChatMemBody"></div>
+      <form class="fc-mem-form" id="fcChatMemForm">
+        <select id="fcMemScope" aria-label="記憶層級">
+          <option value="user">個人長期偏好</option>
+          <option value="trip">本趟旅程決策</option>
+        </select>
+        <input id="fcMemKey" type="text" placeholder="鍵名（例：diet_avoid）" required>
+        <input id="fcMemVal" type="text" placeholder="內容（例：不吃生食與牛）" required>
+        <button type="submit">記住</button>
+      </form>
+    `;
+    if (msgs && msgs.parentNode === panel) panel.insertBefore(drawer, msgs);
+    else panel.appendChild(drawer);
+
+    const memBody = drawer.querySelector('#fcChatMemBody');
+    const memForm = drawer.querySelector('#fcChatMemForm');
+    const memClose = drawer.querySelector('.fc-mem-close');
+
+    function currentTripId() {
+      const ctx = contextState().payload || {};
+      return ctx.trip_id || null;
+    }
+
+    function fmtMemVal(v) {
+      if (typeof v === 'string') return v;
+      try { return JSON.stringify(v); } catch (_) { return String(v); }
+    }
+
+    async function loadMemoryDrawer() {
+      const tid = currentTripId();
+      const qs = tid ? `?trip_id=${encodeURIComponent(tid)}` : '';
+      memBody.innerHTML = '<div class="fc-mem-hint">載入記憶中…</div>';
+      try {
+        const res = await fetch(`${apiBase}/api/memory${qs}`);
+        if (res.status === 404) {
+          memBody.innerHTML = '<div class="fc-mem-hint">可直接對助理說「記住我偏愛近車站新飯店」來儲存偏好。</div>';
+          return;
+        }
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || res.statusText);
+        const userItems = data.user || [];
+        const tripItems = data.trip || [];
+        const retros = data.retrospectives || [];
+        if (!userItems.length && !tripItems.length && !retros.length) {
+          memBody.innerHTML = '<div class="fc-mem-hint">尚無儲存的偏好或旅程記憶，可在下方新增。</div>';
+          return;
+        }
+        let html = '';
+        if (userItems.length) {
+          html += '<div class="fc-mem-sec"><span>個人長期偏好</span>';
+          html += userItems.map(it =>
+            `<div class="fc-mem-row"><code>${escHtml(it.key)}</code><span>${escHtml(fmtMemVal(it.value))}</span><button type="button" class="fc-mem-del" data-scope="user" data-key="${escHtml(it.key)}" title="刪除">✕</button></div>`
+          ).join('');
+          html += '</div>';
+        }
+        if (tripItems.length) {
+          html += '<div class="fc-mem-sec"><span>本趟旅程決策</span>';
+          html += tripItems.map(it =>
+            `<div class="fc-mem-row"><code>${escHtml(it.key)}</code><span>${escHtml(fmtMemVal(it.value))}</span><button type="button" class="fc-mem-del" data-scope="trip" data-key="${escHtml(it.key)}" title="刪除">✕</button></div>`
+          ).join('');
+          html += '</div>';
+        }
+        if (retros.length) {
+          html += '<div class="fc-mem-sec"><span>過往旅程覆盤</span>';
+          html += retros.map(r =>
+            `<div class="fc-mem-row"><code>${escHtml(r.trip_id)}</code><span>${escHtml((r.pace_feedback || '') + (r.notes ? ' ' + r.notes : ''))}</span></div>`
+          ).join('');
+          html += '</div>';
+        }
+        memBody.innerHTML = html;
+      } catch (e) {
+        memBody.innerHTML = `<div class="fc-mem-hint">無法讀取記憶：${escHtml(e.message || '')}</div>`;
+      }
+    }
+
+    memBtn.onclick = () => {
+      drawer.hidden = !drawer.hidden;
+      if (!drawer.hidden) loadMemoryDrawer();
+    };
+    memClose.onclick = () => { drawer.hidden = true; };
+
+    memBody.addEventListener('click', async (ev) => {
+      const del = ev.target.closest('.fc-mem-del');
+      if (!del) return;
+      const scope = del.dataset.scope;
+      const key = del.dataset.key;
+      const tid = currentTripId();
+      const qs = (scope === 'trip' && tid) ? `?trip_id=${encodeURIComponent(tid)}` : '';
+      try {
+        await fetch(`${apiBase}/api/memory/${encodeURIComponent(scope)}/${encodeURIComponent(key)}${qs}`, {
+          method: 'DELETE',
+        });
+        await loadMemoryDrawer();
+      } catch (_) {}
+    });
+
+    memForm.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const scope = drawer.querySelector('#fcMemScope').value;
+      const keyEl = drawer.querySelector('#fcMemKey');
+      const valEl = drawer.querySelector('#fcMemVal');
+      const key = keyEl.value.trim();
+      const value = valEl.value.trim();
+      if (!key || !value) return;
+      const tid = currentTripId();
+      if (scope === 'trip' && !tid) {
+        if (typeof toast === 'function') toast('請先開啟一趟旅程再儲存旅程決策記憶', 'error');
+        return;
+      }
+      try {
+        const res = await fetch(`${apiBase}/api/memory`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scope, key, value, trip_id: scope === 'trip' ? tid : null }),
+        });
+        if (res.status === 404) {
+          drawer.hidden = true;
+          submit(`請幫我記住${scope === 'trip' ? '這趟旅程' : '我的個人偏好'}：${key} = ${value}`);
+          return;
+        }
+        if (res.ok) {
+          keyEl.value = '';
+          valEl.value = '';
+          await loadMemoryDrawer();
+        }
+      } catch (_) {}
+    });
+  })();
 })();

@@ -160,7 +160,8 @@ function openModal({ title, bodyHtml, confirmLabel, cancelLabel = '取消', dang
   host.querySelector('.modal-body').innerHTML = bodyHtml;
   const confirm = host.querySelector('[data-modal="confirm"]');
   const cancel = host.querySelector('[data-modal="cancel"]');
-  confirm.textContent = confirmLabel;
+  confirm.textContent = confirmLabel || '';
+  confirm.hidden = !confirmLabel;
   cancel.textContent = cancelLabel;
   confirm.className = 'btn ' + (danger ? 'btn-danger' : 'btn-primary');
   confirm.onclick = onConfirm;

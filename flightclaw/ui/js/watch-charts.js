@@ -91,7 +91,69 @@
     const waiting = pending.length ? `<div class="wd-pending-countries"><span>尚無報價</span>${pending.map(g=>`<button type="button" class="wd-country-card wd-country-pending" data-wd-country="${escape(g.country)}" aria-pressed="${selected===g.country}" title="尚未取得有效報價；${g.tracked_count ?? g.count} 筆已涵蓋航程">${escape(g.country)}<span>尚無報價</span></button>`).join('')}</div>` : '';
     return active + waiting;
   }
-  const api = { zone, change, decision, position, trend, countries };
+  function tierBadges(card) {
+    if (!card) return '';
+    const badges = [];
+    if (card.airline_tier) {
+      const tierLabel = card.airline_tier === 'FSC' ? '傳統航空 FSC' : card.airline_tier === 'LCC' ? '廉價航空 LCC' : '混合 Hybrid';
+      badges.push(`<span class="wd-badge wd-badge-tier">${escape(tierLabel)}</span>`);
+    }
+    if (valid(card.all_in_twd) && valid(card.price_twd) && card.all_in_twd !== card.price_twd) {
+      badges.push(`<span class="wd-badge wd-badge-allin">All-in 估 ${money(card.all_in_twd)}</span>`);
+    }
+    if (card.fsc_moat && card.fsc_moat.recommended) {
+      badges.push(`<span class="wd-badge wd-badge-moat" title="${escape(card.fsc_moat.reason || '')}">✈ 建議直上傳統航空（含行李差 ${money(card.fsc_moat.gap_twd)}）</span>`);
+    }
+    if (valid(card.value_score)) {
+      badges.push(`<span class="wd-badge wd-badge-value">CP ${card.value_score}/100</span>`);
+    }
+    if (valid(card.usable_play_hours)) {
+      badges.push(`<span class="wd-badge wd-badge-hours">首尾日可玩 ${card.usable_play_hours}h</span>`);
+    }
+    if (card.is_redeye) {
+      badges.push(`<span class="wd-badge wd-badge-redeye">紅眼時段</span>`);
+    }
+    return badges.length ? `<div class="wd-badges">${badges.join(' ')}</div>` : '';
+  }
+  function flexCurve(scan, width = 800) {
+    if (!scan || !Array.isArray(scan.rows) || !scan.rows.length) {
+      return '<div class="wd-chart-empty">尚無彈性天數掃描資料。</div>';
+    }
+    const priced = scan.rows.filter(r => valid(r.flight_twd));
+    if (!priced.length) {
+      return `<div class="wd-chart-empty">${escape(scan.summary || '此區間尚無足夠票價資料。')}</div>`;
+    }
+    const vals = [];
+    for (const r of priced) {
+      vals.push(r.flight_twd);
+      if (scan.include_stay_band && valid(r.total_twd)) vals.push(r.total_twd);
+    }
+    const lo = Math.min(...vals), hi = Math.max(...vals);
+    const pad = Math.max((hi - lo) * 0.16, hi * 0.025, 1);
+    const left = width < 600 ? 58 : 76, right = width - 30;
+    const minD = priced[0].days, maxD = priced.at(-1).days;
+    const x = d => left + (d - minD) / Math.max(1, maxD - minD) * (right - left);
+    const y = v => 24 + (hi + pad - v) / (hi - lo + 2 * pad) * 143;
+    const flightPath = priced.map((r, i) => `${i ? 'L' : 'M'}${x(r.days).toFixed(2)},${y(r.flight_twd).toFixed(2)}`).join(' ');
+    const hasNet = scan.include_stay_band && priced.some(r => valid(r.total_twd) && r.total_twd !== r.flight_twd);
+    const netPoints = hasNet ? priced.filter(r => valid(r.total_twd)) : [];
+    const netPath = netPoints.map((r, i) => `${i ? 'L' : 'M'}${x(r.days).toFixed(2)},${y(r.total_twd).toFixed(2)}`).join(' ');
+    const ticks = [hi, (hi + lo) / 2, lo].filter((v, i, a) => a.indexOf(v) === i);
+    const bestRow = priced.find(r => r.days === (scan.best_net_days ?? scan.best_flight_days)) || priced[0];
+    return `<div class="wd-flex-summary"><p><strong>${escape(scan.summary || '')}</strong></p></div>
+      <svg class="wd-trend-svg wd-flex-svg" viewBox="0 0 ${width} 210" role="img" aria-label="彈性天數成本曲線，共 ${priced.length} 個天數選擇">
+        ${ticks.map(v => `<line class="wd-svg-grid" x1="${left}" y1="${y(v)}" x2="${right}" y2="${y(v)}"/><text class="wd-svg-muted" x="${left - 10}" y="${y(v) + 4}" text-anchor="end">${Math.round(v).toLocaleString('zh-TW')}</text>`).join('')}
+        ${netPath ? `<path class="wd-svg-line wd-svg-net-line" d="${netPath}" stroke-dasharray="5 3"/>` : ''}
+        <path class="wd-svg-line" d="${flightPath}"/>
+        ${priced.map(r => `<circle class="${r.days === bestRow.days ? 'wd-svg-dot' : 'wd-svg-point'}" cx="${x(r.days)}" cy="${y(r.flight_twd)}" r="${r.days === bestRow.days ? 6 : 4}"><title>${r.days} 天 · 機票 ${money(r.flight_twd)}${valid(r.stay_total_twd) ? ` · 住宿 ${money(r.stay_total_twd)}` : ''}</title></circle>`).join('')}
+        ${priced.map(r => `<text class="wd-svg-muted" x="${x(r.days)}" y="199" text-anchor="middle">${r.days}天</text>`).join('')}
+      </svg>
+      <div class="wd-table-wrap"><table class="wd-table">
+        <thead><tr><th scope="col">天數</th><th scope="col">去回日期</th><th scope="col">機票</th><th scope="col">住宿 P50</th><th scope="col">總成本</th><th scope="col">較基準淨省</th><th scope="col">狀態</th></tr></thead>
+        <tbody>${priced.map(r => `<tr class="${r.days === bestRow.days ? 'wd-good' : ''}"><td><strong>${r.days} 天</strong></td><td>${escape(r.depart_date)} → ${escape(r.return_date)}</td><td>${money(r.flight_twd)}<small>${escape(r.airline_zh || r.airline || '')}</small></td><td>${valid(r.stay_total_twd) ? `${money(r.stay_total_twd)}<small>${money(r.stay_nightly_twd)}/晚</small>` : '—'}</td><td>${valid(r.total_twd) ? `<strong>${money(r.total_twd)}</strong>` : '—'}</td><td>${valid(r.net_savings_twd) ? (r.net_savings_twd > 0 ? `+${money(r.net_savings_twd)}` : r.net_savings_twd < 0 ? `-${money(Math.abs(r.net_savings_twd))}` : '基準') : '—'}</td><td>${r.verified ? '已驗證實價' : r.basis === 'observed' ? '已追蹤來回' : '單程相加'}</td></tr>`).join('')}</tbody>
+      </table></div>`;
+  }
+  const api = { zone, change, decision, position, trend, countries, tierBadges, flexCurve };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.WatchCharts = api;
 })(typeof window !== 'undefined' ? window : globalThis);

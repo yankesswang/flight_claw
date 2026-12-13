@@ -31,6 +31,46 @@ let _stayConfigLoaded = null;
 
 const stayKey = (city, checkin, nights) => `${city}|${checkin}|${nights}`;
 
+function safeStayUrl(url) {
+  const raw = String(url == null ? '' : url).trim();
+  return /^https?:\/\//i.test(raw) ? raw : '';
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest?.('[data-stay-action]');
+    if (!el) return;
+    const act = el.dataset.stayAction;
+    if (act === 'content') {
+      openStayContent(el.dataset.propertyId || '', el.dataset.refresh === '1');
+    } else if (act === 'track') {
+      trackStay(el.dataset.propertyId || '', el.dataset.city || '', el.dataset.checkin || '', el.dataset.checkout || '', el.dataset.flightId || '');
+    } else if (act === 'track-search') {
+      trackStayFromSearch(el, el.dataset.propertyId || '', el.dataset.city || '', el.dataset.checkin || '', el.dataset.checkout || '');
+    } else if (act === 'track-tab') {
+      trackStayFromTab(el, el.dataset.propertyId || '', el.dataset.city || '', el.dataset.checkin || '', el.dataset.checkout || '');
+    } else if (act === 'detail') {
+      toggleStayTrackDetail(el, el.dataset.trackId || '');
+    } else if (act === 'untrack') {
+      untrackStay(el.dataset.trackId || '');
+    } else if (act === 'clear-booking') {
+      clearStayBooking(el.dataset.trackId || '');
+    } else if (act === 'book-form') {
+      const s = el.dataset.suggested;
+      openBookingForm(el.dataset.trackId || '', s ? Number(s) : null);
+    } else if (act === 'prefill-flight') {
+      prefillSelectedFlightTrack(
+        el.dataset.origin || '',
+        el.dataset.dest || '',
+        el.dataset.date || '',
+        el.dataset.ret || '',
+        el.dataset.cabin || '',
+        el.dataset.stops || 'ANY',
+      );
+    }
+  });
+}
+
 async function loadStayConfig() {
   if (_stayConfigLoaded) return _stayConfigLoaded;
   _stayConfigLoaded = fetch(`${API}/api/stays/config`)
@@ -327,8 +367,8 @@ function drawerStayHtml(flight, city, nights, search, tracks) {
     const isTracked = tracked.has(p.id);
     return `
       <div class="stay-card ${p.is_demo ? 'is-demo' : ''}">
-        ${p.photo_url ? `<img class="stay-card-photo" src="${p.photo_url}" alt="" loading="lazy"
-            onclick="openStayContent('${escapeHtml(p.id)}')" title="看介紹與評語">` : ''}
+        ${p.photo_url ? `<img class="stay-card-photo" src="${escapeHtml(p.photo_url)}" alt="" loading="lazy"
+            data-stay-action="content" data-property-id="${escapeHtml(p.id)}" title="看介紹與評語">` : ''}
         <div class="stay-card-head">
           <div class="stay-card-name">${escapeHtml(p.name)}${p.is_demo ? '<span class="stay-demo-badge">示範</span>' : ''}</div>
           <div class="stay-card-price">${fmt(nightly)}<span class="stay-per">/晚</span></div>
@@ -339,10 +379,11 @@ function drawerStayHtml(flight, city, nights, search, tracks) {
         </ul>
         <div class="stay-card-actions">
           <button class="btn btn-ghost btn-sm" ${isTracked ? 'disabled' : ''}
-            onclick="trackStay('${escapeHtml(p.id)}','${city}','${flight.date}','${flight.return_date}','${escapeHtml(flight.id)}')">
+            data-stay-action="track" data-property-id="${escapeHtml(p.id)}" data-city="${escapeHtml(city)}"
+            data-checkin="${escapeHtml(flight.date)}" data-checkout="${escapeHtml(flight.return_date)}" data-flight-id="${escapeHtml(flight.id)}">
             ${isTracked ? '✓ 已追蹤' : '＋ 追蹤這間'}
           </button>
-          <button class="btn btn-ghost btn-sm" onclick="openStayContent('${escapeHtml(p.id)}')">介紹＆評語</button>
+          <button class="btn btn-ghost btn-sm" data-stay-action="content" data-property-id="${escapeHtml(p.id)}">介紹＆評語</button>
         </div>
       </div>`;
   }).join('');
@@ -394,16 +435,16 @@ function stayTrackRow(entry) {
         <span class="stay-action">${escapeHtml(a.action_label || '追蹤中')}</span>
         <span class="stay-track-name">${escapeHtml(prop.name || t.city_name)}</span>
         ${confidence ? `<span class="stay-track-confidence">${escapeHtml(confidence)}</span>` : ''}
-        <button class="btn btn-ghost btn-sm" onclick="toggleStayTrackDetail(this,'${escapeHtml(t.id)}')">詳情</button>
-        <button class="btn btn-ghost btn-sm" onclick="untrackStay('${escapeHtml(t.id)}')">移除</button>
+        <button class="btn btn-ghost btn-sm" data-stay-action="detail" data-track-id="${escapeHtml(t.id)}">詳情</button>
+        <button class="btn btn-ghost btn-sm" data-stay-action="untrack" data-track-id="${escapeHtml(t.id)}">移除</button>
       </div>
       <div class="stay-track-line">${escapeHtml(a.summary || '尚無報價')}</div>
       ${guardNotes.length ? `<div class="stay-track-guard"><b>改訂防呆</b>${guardNotes.map(note => `<span>${escapeHtml(note)}</span>`).join('')}</div>` : ''}
       ${b
         ? `<div class="stay-track-line stay-booked">已訂 ${fmt(b.booked_price)}/晚${b.free_cancel_until ? ` ｜ 免費取消到 ${b.free_cancel_until}` : ' ｜ 沒有免費取消期限'}
-             <button class="btn btn-ghost btn-sm" onclick="clearStayBooking('${escapeHtml(t.id)}')">取消這筆紀錄</button></div>`
+             <button class="btn btn-ghost btn-sm" data-stay-action="clear-booking" data-track-id="${escapeHtml(t.id)}">取消這筆紀錄</button></div>`
         : `<div class="stay-track-line">
-             <button class="btn btn-ghost btn-sm" onclick="openBookingForm('${escapeHtml(t.id)}', ${nightly || 'null'})">我訂了…</button>
+             <button class="btn btn-ghost btn-sm" data-stay-action="book-form" data-track-id="${escapeHtml(t.id)}" data-suggested="${nightly || ''}">我訂了…</button>
              <span class="stay-hint">記下訂價與取消期限；只有房價與條款可比時，系統才會提出改訂觀察。</span>
            </div>`}
       <div class="stay-track-detail" hidden></div>
@@ -502,6 +543,7 @@ function stayTodayCard(card) {
   const deadline = a.days_to_deadline != null
     ? `<span class="stay-deadline ${a.days_to_deadline <= STAY.final_call_days ? 'urgent' : ''}">⏳ 免費取消剩 ${a.days_to_deadline} 天</span>`
     : '';
+  const safeDeepLink = safeStayUrl(p.deep_link);
   return `
     <div class="today-card stay-today-card tone-${tone} ${card.is_demo ? 'is-demo' : ''}">
       <div class="stay-today-signal">${escapeHtml(card.signal_label)}${card.is_demo ? '<span class="stay-demo-badge">示範</span>' : ''}</div>
@@ -512,7 +554,7 @@ function stayTodayCard(card) {
       <div class="stay-today-foot">
         ${card.savings_twd ? `<span class="stay-savings">省 ${fmt(card.savings_twd)}</span>` : ''}
         ${deadline}
-        ${p.deep_link ? `<a href="${p.deep_link}" target="_blank" rel="noopener">看房價 ↗</a>` : ''}
+        ${safeDeepLink ? `<a href="${escapeHtml(safeDeepLink)}" target="_blank" rel="noopener">看房價 ↗</a>` : ''}
       </div>
     </div>`;
 }
@@ -546,7 +588,7 @@ async function renderSearchStayHint(dest, depart, ret) {
       const nightly = q.price_twd != null ? q.price_twd : q.price;
       return `
         <div class="stay-card ${p.is_demo ? 'is-demo' : ''}">
-          ${p.photo_url ? `<button class="stay-preview-photo" onclick="openStayContent('${escapeHtml(p.id)}')"
+          ${p.photo_url ? `<button class="stay-preview-photo" data-stay-action="content" data-property-id="${escapeHtml(p.id)}"
               aria-label="查看 ${escapeHtml(p.name)} 的介紹與評語">
               <img src="${escapeHtml(p.photo_url)}" alt="${escapeHtml(p.name)}" loading="lazy">
             </button>` : ''}
@@ -559,8 +601,8 @@ async function renderSearchStayHint(dest, depart, ret) {
           </ul>
           <div class="stay-card-actions">
             <button class="btn btn-ghost btn-sm"
-              onclick="trackStayFromSearch(this,'${escapeHtml(p.id)}','${city}','${depart}','${ret}')">＋ 追蹤這間</button>
-            <button class="btn btn-ghost btn-sm" onclick="openStayContent('${escapeHtml(p.id)}')">介紹＆評語</button>
+              data-stay-action="track-search" data-property-id="${escapeHtml(p.id)}" data-city="${escapeHtml(city)}" data-checkin="${escapeHtml(depart)}" data-checkout="${escapeHtml(ret)}">＋ 追蹤這間</button>
+            <button class="btn btn-ghost btn-sm" data-stay-action="content" data-property-id="${escapeHtml(p.id)}">介紹＆評語</button>
           </div>
         </div>`;
     }).join('');
@@ -649,8 +691,8 @@ async function openSearchFlightStay(selectionKey) {
       </div>
       <div class="selected-trip-legs">${searchFlightLegsHtml(flight)}</div>
       <div class="selected-trip-actions">
-        ${flight.booking_url ? `<a href="${flight.booking_url}" target="_blank" rel="noopener" class="btn btn-ghost btn-sm">訂這班 ↗</a>` : ''}
-        <button class="btn btn-track btn-sm" onclick="prefillSelectedFlightTrack('${params.origin}','${params.dest}','${params.date}','${params.ret}','${params.cabin}','${params.stops||'ANY'}')">＋ 追蹤機票</button>
+        ${safeStayUrl(flight.booking_url) ? `<a href="${escapeHtml(safeStayUrl(flight.booking_url))}" target="_blank" rel="noopener" class="btn btn-ghost btn-sm">訂這班 ↗</a>` : ''}
+        <button class="btn btn-track btn-sm" data-stay-action="prefill-flight" data-origin="${escapeHtml(params.origin)}" data-dest="${escapeHtml(params.dest)}" data-date="${escapeHtml(params.date)}" data-ret="${escapeHtml(params.ret)}" data-cabin="${escapeHtml(params.cabin)}" data-stops="${escapeHtml(params.stops || 'ANY')}">＋ 追蹤機票</button>
       </div>
     </div>
 
@@ -1196,12 +1238,14 @@ function stayBandDashboard(data, nights) {
   const band = data.band || {};
   if (!band.usable) return `<div class="stay-band stay-band-thin">樣本只有 ${band.sample_count || 0} 間，還無法建立可信的市場價格帶（至少需要 ${STAY.min_band_samples} 間）。</div>`;
   const confidence = band.sample_count >= STAY.min_band_samples * 3 ? '高' : '可用';
+  const bucket = band.day_bucket || data.day_bucket;
+  const bucketLabel = bucket === 'weekend_event' ? '週末／活動基準' : (bucket === 'weekday' ? '平日基準' : '');
   const updated = band.fetched_at
     ? String(band.fetched_at).slice(0, 16).replace('T', ' ')
     : '本次搜尋';
   return `<section class="stay-market-card" aria-label="住宿市場價格帶">
     <div class="stay-market-head">
-      <div><span class="stay-section-kicker">MARKET BENCHMARK</span><h2>${escapeHtml(data.city_name)}・${nights} 晚價格帶</h2></div>
+      <div><span class="stay-section-kicker">MARKET BENCHMARK</span><h2>${escapeHtml(data.city_name)}・${nights} 晚價格帶${bucketLabel ? ` <span class="stay-bucket-badge">${escapeHtml(bucketLabel)}</span>` : ''}</h2></div>
       <span class="stay-confidence">${band.sample_count} 間樣本・信心 ${confidence}・更新 ${escapeHtml(updated)}</span>
     </div>
     <div class="stay-market-kpis">
@@ -1251,7 +1295,7 @@ function stayResultGalleryHtml(property) {
   }
   const items = images.map((url, imageIndex) => `
     <button class="stay-result-gallery-item${imageIndex === 0 ? ' is-main' : ''}" type="button"
-      onclick="openStayContent('${id}')" aria-label="查看 ${name} 第 ${imageIndex + 1} 張照片">
+      data-stay-action="content" data-property-id="${id}" aria-label="查看 ${name} 第 ${imageIndex + 1} 張照片">
       <img src="${escapeHtml(url)}" alt="${name}・住宿照片 ${imageIndex + 1}" loading="lazy" decoding="async">
       ${imageIndex === 2 && images.length > 3 ? `<span class="stay-gallery-more">+${images.length - 3}<small>查看全部</small></span>` : ''}
     </button>`).join('');
@@ -1259,7 +1303,7 @@ function stayResultGalleryHtml(property) {
   return `<div class="stay-result-gallery${images.length === 1 ? ' is-single' : ''}" data-property-id="${id}" data-property-name="${name}">
     ${items}
     <span class="stay-gallery-count" aria-label="目前有 ${images.length} 張照片">${images.length} 張</span>
-    ${needsLoad ? `<button class="stay-gallery-load" type="button" onclick="openStayContent('${id}')">查看照片</button>` : ''}
+    ${needsLoad ? `<button class="stay-gallery-load" type="button" data-stay-action="content" data-property-id="${id}">查看照片</button>` : ''}
   </div>`;
 }
 
@@ -1335,6 +1379,63 @@ function preloadStayGalleries(host) {
   pending.forEach(gallery => _stayGalleryObserver.observe(gallery));
 }
 
+function stayQualityBadgesHtml(entry) {
+  const p = entry?.property || {};
+  const q = entry?.quality || {};
+  const bcp = q.brand_cp || {};
+  const hw = q.hardware || {};
+  const flags = Array.isArray(q.red_flags) ? q.red_flags : [];
+  const badges = [];
+  if (bcp.brand_name) {
+    const perkText = (bcp.perk_labels || []).slice(0, 2).join('・');
+    badges.push(`<span class="stay-term verified" title="${escapeHtml(bcp.detail || '')}">${escapeHtml(bcp.brand_name)}${perkText ? `・${escapeHtml(perkText)}` : ''}</span>`);
+  } else if (p.brand_tier) {
+    badges.push(`<span class="stay-term verified">${escapeHtml(p.brand_tier)}</span>`);
+  }
+  if (hw.detail) {
+    badges.push(`<span class="stay-term verified">${escapeHtml(hw.detail)}</span>`);
+  }
+  flags.slice(0, 3).forEach(f => {
+    badges.push(`<span class="stay-term negative" title="${escapeHtml((f.evidence || [])[0] || '')}">⚠️ ${escapeHtml(f.label || f.aspect)}</span>`);
+  });
+  const propId = escapeHtml(p.id || '');
+  return `<div class="stay-quality-badges" data-cross-match-id="${propId}">${badges.join('')}</div>`;
+}
+
+async function hydrateStayCrossMatches(host, data, checkin) {
+  if (!host || !data?.city_code || !checkin) return;
+  try {
+    const params = new URLSearchParams({
+      city: data.city_code,
+      checkin,
+      nights: String(data.nights || 1),
+      adults: String(data.adults || STAY.adults || 2),
+    });
+    const res = await fetch(`${API}/api/stays/cross-match?${params}`);
+    if (!res.ok) return;
+    const cm = await res.json();
+    const byProp = new Map();
+    (cm.matches || []).forEach(m => {
+      (m.offers || []).forEach(o => {
+        if (o.property_id) byProp.set(o.property_id, m);
+      });
+    });
+    host.querySelectorAll('.stay-quality-badges[data-cross-match-id]').forEach(el => {
+      const pid = el.dataset.crossMatchId;
+      const m = byProp.get(pid);
+      if (!m || !m.comparable) return;
+      const label = m.savings_twd > 0
+        ? `同條件跨站比價：${m.cheapest.provider} 省 NT$${Number(m.savings_twd).toLocaleString()}`
+        : `同條件跨站同價（${m.cheapest.provider}）`;
+      const badge = document.createElement('span');
+      badge.className = 'stay-term verified stay-cross-match-badge';
+      badge.title = m.summary || label;
+      badge.textContent = label;
+      el.appendChild(badge);
+    });
+  } catch (e) { /* 跨站比價徽章失敗不影響主搜尋結果 */ }
+}
+
 function renderStayTabResults(data, checkin, checkout) {
   const host = document.getElementById('stay-tab-results');
   if (!host) return;
@@ -1361,7 +1462,7 @@ function renderStayTabResults(data, checkin, checkout) {
                   p.rating ? `${p.rating} 分${p.review_count ? `・${Number(p.review_count).toLocaleString()} 則` : ''}` : null].filter(Boolean);
     const location = p.location || p.area_name || data.city_name;
     const mapUrl = stayGoogleMapsUrl([p.name, location, data.city_name].filter(Boolean).join(' '));
-    const componentNames = { price: '價格', location: '位置', rating: '評價', amenity: '設施' };
+    const componentNames = { price: '價格', location: '位置', rating: '評價', amenity: '設施', hardware: '硬體', brand_cp: '品牌CP' };
     const componentKeys = Object.keys(componentNames);
     const knownComponents = componentKeys.filter(key => entry.components?.[key] != null);
     const knownTerms = [q.tax_included, q.refundable, q.breakfast].filter(value => value != null).length;
@@ -1400,7 +1501,10 @@ function renderStayTabResults(data, checkin, checkout) {
               ? `<span class="stay-term verified">免費取消至 ${escapeHtml(q.free_cancel_until)}</span>`
               : stayTermChip(q.refundable, '可退款', '不可退款', '取消條款待確認')}
             ${stayTermChip(q.breakfast, '含早餐', '不含早餐', '早餐待確認')}
+            ${q.smoking === 'non_smoking' ? '<span class="stay-term verified">禁菸房</span>' : ''}
+            ${q.bed_type === 'twin' ? '<span class="stay-term verified">雙床 Twin</span>' : ''}
           </div>
+          ${stayQualityBadgesHtml(entry)}
           <dl class="stay-result-facts">
             <div><dt>入住條件</dt><dd>${escapeHtml(checkin)} → ${escapeHtml(checkout)}・${nights} 晚・${data.adults} 人</dd></div>
             <div><dt>每人預估</dt><dd>${fmt(perPerson)}／整趟</dd></div>
@@ -1416,11 +1520,11 @@ function renderStayTabResults(data, checkin, checkout) {
           </div>
           <div class="stay-result-actions">
             <button class="btn btn-track" ${isTracked ? 'disabled' : ''}
-              onclick="trackStayFromTab(this,'${escapeHtml(p.id)}','${escapeHtml(data.city_code)}','${checkin}','${checkout}')">
+              data-stay-action="track-tab" data-property-id="${escapeHtml(p.id)}" data-city="${escapeHtml(data.city_code)}" data-checkin="${escapeHtml(checkin)}" data-checkout="${escapeHtml(checkout)}">
               ${isTracked ? '已加入追蹤' : '追蹤價格'}
             </button>
-            <button class="btn btn-ghost" onclick="openStayContent('${escapeHtml(p.id)}')">查看房型與評語</button>
-            ${p.deep_link ? `<a class="stay-book-link" href="${escapeHtml(p.deep_link)}" target="_blank" rel="noopener">前往訂房 ↗</a>` : ''}
+            <button class="btn btn-ghost" data-stay-action="content" data-property-id="${escapeHtml(p.id)}">查看房型與評語</button>
+            ${safeStayUrl(p.deep_link) ? `<a class="stay-book-link" href="${escapeHtml(safeStayUrl(p.deep_link))}" target="_blank" rel="noopener">前往訂房 ↗</a>` : ''}
           </div>
         </div>
       </article>`;
@@ -1465,6 +1569,7 @@ function renderStayTabResults(data, checkin, checkout) {
     </div>
   `;
   preloadStayGalleries(host);
+  hydrateStayCrossMatches(host, data, checkin);
 }
 
 async function trackStayFromTab(btn, propertyId, city, checkin, checkout) {
@@ -1598,10 +1703,11 @@ function _stayDetailHtml(data, rule) {
       + (b.confirmation_ref ? ` ｜ 訂單 ${escapeHtml(b.confirmation_ref)}` : '')
     : null;
 
+  const safePropLink = safeStayUrl(prop.deep_link);
   const rows = [
     ['物件', `${escapeHtml(prop.name || t.property_id || '')}${ratingBits ? `<span class="stay-detail-sub">${escapeHtml(ratingBits)}</span>` : ''}
-              <button class="btn btn-ghost btn-sm" onclick="openStayContent('${escapeHtml(prop.id || t.property_id)}')">介紹＆評語</button>
-              ${prop.deep_link ? ` <a href="${prop.deep_link}" target="_blank" rel="noopener">前往訂房 ↗</a>` : ''}`],
+              <button class="btn btn-ghost btn-sm" data-stay-action="content" data-property-id="${escapeHtml(prop.id || t.property_id)}">介紹＆評語</button>
+              ${safePropLink ? ` <a href="${escapeHtml(safePropLink)}" target="_blank" rel="noopener">前往訂房 ↗</a>` : ''}`],
     ['條件', condLine],
     ['最新報價', quoteLine],
     ['建議', `<b>${escapeHtml(a.action_label || '—')}</b>（信心 ${escapeHtml(a.confidence || '—')} ｜ 距入住 ${a.days_to_checkin != null ? a.days_to_checkin + ' 天' : '—'}${a.days_to_deadline != null ? ` ｜ 距取消期限 ${a.days_to_deadline} 天` : ''}）${reasons}`],
@@ -1738,6 +1844,18 @@ function _stayContentHtml(d) {
     </ul>` : `<div class="stay-content-sec">住客評語</div>
       <div class="stay-review-empty">目前只取得評分，沒有可驗證的住客文字評語，因此不顯示推測或模板內容。</div>`;
 
+  const qual = d.quality || {};
+  const flags = Array.isArray(d.red_flags) && d.red_flags.length ? d.red_flags : (qual.red_flags || []);
+  const hwDetail = qual.hardware?.detail;
+  const bcpDetail = qual.brand_cp?.detail;
+  const qualityBox = (hwDetail || bcpDetail || flags.length) ? `
+    <div class="stay-content-sec">內裝品質、品牌與面向排雷</div>
+    <div class="stay-quality-badges">
+      ${bcpDetail ? `<span class="stay-term verified">${escapeHtml(bcpDetail)}</span>` : ''}
+      ${hwDetail ? `<span class="stay-term verified">${escapeHtml(hwDetail)}</span>` : ''}
+      ${flags.map(f => `<span class="stay-term negative">⚠️ ${escapeHtml(f.label || f.aspect)}</span>`).join('')}
+    </div>` : '';
+
   const mapQuery = prop.lat != null && prop.lon != null
     ? `${prop.lat},${prop.lon}`
     : (d.address || [prop.name, prop.area_name || prop.city_name].filter(Boolean).join(' '));
@@ -1760,13 +1878,14 @@ function _stayContentHtml(d) {
     ${d.address ? `<div class="stay-content-addr">${escapeHtml(d.address)}</div>` : ''}
     ${d.description ? `<p class="stay-content-desc">${escapeHtml(d.description)}</p>` : ''}
     ${map}
+    ${qualityBox}
     ${reviews}
     ${d.note ? `<div class="stay-hint">${escapeHtml(d.note)}</div>` : ''}
     <div class="stay-content-foot">
       <span class="stay-hint">資料整理自訂房頁快照 ・ ${String(d.fetched_at || '').slice(0, 16).replace('T', ' ')}</span>
       <span>
-        <button class="btn btn-ghost btn-sm" onclick="openStayContent('${escapeHtml(d.property_id)}', true)">重新抓取</button>
-        ${prop.deep_link ? `<a class="btn btn-ghost btn-sm" href="${prop.deep_link}" target="_blank" rel="noopener">前往訂房 ↗</a>` : ''}
+        <button class="btn btn-ghost btn-sm" data-stay-action="content" data-property-id="${escapeHtml(d.property_id)}" data-refresh="1">重新抓取</button>
+        ${safeStayUrl(prop.deep_link) ? `<a class="btn btn-ghost btn-sm" href="${escapeHtml(safeStayUrl(prop.deep_link))}" target="_blank" rel="noopener">前往訂房 ↗</a>` : ''}
       </span>
     </div>`;
 }

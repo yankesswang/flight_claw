@@ -848,6 +848,83 @@
 
     <div class="panel">
       <div class="panel-title-row">
+        <div>
+          <div class="panel-title">三層記憶管理（個人偏好 / 旅程決策 / 覆盤）</div>
+          <div class="panel-sub">AI 助理對話與排行程時會自動參考這裡儲存的偏好；env 與敏感資訊不會寫入。</div>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" id="ai-mem-refresh" onclick="Workbench.loadAssistantMemory()">重新整理</button>
+      </div>
+      <div id="ai-mem-notice"></div>
+      <div id="ai-mem-list" class="fc-mem-body" style="margin-bottom:12px"></div>
+      <form class="form-grid" id="ai-mem-form" onsubmit="event.preventDefault();Workbench.saveAssistantMemory()">
+        <div>
+          <label for="ai-mem-scope">層級</label>
+          <select id="ai-mem-scope">
+            <option value="user">個人長期偏好 (user)</option>
+            <option value="trip">旅程決策 (trip)</option>
+          </select>
+        </div>
+        <div>
+          <label for="ai-mem-trip-id">旅程 ID（選填，trip 層級必填）</label>
+          <input id="ai-mem-trip-id" placeholder="例：osaka-2027" autocomplete="off">
+        </div>
+        <div>
+          <label for="ai-mem-key">鍵名</label>
+          <input id="ai-mem-key" placeholder="例：diet_avoid、preferred_airline" autocomplete="off" required>
+        </div>
+        <div>
+          <label for="ai-mem-val">內容</label>
+          <input id="ai-mem-val" placeholder="例：不吃生食與牛肉" autocomplete="off" required>
+        </div>
+        <div class="full">
+          <button type="submit" class="btn btn-primary btn-sm">儲存記憶</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title-row">
+        <div>
+          <div class="panel-title">外部 MCP 伺服器（MCP Client Bridge）</div>
+          <div class="panel-sub">連接外部 MCP 工具（stdio / streamable_http），環境變數金鑰回傳時一律遮罩保護。</div>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" id="ai-mcp-refresh" onclick="Workbench.loadMcpServers()">重新整理</button>
+      </div>
+      <div id="ai-mcp-notice"></div>
+      <div id="ai-mcp-list" style="margin-bottom:14px"></div>
+      <form class="form-grid" id="ai-mcp-form" onsubmit="event.preventDefault();Workbench.saveMcpServer()">
+        <div>
+          <label for="ai-mcp-name">伺服器名稱</label>
+          <input id="ai-mcp-name" placeholder="例：tavily、airbnb" autocomplete="off" required>
+        </div>
+        <div>
+          <label for="ai-mcp-transport">傳輸方式</label>
+          <select id="ai-mcp-transport">
+            <option value="stdio">stdio（本機指令）</option>
+            <option value="streamable_http">streamable_http（遠端網址）</option>
+          </select>
+        </div>
+        <div class="full">
+          <label for="ai-mcp-target">指令或 URL (target)</label>
+          <input id="ai-mcp-target" placeholder="例：npx 或 http://127.0.0.1:8080/mcp" autocomplete="off" required>
+        </div>
+        <div>
+          <label for="ai-mcp-args">參數 args（空白或逗號分隔）</label>
+          <input id="ai-mcp-args" placeholder="例：-y @modelcontextprotocol/server-memory" autocomplete="off">
+        </div>
+        <div>
+          <label for="ai-mcp-env">環境變數 JSON（選填）</label>
+          <input id="ai-mcp-env" placeholder='{"API_KEY":"..."}' autocomplete="off">
+        </div>
+        <div class="full" style="display:flex;gap:12px;align-items:center">
+          <label class="check-row"><input id="ai-mcp-enabled" type="checkbox" checked><span>啟用此 MCP 伺服器</span></label>
+          <button type="submit" class="btn btn-primary btn-sm">儲存並套用</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title-row">
         <div><div class="panel-title">對話紀錄</div></div>
         <div class="ai-log-actions">
           <button class="btn btn-ghost btn-sm" onclick="openChatPanel()">開啟對話側欄</button>

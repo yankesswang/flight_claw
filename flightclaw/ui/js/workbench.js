@@ -16,6 +16,10 @@
 
   const $ = id => document.getElementById(id);
   const esc = value => escapeHtml(String(value == null ? '' : value));
+  const safeHttpUrl = url => {
+    const raw = String(url == null ? '' : url).trim();
+    return (/^https?:\/\//i.test(raw) || raw.startsWith('/')) ? raw : '';
+  };
   const glyph = (name, size = 17) => icon(name, { size });
 
   const PHOTOS = {
@@ -317,10 +321,11 @@
     host.hidden = false;
     host.innerHTML = homeSignals.slice(0, 4).map(s => {
       const tone = toneOf(s.kind);
+      const safeUrl = safeHttpUrl(s.url);
       const act = s.trip_id
-        ? `<button type="button" class="fc-link-btn" onclick="Workbench.openJourney('${esc(s.trip_id)}')">開啟旅程 →</button>`
-        : s.url
-          ? `<a class="fc-link-btn" href="${esc(s.url)}" target="_blank" rel="noopener">查看 ↗</a>`
+        ? `<button type="button" class="fc-link-btn" data-jp-trip="${esc(s.trip_id)}">開啟旅程 →</button>`
+        : safeUrl
+          ? `<a class="fc-link-btn" href="${esc(safeUrl)}" target="_blank" rel="noopener">查看 ↗</a>`
           : `<button type="button" class="fc-link-btn" onclick="Workbench.tracking('deals')">查看動態 →</button>`;
       return `<article class="fc-signal-card tone-${tone}">
         <div class="fc-signal-icon">${glyph(tone === 'good' ? 'trendDown' : tone === 'urgent' ? 'warn' : 'bell', 16)}</div>
@@ -474,7 +479,7 @@
     return `<article class="fc-compact-card">
       <div class="fc-compact-quick">
         <button type="button" class="fc-icon-btn" title="問助理" aria-label="問助理" data-jp-trip-agent="${esc(t.id)}">${glyph('sparkles', 14)}</button>
-        <button type="button" class="fc-icon-btn is-danger" title="刪除" aria-label="刪除旅程" onclick="deleteTripFromList(event, '${esc(t.id)}')">${glyph('trash', 14)}</button>
+        <button type="button" class="fc-icon-btn is-danger" title="刪除" aria-label="刪除旅程" data-wb-del-trip="${esc(t.id)}">${glyph('trash', 14)}</button>
       </div>
       <button type="button" class="fc-compact-open" data-jp-trip="${esc(t.id)}" aria-label="打開旅程：${esc(t.name)}">
         <div class="fc-compact-media">${media}</div>
@@ -515,7 +520,7 @@
         <span class="fc-chip ${t.status === 'booked' ? 'is-active' : ''}">${t.status === 'booked' ? '已訂妥' : t.flight_id ? '追價中' : '規劃中'}</span>
         <div class="fc-trip-foot-actions">
           <button type="button" class="btn btn-ghost btn-sm" data-jp-trip="${esc(t.id)}">開啟</button>
-          <button type="button" class="fc-icon-btn is-danger" title="刪除這趟旅程" aria-label="刪除這趟旅程" onclick="deleteTripFromList(event, '${esc(t.id)}')">${glyph('trash', 15)}</button>
+          <button type="button" class="fc-icon-btn is-danger" title="刪除這趟旅程" aria-label="刪除這趟旅程" data-wb-del-trip="${esc(t.id)}">${glyph('trash', 15)}</button>
         </div>
       </div>`;
     }).join('')}</div>`;
@@ -755,7 +760,7 @@
         </div>
 
         <div class="fc-pkg-drawer-acts">
-          ${pkg.booking_url ? `<a class="btn btn-ghost btn-sm" href="${esc(pkg.booking_url)}" target="_blank" rel="noopener">查票 ↗</a>` : ''}
+          ${safeHttpUrl(pkg.booking_url) ? `<a class="btn btn-ghost btn-sm" href="${esc(safeHttpUrl(pkg.booking_url))}" target="_blank" rel="noopener">查票 ↗</a>` : ''}
           <button type="button" class="btn btn-primary btn-sm" data-pkg-launch>建立旅程 →</button>
         </div>
       </div>`;
@@ -915,7 +920,7 @@
           ${f.target_price ? `<small class="fc-num">目標 ${fmtMoney(f.target_price)}</small>` : ''}
         </div>
         <div class="fc-watch-acts">
-          ${url ? `<a class="fc-link-btn" href="${esc(url)}" target="_blank" rel="noopener">查價 ↗</a>` : ''}
+          ${safeHttpUrl(url) ? `<a class="fc-link-btn" href="${esc(safeHttpUrl(url))}" target="_blank" rel="noopener">查價 ↗</a>` : ''}
           <button type="button" class="fc-deal-cta" data-radar-track-book="${esc(f.id)}">下單排行程</button>
         </div>
       </div>`;
@@ -1009,10 +1014,10 @@
     // 4. Urgent signal if any
     if (items.length < 3 && (homeSignals || []).length) {
       const s = homeSignals[0];
-      const act = s.trip_id
-        ? `Workbench.openJourney('${esc(s.trip_id)}')`
-        : `Workbench.toggleWatchlistDrawer(true)`;
-      items.push(`<button type="button" class="fc-ribbon-item is-warn" onclick="${act}">
+      const attr = s.trip_id
+        ? `data-jp-trip="${esc(s.trip_id)}"`
+        : `data-wb-watchlist-open="1"`;
+      items.push(`<button type="button" class="fc-ribbon-item is-warn" ${attr}>
         <span class="fc-ribbon-dot"></span>
         <span class="fc-ribbon-text"><strong>${esc(s.title)}</strong></span>
         <span class="fc-ribbon-arrow">→</span>
@@ -1048,7 +1053,7 @@
             <div class="fc-drawer-row-right">
               <strong class="fc-num ${targetHit ? 'is-good' : ''}">${price != null ? fmtMoney(price) : '等待報價'}</strong>
               <div class="fc-drawer-row-acts">
-                ${url ? `<a class="fc-link-btn" href="${esc(url)}" target="_blank" rel="noopener">查價 ↗</a>` : ''}
+                ${safeHttpUrl(url) ? `<a class="fc-link-btn" href="${esc(safeHttpUrl(url))}" target="_blank" rel="noopener">查價 ↗</a>` : ''}
                 <button type="button" class="fc-link-btn" data-radar-track-book="${esc(f.id)}" onclick="Workbench.toggleWatchlistDrawer(false)">下單排行程</button>
               </div>
             </div>
@@ -1454,10 +1459,9 @@
     }
     if (kind === 'stay-fit') {
       await switchTripView('itinerary');
-      const fold = document.querySelector('.itin-secondary-disclosure');
+      const fold = document.getElementById('itin-stay-disclosure');
       if (fold) {
-        fold.open = true;
-        if (typeof itinLoadStayAdvice === 'function') itinLoadStayAdvice();
+        itinOpenWorkbench(fold.id);
         fold.scrollIntoView({ behavior: 'smooth', block: 'start' });
       } else {
         await switchTripView('bookings');
@@ -1734,6 +1738,15 @@
 
     nativeCloseTrip = window.closeTrip;
 
+    const baseLoadAssistant = window.loadAssistant;
+    if (typeof baseLoadAssistant === 'function') {
+      window.loadAssistant = async function (...args) {
+        const res = await baseLoadAssistant(...args);
+        await Promise.all([loadAssistantMemory(), loadMcpServers()]).catch(() => {});
+        return res;
+      };
+    }
+
     // Wrap activateTab cleanly once
     const baseTab = window.activateTab;
     window.activateTab = function (name, opts) {
@@ -1933,6 +1946,30 @@
         return;
       }
 
+      const wbActionBtn = event.target.closest('[data-wb-action]');
+      if (wbActionBtn) {
+        const act = wbActionBtn.dataset.wbAction;
+        if (act === 'del-mem') {
+          deleteAssistantMemory(wbActionBtn.dataset.memScope, wbActionBtn.dataset.memKey, wbActionBtn.dataset.memTripId || '');
+        } else if (act === 'test-mcp') {
+          testMcpServer(wbActionBtn.dataset.mcpName);
+        } else if (act === 'del-mcp') {
+          deleteMcpServer(wbActionBtn.dataset.mcpName);
+        }
+        return;
+      }
+
+      const delTripBtn = event.target.closest('[data-wb-del-trip]');
+      if (delTripBtn) {
+        if (typeof deleteTripFromList === 'function') deleteTripFromList(event, delTripBtn.dataset.wbDelTrip);
+        return;
+      }
+
+      if (event.target.closest('[data-wb-watchlist-open]')) {
+        toggleWatchlistDrawer(true);
+        return;
+      }
+
       const jump = event.target.closest('[data-fc-jump]');
       if (jump) {
         const [tripId, viewKey] = jump.dataset.fcJump.split(':');
@@ -2023,11 +2060,180 @@
     }
   }
 
+  /* ---------- Assistant Memory & MCP Server Bridge ---------- */
+  async function loadAssistantMemory() {
+    const host = $('ai-mem-list');
+    if (!host) return;
+    const tid = (typeof currentTrip !== 'undefined' && currentTrip?.trip?.id)
+      ? currentTrip.trip.id
+      : ($('ai-mem-trip-id')?.value || '').trim();
+    const qs = tid ? `?trip_id=${encodeURIComponent(tid)}` : '';
+    try {
+      const res = await fetch(`${API}/api/memory${qs}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const userItems = data.user || [];
+      const tripItems = data.trip || [];
+      const retros = data.retrospectives || [];
+      if (!userItems.length && !tripItems.length && !retros.length) {
+        host.innerHTML = '<div class="fc-mem-hint">目前尚未儲存任何個人或旅程記憶。</div>';
+        return;
+      }
+      const fmtVal = v => typeof v === 'string' ? v : JSON.stringify(v);
+      let html = '';
+      if (userItems.length) {
+        html += '<div class="fc-mem-sec"><span>個人長期偏好</span>' + userItems.map(it =>
+          `<div class="fc-mem-row"><code>${esc(it.key)}</code><span>${esc(fmtVal(it.value))}</span><button type="button" class="btn btn-ghost btn-sm" data-wb-action="del-mem" data-mem-scope="user" data-mem-key="${esc(it.key)}">刪除</button></div>`
+        ).join('') + '</div>';
+      }
+      if (tripItems.length) {
+        html += `<div class="fc-mem-sec"><span>旅程決策（${esc(tid)}）</span>` + tripItems.map(it =>
+          `<div class="fc-mem-row"><code>${esc(it.key)}</code><span>${esc(fmtVal(it.value))}</span><button type="button" class="btn btn-ghost btn-sm" data-wb-action="del-mem" data-mem-scope="trip" data-mem-key="${esc(it.key)}" data-mem-trip-id="${esc(it.trip_id || tid)}">刪除</button></div>`
+        ).join('') + '</div>';
+      }
+      if (retros.length) {
+        html += '<div class="fc-mem-sec"><span>過往旅程覆盤</span>' + retros.map(r =>
+          `<div class="fc-mem-row"><code>${esc(r.trip_id)}</code><span>${esc([r.pace_feedback, r.notes].filter(Boolean).join(' · ') || `評分 ${r.rating || '—'}`)}</span></div>`
+        ).join('') + '</div>';
+      }
+      host.innerHTML = html;
+    } catch (err) {
+      host.innerHTML = `<div class="fc-mem-hint">載入記憶失敗：${esc(err.message)}</div>`;
+    }
+  }
+
+  async function saveAssistantMemory() {
+    const scope = $('ai-mem-scope')?.value || 'user';
+    const tripId = ($('ai-mem-trip-id')?.value || '').trim()
+      || ((typeof currentTrip !== 'undefined' && currentTrip?.trip?.id) ? currentTrip.trip.id : '');
+    const key = ($('ai-mem-key')?.value || '').trim();
+    const value = ($('ai-mem-val')?.value || '').trim();
+    if (!key || !value) return;
+    try {
+      const res = await fetch(`${API}/api/memory`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scope, key, value, trip_id: scope === 'trip' ? tripId : null }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      if ($('ai-mem-key')) $('ai-mem-key').value = '';
+      if ($('ai-mem-val')) $('ai-mem-val').value = '';
+      if (typeof notice === 'function') notice('ai-mem-notice', '記憶已儲存', 'ok');
+      await loadAssistantMemory();
+    } catch (err) {
+      if (typeof notice === 'function') notice('ai-mem-notice', `儲存失敗：${err.message}`);
+    }
+  }
+
+  async function deleteAssistantMemory(scope, key, tripId = '') {
+    const qs = scope === 'trip' && tripId ? `?trip_id=${encodeURIComponent(tripId)}` : '';
+    try {
+      const res = await fetch(`${API}/api/memory/${encodeURIComponent(scope)}/${encodeURIComponent(key)}${qs}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await loadAssistantMemory();
+    } catch (err) {
+      if (typeof notice === 'function') notice('ai-mem-notice', `刪除失敗：${err.message}`);
+    }
+  }
+
+  async function loadMcpServers() {
+    const host = $('ai-mcp-list');
+    if (!host) return;
+    try {
+      const res = await fetch(`${API}/api/mcp-servers`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const servers = data.servers || [];
+      if (!servers.length) {
+        host.innerHTML = '<div class="fc-mem-hint">尚未設定外部 MCP 伺服器。可從下方新增 Tavily / Airbnb / Google Calendar 等 MCP。</div>';
+        return;
+      }
+      host.innerHTML = servers.map(srv => {
+        const envKeys = (srv.env_keys || []).map(k => `<code>${esc(k)}=***</code>`).join(' ');
+        const argsStr = (srv.args || []).join(' ');
+        return `<div class="fc-mem-row" style="justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid var(--border)">
+          <div>
+            <strong>${esc(srv.name)}</strong>
+            <span class="pill" style="margin-left:6px">${esc(srv.transport)}</span>
+            <span class="pill ${srv.enabled ? 'ok' : ''}" style="margin-left:4px">${srv.enabled ? '啟用' : '停用'}</span>
+            <div class="fc-mem-hint"><code>${esc(srv.target)} ${esc(argsStr)}</code> ${envKeys}</div>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button type="button" class="btn btn-ghost btn-sm" data-wb-action="test-mcp" data-mcp-name="${esc(srv.name)}">測試連線</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-wb-action="del-mcp" data-mcp-name="${esc(srv.name)}">刪除</button>
+          </div>
+        </div>`;
+      }).join('');
+    } catch (err) {
+      host.innerHTML = `<div class="fc-mem-hint">載入 MCP 列表失敗：${esc(err.message)}</div>`;
+    }
+  }
+
+  async function saveMcpServer() {
+    const name = ($('ai-mcp-name')?.value || '').trim();
+    const transport = $('ai-mcp-transport')?.value || 'stdio';
+    const target = ($('ai-mcp-target')?.value || '').trim();
+    const argsRaw = ($('ai-mcp-args')?.value || '').trim();
+    const envRaw = ($('ai-mcp-env')?.value || '').trim();
+    const enabled = Boolean($('ai-mcp-enabled')?.checked);
+    if (!name || !target) return;
+    const args = argsRaw ? argsRaw.split(/[\s,]+/).filter(Boolean) : [];
+    let env = {};
+    if (envRaw) {
+      try { env = JSON.parse(envRaw); }
+      catch (err) {
+        if (typeof notice === 'function') notice('ai-mcp-notice', `環境變數 JSON 格式錯誤：${err.message}`);
+        return;
+      }
+    }
+    try {
+      const res = await fetch(`${API}/api/mcp-servers/${encodeURIComponent(name)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transport, target, args, env, enabled }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      if (typeof notice === 'function') notice('ai-mcp-notice', `MCP 伺服器「${name}」已儲存`, 'ok');
+      await loadMcpServers();
+    } catch (err) {
+      if (typeof notice === 'function') notice('ai-mcp-notice', `儲存失敗：${err.message}`);
+    }
+  }
+
+  async function testMcpServer(name) {
+    if (typeof notice === 'function') notice('ai-mcp-notice', `正在測試「${name}」連線…`, 'ok');
+    try {
+      const res = await fetch(`${API}/api/mcp-servers/${encodeURIComponent(name)}/test`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || data.detail || '連線失敗');
+      if (typeof notice === 'function') notice('ai-mcp-notice', `「${name}」連線成功，共偵測到 ${data.tool_count || 0} 個工具`, 'ok');
+    } catch (err) {
+      if (typeof notice === 'function') notice('ai-mcp-notice', `「${name}」測試失敗：${err.message}`);
+    }
+  }
+
+  async function deleteMcpServer(name) {
+    try {
+      const res = await fetch(`${API}/api/mcp-servers/${encodeURIComponent(name)}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (typeof notice === 'function') notice('ai-mcp-notice', `已移除 MCP「${name}」`, 'ok');
+      await loadMcpServers();
+    } catch (err) {
+      if (typeof notice === 'function') notice('ai-mcp-notice', `刪除失敗：${err.message}`);
+    }
+  }
+
   const api = {
     go, tracking, explore, ask, toggleAgent, openJourney, planIdea,
     openCmd, closeCmd, quickTrackFlight, painlessAction,
     setOmniMode, submitOmniAsk, submitOmniFlight, submitOmniStay, submitOmniWatch,
     toggleWatchlistDrawer,
+    loadAssistantMemory, saveAssistantMemory, deleteAssistantMemory,
+    loadMcpServers, saveMcpServer, testMcpServer, deleteMcpServer,
     reloadHome: loadHome, reloadRadar: loadRadar,
   };
   window.Workbench = api;

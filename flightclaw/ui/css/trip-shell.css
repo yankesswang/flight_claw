@@ -382,18 +382,118 @@
 
 .itv.is-compact .itv-day { margin-bottom: 28px; }
 .itv.is-compact .itv-stop .itv-body {
-  display: block; min-height: 0; margin-bottom: 8px; padding: 10px 14px 10px 18px; gap: 0;
+  display: flex; align-items: flex-start; min-height: 0; margin-bottom: 8px; padding: 10px 14px 10px 14px; gap: 12px;
 }
-.itv.is-compact .itv-stop:not(.open) .itv-photo,
 .itv.is-compact .itv-stop:not(.open) .itv-detail { display: none; }
+.itv.is-compact .itv-stop:not(.open) .itv-photo {
+  flex: none; width: 76px; height: 58px; border-radius: 8px; overflow: hidden; margin: 2px 0 0;
+}
+.itv.is-compact .itv-stop:not(.open) .itv-photo img {
+  width: 100%; height: 100%; object-fit: cover; display: block;
+}
+.itv.is-compact .itv-stop:not(.open) .itv-photo .itv-credit { display: none; }
+.itv.is-compact .itv-stop.open .itv-body { display: block; }
 .itv.is-compact .itv-stop.open .itv-photo { display: block; max-width: 280px; margin-bottom: 10px; }
+.itv.is-compact .itv-stop .itv-text { flex: 1; min-width: 0; }
 .itv.is-compact .itv-sum {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "label chev" "name chev" "meta chev";
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "label chev" "name chev" "preview chev" "meta chev";
   cursor: pointer; min-height: 40px;
 }
 .itv.is-compact .itv-sum .itv-stop-label { grid-area: label; margin-bottom: 2px; }
 .itv.is-compact .itv-sum .itv-name { grid-area: name; margin-bottom: 2px; font-size: 16px; }
+.itv.is-compact .itv-sum .itv-preview {
+  grid-area: preview; font-size: 12.5px; color: var(--muted); line-height: 1.4;
+  display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden;
+  margin-bottom: 4px; text-align: left;
+}
+.itv-stop.open .itv-preview { display: none; }
 .itv.is-compact .itv-sum .itv-meta { grid-area: meta; margin-bottom: 0; }
+.itv-quick-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.itv-quick-alt { color: var(--blue); }
+
+/* 替代建議選擇器 modal */
+.itv-alt-list { display: flex; flex-direction: column; gap: 10px; max-height: 62vh; overflow-y: auto; padding-right: 4px; }
+.itv-alt-card {
+  display: flex; align-items: flex-start; gap: 12px; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--surface, #fff);
+}
+.itv-alt-img {
+  flex: none; width: 88px; height: 68px; border-radius: 8px; object-fit: cover; background: var(--faint);
+}
+.itv-alt-main { flex: 1; min-width: 0; }
+.itv-alt-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px; }
+.itv-alt-desc { margin: 4px 0; font-size: 13px; color: var(--text); line-height: 1.45; }
+.itv-alt-addr { font-size: 11.5px; color: var(--muted); }
+.itv-alt-pick, .itv-meal-choose { flex: none; align-self: center; }
+
+/* 餐廳選擇器（附照片、推薦餐點價錢、地點與文章／YT 出處） */
+.itv-meal-filters {
+  display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px;
+}
+.itv-meal-overview {
+  padding: 9px 12px; border-radius: 8px; background: var(--faint);
+  border-left: 3px solid var(--gold); font-size: 12px; line-height: 1.55; color: var(--text);
+}
+.itv-meal-rich { align-items: stretch; gap: 14px; padding: 12px; }
+.itv-meal-rich.is-hot { border-color: var(--gold); }
+.itv-meal-photo {
+  width: 112px; height: 92px; border-radius: 9px; object-fit: cover;
+  flex: none; background: var(--faint);
+}
+.itv-meal-dishes {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 5px 0 4px;
+}
+.itv-meal-label { font-size: 11px; font-weight: 650; color: var(--muted); }
+.itv-meal-dish-chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px;
+  border-radius: 6px; background: var(--faint); border: 1px solid var(--border);
+  font-size: 11.5px; color: var(--text);
+}
+.itv-meal-dish-chip b { color: var(--gold2); font-weight: 700; }
+.itv-tag.price {
+  border-color: var(--gold); color: var(--gold2); font-weight: 650;
+}
+.itv-meal-tip {
+  margin: 4px 0; font-size: 11.5px; color: var(--gold2); line-height: 1.45;
+}
+.itv-meal-links {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px;
+  font-size: 11.5px;
+}
+.itv-meal-links a { color: var(--blue); text-decoration: none; }
+.itv-meal-links a:hover { text-decoration: underline; }
+.itv-meal-src {
+  display: inline-flex; align-items: center; padding: 1px 7px;
+  border-radius: 5px; border: 1px solid var(--border2); font-size: 11px;
+  background: var(--bg);
+}
+.itv-meal-src.yt { border-color: rgba(220, 38, 38, 0.45); color: #ef4444; }
+.itv-meal-src.web { border-color: var(--border2); color: var(--blue); }
+@media (max-width: 600px) {
+  .itv-meal-rich { flex-direction: column; }
+  .itv-meal-photo { width: 100%; height: 150px; }
+  .itv-meal-choose { width: 100%; }
+}
+
+/* 用餐未選餐廳卡片內嵌「選餐廳建議」按鈕 + 住宿推薦區域切換按鈕 */
+.itv-meal-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.itv-meal-pick-btn { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.itin-stay-area-btn {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px;
+  border-radius: 999px; border: 1px solid var(--border); background: var(--surface, #fff);
+  color: var(--text); font-size: 13px; cursor: pointer; transition: all .15s ease;
+}
+.itin-stay-area-btn:hover { border-color: var(--blue); }
+.itin-stay-area-btn.active, .itin-stay-area-btn.recommended {
+  background: var(--blue); color: #fff; border-color: var(--blue);
+}
+.itin-stay-area-btn small { opacity: .8; font-size: 11.5px; }
+.itin-stay-card-top { display: flex; align-items: flex-start; gap: 12px; }
+.itin-stay-thumb { flex: none; width: 92px; height: 72px; border-radius: 8px; object-fit: cover; background: var(--faint); }
+.itin-stay-card-body { flex: 1; min-width: 0; }
+.itin-stay-sub { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+.itin-stay-price.unpriced span { font-size: 12px; color: var(--blue); font-weight: 600; }
 .itv.is-compact .itv-chev {
   grid-area: chev; display: grid; place-items: center; width: 32px; height: 32px; align-self: center;
   border-radius: 8px; color: var(--muted); transition: transform .2s ease-out, background .15s ease-out;

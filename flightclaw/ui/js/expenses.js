@@ -174,7 +174,113 @@ function expensesPanelHtml(data) {
               <div class="ex-amt">${exMoney(b.amount_twd)}</div>
             </div>`).join('')}
         </details>` : ''}
+    </section>
+    ${exShoppingPanelHtml(data.shopping)}`;
+}
+
+/* ---------- 伴手禮與購物清單（P1-6） ---------- */
+
+function exShoppingPanelHtml(shopping) {
+  const s = shopping || { items: [], summary: {} };
+  const items = s.items || [];
+  const sum = s.summary || {};
+  const bundles = sum.tax_free_bundles || [];
+  const reminders = sum.district_reminders || [];
+  const bag = sum.baggage || {};
+
+  const bundleHtml = bundles.length ? `
+    <div class="bk-d" style="margin:6px 0">
+      <b>日本 ¥5,000 免稅湊單：</b>
+      ${bundles.map(b => b.meets_threshold
+        ? `<span>${escapeHtml(b.group)} ¥${Number(b.bundle_jpy).toLocaleString()} ✓ 已達門檻（省約 ¥${Number(b.est_tax_saved_jpy).toLocaleString()}）</span>`
+        : `<span>${escapeHtml(b.group)} ¥${Number(b.bundle_jpy).toLocaleString()}（還差 ¥${Number(b.shortfall_jpy).toLocaleString()}）</span>`
+      ).join(' · ')}
+    </div>` : '';
+
+  const reminderHtml = reminders.length ? `
+    <div class="bk-d" style="margin:6px 0">
+      <b>順路商圈提醒：</b>${reminders.map(r => escapeHtml(r.message)).join('；')}
+    </div>` : '';
+
+  const bagHtml = bag.shopping_weight_kg ? `
+    <div class="bk-d ${bag.overweight ? 'warn' : ''}" style="margin:6px 0">
+      購物預估重量：<b>${bag.shopping_weight_kg} kg</b>
+      ${bag.warning ? ` · ${escapeHtml(bag.warning)}` : ''}
+    </div>` : '';
+
+  return `
+    <section class="ts-card" id="trip-shopping" style="margin-top:12px">
+      <div class="ts-card-head">
+        <h3>${icon('tag', { size: 16 })}必買伴手禮與購物清單</h3>
+        <span class="bk-d">${sum.bought_count || 0}/${sum.total_count || 0} 已買 · 預估 ${exMoney(sum.est_twd_total || 0)}</span>
+      </div>
+      <form class="ex-quick" id="ex-shop-quick" onsubmit="event.preventDefault();exShoppingAdd(this)">
+        <input name="title" placeholder="必買品項（例：白色戀人）" aria-label="必買品項" maxlength="80" required>
+        <input name="area_name" placeholder="商圈／店名（例：新宿）" aria-label="商圈或店名" maxlength="60">
+        <input name="est_jpy" type="number" min="0" step="100" placeholder="預估日幣 ¥" aria-label="預估日幣">
+        <input name="weight_kg" type="number" min="0" step="0.1" placeholder="重量 kg" aria-label="重量" style="width:76px">
+        <label style="font-size:12px;display:flex;align-items:center;gap:4px">
+          <input name="tax_free" type="checkbox" style="width:auto;min-height:0"> 免稅
+        </label>
+        <button class="btn btn-primary btn-sm" type="submit">${icon('plus', { size: 15 })}加入清單</button>
+      </form>
+      ${bundleHtml}
+      ${reminderHtml}
+      ${bagHtml}
+      ${items.length ? items.map(item => `
+        <div class="ex-row ${item.bought ? 'cancelled' : ''}">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+            <input type="checkbox" ${item.bought ? 'checked' : ''} style="width:auto;min-height:0"
+              onchange="exShoppingToggle(${item.id}, this.checked)">
+          </label>
+          <div class="ex-main">
+            <div class="ex-t">${escapeHtml(item.title)}
+              ${item.tax_free_eligible ? '<span class="bk-pill">免稅</span>' : ''}
+              ${item.recipient ? `<small>給 ${escapeHtml(item.recipient)}</small>` : ''}
+            </div>
+            <div class="bk-d">${[
+              item.area_name ? escapeHtml(item.area_name) : null,
+              item.store_name ? escapeHtml(item.store_name) : null,
+              item.est_jpy != null ? `¥${Number(item.est_jpy).toLocaleString()}` : null,
+              item.weight_kg != null ? `${item.weight_kg} kg` : null,
+            ].filter(Boolean).join(' · ')}</div>
+          </div>
+          <div class="ex-amt">${item.est_twd != null ? exMoney(item.est_twd) : '—'}</div>
+          <button type="button" class="btn btn-ghost btn-sm" aria-label="刪除購物項目"
+            onclick="exShoppingDelete(${item.id})">✕</button>
+        </div>`).join('')
+        : '<div class="ts-muted">還沒有購物清單。先記下伴手禮、區域與重量，自動幫你算免稅湊單與行李限重。</div>'}
     </section>`;
+}
+
+async function exShoppingAdd(form) {
+  const title = form.title.value.trim();
+  if (!title) { form.title.focus(); return; }
+  const area = form.area_name.value.trim() || null;
+  const estJpy = form.est_jpy.value ? Number(form.est_jpy.value) : null;
+  const weightKg = form.weight_kg.value ? Number(form.weight_kg.value) : null;
+  const taxFree = !!form.tax_free.checked;
+  try {
+    await bkSend('POST', `/api/trips/${encodeURIComponent(bkTripId())}/shopping`, {
+      title, area_name: area, est_jpy: estJpy, weight_kg: weightKg, tax_free_eligible: taxFree,
+    });
+    toast(`已加入購物清單：${title}`, 'success');
+    await openTrip(bkTripId());
+  } catch (e) { toast(`加入失敗：${e.message}`, 'error'); }
+}
+
+async function exShoppingToggle(itemId, bought) {
+  try {
+    await bkSend('PATCH', `/api/trips/shopping/${itemId}`, { bought: !!bought });
+    await openTrip(bkTripId());
+  } catch (e) { toast(`更新失敗：${e.message}`, 'error'); }
+}
+
+async function exShoppingDelete(itemId) {
+  try {
+    await bkSend('DELETE', `/api/trips/shopping/${itemId}`);
+    await openTrip(bkTripId());
+  } catch (e) { toast(`刪除失敗：${e.message}`, 'error'); }
 }
 
 /* ---------- 表單 ---------- */

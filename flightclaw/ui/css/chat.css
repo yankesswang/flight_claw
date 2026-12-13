@@ -230,3 +230,183 @@
       height: 100dvh; border-radius: 0; border: none;
     }
   }
+
+  /* ===== P0-8: Live SSE Tool-Step Progress Cards ===== */
+  .fc-stream-progress {
+    align-self: flex-start;
+    max-width: 90%;
+    background: var(--card);
+    border: 1px solid var(--border2);
+    border-radius: 10px;
+    padding: 8px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .fc-stream-status {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--text);
+    font-weight: 600;
+  }
+  .fc-stream-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--gold);
+    animation: fcBlink 1s infinite;
+    flex: 0 0 auto;
+  }
+  .fc-stream-steps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .fc-step-chip {
+    font-size: 10.5px;
+    padding: 2px 8px;
+    border-radius: 99px;
+    border: 1px solid var(--border);
+    background: var(--faint);
+    color: var(--muted);
+  }
+  .fc-step-chip.ok {
+    color: var(--green);
+    border-color: rgba(82, 196, 128, .35);
+  }
+  .fc-step-chip.bad {
+    color: var(--red);
+    border-color: var(--red);
+  }
+
+  /* ===== P0-4: Clickable _refs Verification Badges ===== */
+  .fc-refs a.fc-ref-badge {
+    max-width: 100%;
+    gap: 6px;
+  }
+  .fc-ref-src {
+    font-size: 10px;
+    font-weight: 700;
+    color: #1a1a10;
+    background: var(--gold);
+    border-radius: 4px;
+    padding: 1px 5px;
+    flex: 0 0 auto;
+  }
+  .fc-ref-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 210px;
+  }
+  .fc-ref-date {
+    font-size: 10px;
+    color: var(--muted);
+    flex: 0 0 auto;
+  }
+
+  /* ===== P0-10: Memory Quick-Access Drawer ===== */
+  .fc-mem-drawer {
+    border-bottom: 1px solid var(--border);
+    background: var(--card);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 250px;
+    overflow-y: auto;
+  }
+  .fc-mem-drawer[hidden] { display: none; }
+  .fc-mem-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--gold2);
+  }
+  .fc-mem-close {
+    background: none;
+    border: none;
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 15px;
+    line-height: 1;
+    padding: 2px 6px;
+  }
+  .fc-mem-body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 11.5px;
+  }
+  .fc-mem-hint {
+    color: var(--muted);
+    font-size: 11.5px;
+  }
+  .fc-mem-sec > span {
+    display: block;
+    font-size: 10.5px;
+    color: var(--muted);
+    margin-bottom: 3px;
+  }
+  .fc-mem-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 6px;
+    border-radius: 6px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    margin-bottom: 3px;
+  }
+  .fc-mem-row code {
+    font-size: 10.5px;
+    color: var(--gold2);
+    flex: 0 0 auto;
+  }
+  .fc-mem-row span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text);
+  }
+  .fc-mem-del {
+    background: none;
+    border: none;
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 11px;
+    padding: 0 4px;
+  }
+  .fc-mem-del:hover { color: var(--red); }
+  .fc-mem-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .fc-mem-form select,
+  .fc-mem-form input {
+    font-size: 11.5px;
+    padding: 5px 7px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+  }
+  .fc-mem-form select { flex: 0 0 auto; }
+  .fc-mem-form input { flex: 1 1 110px; min-width: 0; }
+  .fc-mem-form button {
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 5px 10px;
+    border-radius: 7px;
+    border: none;
+    cursor: pointer;
+    background: linear-gradient(135deg, var(--gold), var(--gold2));
+    color: #1a1a10;
+  }

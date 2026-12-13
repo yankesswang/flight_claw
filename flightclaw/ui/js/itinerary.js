@@ -17,6 +17,13 @@ let _itin = null;          // 目前這趟的行程
 let _itinTrip = null;      // trip id
 let _itinDrag = null;      // 正在拖的 item id
 let _itinStayAdvice = null; // 由目前行程座標算出的住宿區域
+let _itinResearch = null;  // 爬文＋YT 功課結果
+let _itinResearchHistory = []; // 這趟旅程歷史功課紀錄
+let _itinResearchFilterCat = 'all';
+let _itinResearchFilterSrc = 'all';
+let _itinResearchAdded = new Set();
+let _itinResearchOpen = false;
+let _itinResearchTimer = null;
 
 const ITIN_KIND_LABEL = {
   sight: '景點', food: '用餐', shop: '購物', activity: '體驗',
@@ -26,6 +33,40 @@ const ITIN_KIND_LABEL = {
 /* 一張餐廳卡片說「用餐」，另一張也說「用餐」—— 於是一天裡的午餐跟晚餐長得
    一模一樣，使用者只能自己去對時間。餐期的名字後端一直有回（`plan().meal_slots`），
    只是沒有人拿來用。 */
+function itinSafeHttpUrl(url) {
+  const raw = String(url == null ? '' : url).trim();
+  return /^https?:\/\//i.test(raw) ? raw : '';
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest?.('[data-itin-action]');
+    if (!el) return;
+    const act = el.dataset.itinAction;
+    if (act === 'agent-example') {
+      itinAgentExample(el.dataset.example || '');
+    } else if (act === 'add-place') {
+      itinAddPlace(el.dataset.placeId || '');
+    } else if (act === 'pick-meal') {
+      itinPickMeal(Number(el.dataset.dayIndex), el.dataset.slot || '', el.dataset.placeId || '', el);
+    } else if (act === 'pick-meal-name') {
+      itinPickMealByName(Number(el.dataset.dayIndex), el.dataset.slot || '', el.dataset.mealName || '', el);
+    } else if (act === 'tb-detail') {
+      itinTbDetail(el, el.dataset.url || '');
+    } else if (act === 'research-add') {
+      itinAddResearchedSpot(Number(el.dataset.spotIdx), el);
+    } else if (act === 'research-cat') {
+      _itinResearchFilterCat = el.dataset.cat || 'all';
+      itinRenderResearchResults();
+    } else if (act === 'research-src') {
+      _itinResearchFilterSrc = el.dataset.src || 'all';
+      itinRenderResearchResults();
+    } else if (act === 'research-history') {
+      itinSelectResearchHistory(el.dataset.cacheKey || '');
+    }
+  });
+}
+
 function itinMealLabel(slot) {
   if (!slot) return null;
   const meal = ((_itin && _itin.meal_slots) || []).find(m => m.slot === slot);
@@ -33,7 +74,13 @@ function itinMealLabel(slot) {
 }
 
 async function loadItinerary(tripId) {
-  if (_itinTrip !== tripId) _itinStayAdvice = null;
+  if (_itinTrip !== tripId) {
+    _itinStayAdvice = null;
+    _itinResearch = null;
+    _itinResearchHistory = [];
+    _itinResearchAdded = new Set();
+    _itinResearchOpen = false;
+  }
   _itinTrip = tripId;
   const box = document.getElementById('trip-itinerary');
   if (!box) return;
@@ -49,7 +96,6 @@ async function loadItinerary(tripId) {
   // 開一次分頁不該產生帳單，所以它可以無條件跟著載。
   if (typeof itmapLoad === 'function') await itmapLoad(tripId);
   renderItinerary();
-  itinLoadStayAdvice();
   // 有一次規劃正在跑的話，把進度接回畫面上（不 await —— 畫面先出來）。
   if (!_itinProgressTimer) itinResumeProgress();
 }
@@ -58,34 +104,35 @@ function renderItinerary() {
   const box = document.getElementById('trip-itinerary');
   if (!box || !_itin) return;
   const s = _itin.stats;
+  const missingMedia = _itin.days.some(d => (d.items || []).some(it => !it.photo_name || !it.summary));
 
   box.innerHTML = `
     <div class="panel">
-      <div class="panel-title-row itin-page-head">
-        <div>
-          <div class="itin-title-line">
-            <div class="panel-title">當地行程</div>
-            <span class="itin-summary">${s.day_count} 天 · ${s.item_count} 個景點</span>
-          </div>
-
-        </div>
+      <div class="plan-heading">
+        <h2>每日行程</h2>
+        <div class="plan-review"></div>
+        <button type="button" class="plan-toggle" aria-controls="trip-planning-tools" aria-expanded="false"
+          onclick="itinToggleSettings(this)">${icon('sliders',{size:16})} 規劃工具 ${icon('chevronDown',{size:15})}</button>
+      </div>
+      <div id="trip-planning-tools" hidden>
         <div class="itv-actions itin-toolbar">
           <button class="btn btn-primary btn-sm" type="button"
             data-itin-workbench="itin-generate-workbench" aria-expanded="false"
-            onclick="itinOpenWorkbench('itin-generate-workbench','itin-pref')">AI 排行程</button>
-          <button class="btn btn-ghost btn-sm" type="button"
-            onclick="itinMealOptions()">找高分餐廳</button>
-          <button class="btn btn-ghost btn-sm" type="button"
-            onclick="const d=document.querySelector('.itin-secondary-disclosure');if(d){d.open=true;itinLoadStayAdvice();d.scrollIntoView({behavior:'smooth',block:'start'});}">推薦住哪區</button>
+            onclick="itinOpenWorkbench('itin-generate-workbench','itin-pref')">${icon('sparkles',{size:16})} AI 規劃</button>
           <button class="btn btn-ghost btn-sm" type="button"
             data-itin-workbench="itin-search-workbench" aria-expanded="false"
-            onclick="itinOpenWorkbench('itin-search-workbench','itin-q')">新增地點</button>
-          <button class="btn btn-ghost btn-sm" type="button"
-            data-itin-workbench="itin-agent-workbench" aria-expanded="false"
-            onclick="itinOpenWorkbench('itin-agent-workbench','itin-agent-text')">請助理調整</button>
-          <details class="itin-more" ontoggle="itinToggleMore(this)">
-            <summary class="btn btn-ghost btn-sm">更多</summary>
-            <div class="itin-more-menu">
+            onclick="itinOpenWorkbench('itin-search-workbench','itin-q')">${icon('mapPin',{size:16})} 找地點／餐廳</button>
+          <button class="btn btn-ghost btn-sm" type="button" data-itin-workbench="itin-stay-disclosure"
+            aria-controls="itin-stay-disclosure" aria-expanded="false"
+            onclick="itinOpenWorkbench('itin-stay-disclosure')">${icon('hotel',{size:16})} 找住宿</button>
+          <details class="itin-more">
+            <summary class="btn btn-ghost btn-sm" aria-label="更多行程工具" title="更多行程工具">${icon('more',{size:19})}</summary>
+            <div class="itin-more-menu" onclick="if(event.target.closest('button')) this.closest('details').open=false">
+              <button type="button"
+                data-itin-workbench="itin-agent-workbench" aria-expanded="false"
+                onclick="itinOpenWorkbench('itin-agent-workbench','itin-agent-text')">請助理調整</button>
+              <button type="button" onclick="itinMealOptions()">找高分餐廳</button>
+              ${missingMedia ? `<button type="button" onclick="itinEnrichMedia()" title="用免費維基百科補上缺少的景點實景圖與中文介紹">補景點照片</button>` : ''}
               <button type="button" onclick="window.print()">列印行程</button>
               <button type="button" onclick="itinConfirmScheduleAll()">重新安排全部順序</button>
               <button type="button" onclick="itinConfirmRebuildDays()">同步旅程天數</button>
@@ -109,12 +156,10 @@ function renderItinerary() {
         <div id="itin-operation-result" class="itin-operation-result"></div>
       </details>
 
-      <details class="itin-secondary-disclosure">
-        <summary>住宿區域建議</summary>
-        <div id="itin-stay-fit" class="itin-stay-fit" aria-live="polite">
-          ${_itinStayAdvice ? itinStayAdviceHtml(_itinStayAdvice)
-            : '<div class="itin-stay-fit-loading"><span class="spinner"></span> 正在分析適合住宿的區域…</div>'}
-        </div>
+      <details class="itin-workbench" id="itin-stay-disclosure"
+        ontoggle="itinSyncWorkbenchButtons(); if(this.open && !this.dataset.loaded) itinLoadStayAdvice()">
+        <summary><strong>住宿推薦</strong>${icon('x',{size:18})}</summary>
+        <div id="itin-stay-fit" class="itin-stay-fit" aria-live="polite"></div>
       </details>
 
       ${_itin.candidates.length ? `
@@ -129,7 +174,14 @@ function renderItinerary() {
       ${itineraryViewHtml(_itin)}
     </div>`;
 
+  const tools = box.querySelector('#trip-planning-tools');
+  const audit = box.querySelector('.itv-audit');
+  if (audit) box.querySelector('.plan-review').append(audit);
+  const extras = box.querySelector('.route-extras');
+  if (extras) tools.append(extras);
   itinSyncWorkbenchButtons();
+  if (_itinResearch) itinRenderResearchResults();
+  if (_itinResearchHistory.length) itinRenderResearchHistory();
   itinBindDrag();
   if (typeof itvBindActiveDay === 'function') itvBindActiveDay();
   // 每一次 render 都會把地圖的 DOM 換掉，所以每一次都要重掛（舊的實例在
@@ -152,6 +204,8 @@ function itinOpenWorkbench(id, focusId) {
   });
   document.querySelectorAll('.itin-more[open]').forEach(menu => { menu.open = false; });
   target.open = true;
+  const toggle = document.querySelector('.plan-toggle[aria-expanded="true"]');
+  if (toggle) itinToggleSettings(toggle);
   itinSyncWorkbenchButtons();
   target.scrollIntoView({
     behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
@@ -160,54 +214,52 @@ function itinOpenWorkbench(id, focusId) {
   if (focusId) setTimeout(() => document.getElementById(focusId)?.focus(), 180);
 }
 
-function itinToggleMore(menu) {
-  if (!menu.open) return;
-  document.querySelectorAll('.itin-workbench[open]').forEach(panel => { panel.open = false; });
-  itinSyncWorkbenchButtons();
-}
-
 function itinOperationBox() {
   itinOpenWorkbench('itin-operation-workbench');
   return document.getElementById('itin-operation-result');
 }
 
+let _itinStaySelectedAreaId = null;
+let _itinStayLastResults = [];
+
 async function itinLoadStayAdvice() {
   const host = document.getElementById('itin-stay-fit');
   if (!host || !_itinTrip) return;
+  const panel = host.closest('details');
+  panel.dataset.loaded = '1';
+  host.innerHTML = '<div class="itin-stay-fit-loading"><span class="spinner"></span> 分析行程中…</div>';
   try {
     const res = await fetch(`${API}/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/stay-areas`);
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || res.statusText);
+    if (!host.isConnected) return;
+    if (!data.recommended_area) throw new Error('請先加入有位置的景點。');
     _itinStayAdvice = data;
+    _itinStaySelectedAreaId = data.recommended_area?.id || null;
     host.innerHTML = itinStayAdviceHtml(data);
+    if (panel.open) itinFindRecommendedStays(_itinStaySelectedAreaId);
+    else delete panel.dataset.loaded;
   } catch (e) {
+    delete panel.dataset.loaded;
     host.innerHTML = `<div class="itin-stay-fit-empty">${escapeHtml(e.message)}</div>`;
   }
 }
 
 function itinStayAdviceHtml(data) {
   const best = data.recommended_area;
-  const alternatives = (data.areas || []).slice(1, 3);
-  const confidence = { high: '依據完整', medium: '方向可參考', low: '景點資料較少' }[
-    data.confidence] || '方向可參考';
-  return `<section aria-labelledby="itin-stay-fit-title">
-    <div class="itin-stay-fit-head">
-      <div>
-        <div class="itin-stay-kicker">STAY FIT</div>
-        <h3 id="itin-stay-fit-title">依這份行程，優先住 ${escapeHtml(best.name)}</h3>
-        <p>${escapeHtml(best.reasons[0])}；${escapeHtml(best.reasons[1])}。</p>
-      </div>
-      <span class="itin-stay-confidence">${escapeHtml(confidence)}</span>
+  const activeId = _itinStaySelectedAreaId || best.id;
+  const allAreas = [best, ...(data.areas || []).filter(a => a.id !== best.id)].slice(0, 5);
+  return `<section aria-label="住宿區域與景點平均距離">
+    <div class="stay-controls">
+      <label>${icon('mapPin',{size:18})}
+        <select aria-label="住宿區域與景點平均距離" onchange="itinFindRecommendedStays(this.value)">
+          ${allAreas.map(area => `<option value="${escapeHtml(area.id).replaceAll('"','&quot;')}" ${area.id === activeId ? 'selected' : ''}>${escapeHtml(area.name)}${area.id === best.id ? '（首選）' : ''}${area.average_distance_km != null ? ` · ${area.average_distance_km} km` : ''}</option>`).join('')}
+        </select>
+      </label>
+      <button type="button" class="btn btn-ghost" aria-controls="stay-filters" aria-expanded="false"
+        onclick="itinToggleSettings(this)">${icon('sliders',{size:16})} 篩選</button>
     </div>
-    <div class="itin-stay-areas">
-      <span class="recommended"><b>首選</b>${escapeHtml(best.name)} · ${escapeHtml(best.hub_station || '')}</span>
-      ${alternatives.map((area, index) => `<span><b>備選 ${index + 1}</b>${escapeHtml(area.name)}</span>`).join('')}
-    </div>
-    <div class="itin-stay-evidence">
-      根據 ${data.evidence.city_days} 個市區日、${data.evidence.points} 個有座標地點；
-      ${data.evidence.excursion_days_excluded} 個遠程日已排除，避免把住宿中心拉到外縣市。
-      距離是地理比較，不是大眾運輸時間。
-    </div>
+    <div id="stay-filters" hidden>
     <div class="itin-stay-search-row">
       <label>每晚預算
         <input id="itin-stay-budget" type="number" min="0" step="100" inputmode="numeric"
@@ -218,21 +270,32 @@ function itinStayAdviceHtml(data) {
           inputmode="decimal" placeholder="不限">
       </label>
       <button id="itin-stay-search-btn" type="button" class="btn btn-primary btn-sm"
-        onclick="itinFindRecommendedStays()">搜尋這區住宿</button>
+        onclick="itinFindRecommendedStays()">套用</button>
     </div>
+    </div>
+    <details class="stay-basis">
+      <summary>推薦依據</summary>
+      <p>${escapeHtml(best.name)} · ${escapeHtml((best.reasons || []).join('。'))}</p>
+      <p>${data.evidence?.city_days || 0} 個市區日，${data.evidence?.points || 0} 個地點，排除 ${data.evidence?.excursion_days_excluded || 0} 個遠程日。</p>
+    </details>
     <div id="itin-stay-results"></div>
   </section>`;
 }
 
-async function itinFindRecommendedStays() {
+async function itinFindRecommendedStays(areaId = null) {
   if (!_itinStayAdvice || !_itinTrip) return;
+  if (areaId) _itinStaySelectedAreaId = areaId;
+  const activeAreaId = _itinStaySelectedAreaId || _itinStayAdvice.recommended_area?.id || null;
   const host = document.getElementById('itin-stay-results');
+  if (!host) return;
+  const request = Symbol();
+  host.currentSearch = request;
   const button = document.getElementById('itin-stay-search-btn');
   const budget = Number(document.getElementById('itin-stay-budget')?.value || 0);
   const rating = Number(document.getElementById('itin-stay-rating')?.value || 0);
   if (host) {
     host.setAttribute('aria-busy', 'true');
-    host.innerHTML = '<div class="itin-stay-searching"><span class="spinner"></span> 正在查住宿與房價…</div>';
+    host.innerHTML = '<div class="itin-stay-searching"><span class="spinner"></span> 正在尋找這區車站周邊飯店…</div>';
   }
   if (button) button.disabled = true;
   try {
@@ -240,24 +303,24 @@ async function itinFindRecommendedStays() {
       `${API}/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/stay-recommendations`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          budget_nightly: budget || null, min_rating: rating || null, limit: 5,
+          area_id: activeAreaId,
+          budget_nightly: budget || null, min_rating: rating || null, limit: 6,
         }),
       });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail?.error || data.detail || res.statusText);
-    if (host) host.innerHTML = itinRecommendedStayResultsHtml(data);
+    if (host.isConnected && host.currentSearch === request) host.innerHTML = itinRecommendedStayResultsHtml(data);
   } catch (e) {
-    if (host) host.innerHTML = `<div class="itin-stay-fit-error">查詢失敗：${escapeHtml(e.message)}</div>`;
+    if (host.currentSearch === request) host.innerHTML = `<div class="itin-stay-fit-error">查詢失敗：${escapeHtml(e.message)}</div>`;
   } finally {
-    if (host) host.setAttribute('aria-busy', 'false');
-    if (button) button.disabled = false;
+    if (host.currentSearch === request) {
+      host.setAttribute('aria-busy', 'false');
+      if (button) button.disabled = false;
+    }
   }
 }
 
 function itinStayCompareTableHtml(results, nights) {
-  // 卡片一次只看得到一間；使用者要的是「差異」，也就是好幾間攤開來同時比。
-  // 表格只放看得到就能比較的硬指標，卡片底下的 reasons（為什麼推薦）留在
-  // 卡片裡——兩者不重複，一個負責「怎麼選」，一個負責「為什麼」。
   const rows = results.map(entry => {
     const p = entry.property || {}, q = entry.quote || {};
     const nightly = Number(q.price_twd != null ? q.price_twd : q.price) || 0;
@@ -287,31 +350,86 @@ function itinRecommendedStayResultsHtml(data) {
   const search = data.search || {};
   const nights = search.nights || data.analysis?.nights || 1;
   const results = search.results || [];
-  const cards = results.map(entry => {
-    const p = entry.property || {}, q = entry.quote || {};
+  _itinStayLastResults = results;
+  const areaObj = data.selected_area || search.area || data.analysis?.recommended_area || {};
+  const isUnpriced = search.source === 'osm_free' || results.every(r => (r.quote || {}).unpriced);
+
+  const cards = results.map((entry, idx) => {
+    const p = entry.property || {}, q = entry.quote || {}, b = entry.brand || null;
+    const links = entry.booking_links || {};
     const nightly = Number(q.price_twd != null ? q.price_twd : q.price) || 0;
     const total = Number(q.total_twd) || nightly * nights;
-    return `<article class="itin-stay-card">
-      <div class="itin-stay-card-main">
-        <div><b>${escapeHtml(p.name || '住宿')}</b>
-          <span>${escapeHtml(p.area_name || search.city_name || '')}${p.walk_min ? ` · 車站步行約 ${p.walk_min} 分` : ''}</span></div>
-        <div class="itin-stay-price">${fmt(nightly)}<span>/晚</span></div>
+    const photoUrl = p.photo_name && typeof itvPhotoUrl === 'function' ? itvPhotoUrl(p.photo_name, 320) : '';
+    const linkBtns = [
+      links.booking ? `<a class="btn btn-ghost btn-sm" href="${escapeHtml(links.booking)}" target="_blank" rel="noopener noreferrer">Booking 比價 ↗</a>` : '',
+      links.google_hotels ? `<a class="btn btn-ghost btn-sm" href="${escapeHtml(links.google_hotels)}" target="_blank" rel="noopener noreferrer">Google 飯店 ↗</a>` : '',
+      links.agoda ? `<a class="btn btn-ghost btn-sm" href="${escapeHtml(links.agoda)}" target="_blank" rel="noopener noreferrer">Agoda ↗</a>` : '',
+    ].filter(Boolean).join('');
+
+    return `<article class="stay-choice">
+      <div class="stay-line">
+        <div class="stay-image">${icon('hotel',{size:24})}
+          ${photoUrl ? `<img src="${escapeHtml(photoUrl)}" alt="" loading="lazy" onerror="this.remove()">` : ''}
+        </div>
+        <div>
+          <h4>${escapeHtml(p.name || '住宿')}</h4>
+          <small>${escapeHtml([b?.tier_label, p.walk_min ? `車站步行 ${p.walk_min} 分` : p.area_name].filter(Boolean).join(' · '))}</small>
+          ${!q.unpriced && nightly > 0 ? `<strong>${fmt(nightly)} / 晚 <small>${nights} 晚 ${fmt(total)}</small></strong>` : ''}
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="itinSelectTripStay(${idx}, this)">選用住宿</button>
       </div>
-      <div class="itin-stay-total">${nights} 晚約 ${fmt(total)}</div>
-      <ul>${(entry.reasons || []).map(reason => `<li>${escapeHtml(reason)}</li>`).join('')}</ul>
-      <div class="itin-stay-card-actions">
-        <button type="button" class="btn btn-ghost btn-sm"
-          data-property-id="${escapeHtml(p.id || '')}" onclick="itinTrackRecommendedStay(this)">＋ 追蹤這間</button>
-        ${typeof openStayContent === 'function' ? `<button type="button" class="btn btn-ghost btn-sm"
-          data-property-id="${escapeHtml(p.id || '')}" onclick="openStayContent(this.dataset.propertyId)">介紹＆評語</button>` : ''}
-      </div>
+      <details class="stay-links">
+        <summary>詳情與比價</summary>
+        ${(entry.reasons || []).map(reason => `<p>${escapeHtml(reason)}</p>`).join('')}
+        <div class="itin-stay-card-actions">
+            ${linkBtns}
+            ${!q.unpriced ? `<button type="button" class="btn btn-ghost btn-sm"
+              data-property-id="${escapeHtml(p.id || '')}" onclick="itinTrackRecommendedStay(this)">＋ 追蹤這間</button>` : ''}
+            ${!q.unpriced && typeof openStayContent === 'function' ? `<button type="button" class="btn btn-ghost btn-sm"
+              data-property-id="${escapeHtml(p.id || '')}" onclick="openStayContent(this.dataset.propertyId)">介紹＆評語</button>` : ''}
+        </div>
+      </details>
     </article>`;
   }).join('');
+
   return cards
-    ? `<div class="itin-stay-results-head">${escapeHtml(search.city_name || '')} · ${escapeHtml(data.analysis.recommended_area.name)}，找到 ${results.length} 間</div>
-       ${itinStayCompareTableHtml(results, nights)}
-       <div class="itin-stay-cards">${cards}</div>`
-    : '<div class="itin-stay-fit-empty">這個區域目前沒有符合條件的住宿；可放寬預算或評分再查一次。</div>';
+    ? `<div class="stay-count">${escapeHtml(areaObj.name || search.city_name || '')} · ${results.length} 間${isUnpriced ? '，房價請至訂房網確認' : ''}</div>
+       ${search.note ? `<details class="stay-basis"><summary>房價說明</summary><p>${escapeHtml(search.note)}</p></details>` : ''}
+       ${!isUnpriced ? `<details class="stay-basis"><summary>比較房價</summary>${itinStayCompareTableHtml(results, nights)}</details>` : ''}
+       ${cards}`
+    : '<div class="itin-stay-fit-empty">這個區域目前沒有找到飯店選項；請切換區域再試。</div>';
+}
+
+async function itinSelectTripStay(index, btn) {
+  const entry = _itinStayLastResults[index];
+  if (!entry || !_itinStayAdvice || !_itinTrip) return;
+  const p = entry.property || {}, q = entry.quote || {};
+  if (btn) { btn.disabled = true; btn.textContent = '套用中…'; }
+  try {
+    const res = await planPost(`/api/trips/${encodeURIComponent(_itinTrip)}/stays`, {
+      name: p.name || '住宿',
+      checkin_date: _itinStayAdvice.checkin,
+      checkout_date: _itinStayAdvice.checkout,
+      address: p.address || null,
+      lat: p.lat != null ? p.lat : null,
+      lon: p.lon != null ? p.lon : null,
+      place_id: p.id || null,
+      price_twd: q.total_twd || null,
+      notes: (entry.reasons || []).slice(0, 2).join('；') || null,
+    });
+    if (res && res.anchors_changed && res.anchors_changed.length) {
+      await planPost(`/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/schedule`, {});
+    }
+    toast(`已將「${p.name}」設為這趟住宿並更新每日起訖飯店`, 'success');
+    if (typeof loadTripDetail === 'function') {
+      await loadTripDetail(_itinTrip);
+    } else {
+      await loadItinerary(_itinTrip);
+    }
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = '選用住宿'; }
+    toast(`設定住宿失敗：${e.message}`, 'error');
+  }
 }
 
 async function itinTrackRecommendedStay(button) {
@@ -453,8 +571,10 @@ async function itinAddItemModal(dayIndex) {
       <label>地點名稱<input id="itin-manual-name" placeholder="Google 搜不到的地方也能加"></label>
       <div class="itin-edit-grid">
         <label>類型<select id="itin-manual-kind">${kinds}</select></label>
-        <label>座標（可留空）<input id="itin-manual-ll" placeholder="緯度,經度，例：35.0036,135.7786"></label>
+        <label>停留分鐘<input id="itin-manual-dwell" type="number" min="5" max="480" placeholder="預設"></label>
       </div>
+      <label>座標（可留空）<input id="itin-manual-ll" placeholder="緯度,經度，例：35.0036,135.7786"></label>
+      <label>備註<input id="itin-manual-note" placeholder="例：朋友聚餐、私人行程"></label>
       <div style="font-size:11px;color:var(--muted)">
         有座標才排得進路線；先不填也能加，之後用「編輯」補上。用名字找地點、
         自動帶座標與照片，用上面的搜尋框更快。</div>
@@ -463,7 +583,9 @@ async function itinAddItemModal(dayIndex) {
     onConfirm: () => closeModal({
       name: document.getElementById('itin-manual-name').value.trim(),
       kind: document.getElementById('itin-manual-kind').value,
+      dwell_min: Number(document.getElementById('itin-manual-dwell').value) || null,
       ll: document.getElementById('itin-manual-ll').value.trim(),
+      note: document.getElementById('itin-manual-note').value.trim() || null,
     }),
   });
   if (!result || !result.name) return;
@@ -479,9 +601,9 @@ async function itinAddItemModal(dayIndex) {
     }
   }
   try {
-    await planPost(`/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/items`,
-      { name: result.name, kind: result.kind, day_index: dayIndex, lat, lon });
-    await itinRecalc(dayIndex);
+    await planPost(`/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/items/custom`,
+      { name: result.name, kind: result.kind, day_index: dayIndex,
+        dwell_min: result.dwell_min, note: result.note, lat, lon });
   } catch (e) {
     notice('itin-notice', e.message);
   }
@@ -620,6 +742,10 @@ async function itinEditDay(dayIndex) {
         <label>旅行步調<select id="itin-day-pace">${paces}</select></label>
       </div>
       <label>這天的備註<textarea id="itin-day-note" rows="3" placeholder="例：上午有預約，午後放慢步調">${escapeHtml(day.note || '')}</textarea></label>
+      <div style="margin-top:6px">
+        <button type="button" class="btn btn-ghost btn-sm"
+          onclick="closeModal(null);itinRegenerateDayPreview(${dayIndex})">AI 重新規劃這一天（先預覽）</button>
+      </div>
     </div>`,
     confirmLabel: '套用並重算',
     onConfirm: () => closeModal({
@@ -667,7 +793,7 @@ function itinAgentBoxHtml() {
         <button class="btn btn-primary btn-sm" onclick="itinAskAgent()">送出調整</button>
       </div>
       <div class="itin-agent-examples" aria-label="常用調整範例">${examples.map(text =>
-        `<button type="button" onclick="itinAgentExample('${text}')">${text}</button>`).join('')}</div>
+        `<button type="button" data-itin-action="agent-example" data-example="${escapeHtml(text)}">${escapeHtml(text)}</button>`).join('')}</div>
     </div>
   </details>`;
 }
@@ -788,57 +914,134 @@ async function itinRebuildDays() {
    擋掉公休日的前提。 */
 
 function itinSearchBoxHtml() {
+  const dest = (_itin?.trip?.city_name || _itin?.trip?.destination_label || _itin?.trip?.destination || '').trim();
+  const placeholder = dest
+    ? `搜尋餐廳或好玩的地方，例：${dest}必吃拉麵、隱藏咖啡廳（留空直接搜熱門攻略與 YT 推薦）`
+    : '搜尋景點或餐廳，例如：大阪城、難波拉麵（預設同步爬網路文章與 YT 推薦）';
+  const openAttr = _itinResearchOpen ? ' open' : '';
   return `
-    <details class="itin-workbench" id="itin-search-workbench"
-        ontoggle="itinSyncWorkbenchButtons()">
-      <summary><strong>新增地點</strong><span>收起</span></summary>
-      <div class="itin-add">
-        <input class="name" id="itin-q" aria-label="搜尋地點"
-          placeholder="搜尋景點或餐廳，例如：大阪城、難波拉麵"
-          onkeydown="if(event.key==='Enter')itinSearch()">
-        <select id="itin-q-day" aria-label="加入哪一天">
-          <option value="">先放入候選清單</option>
-          ${_itin.days.map(d => `<option value="${d.day_index}">加入 Day ${d.day_index}</option>`).join('')}
-        </select>
-        <button class="btn btn-primary btn-sm" onclick="itinSearch()">搜尋</button>
-        <div id="itin-results" style="flex:1 1 100%"></div>
+    <details class="itin-workbench" id="itin-search-workbench"${openAttr}
+        ontoggle="_itinResearchOpen=this.open;itinSyncWorkbenchButtons();if(this.open&&!_itinResearchHistory.length)itinLoadResearchHistory();">
+      <summary><strong>找地點／餐廳</strong><span>預設同步爬網路攻略與 YouTube 推薦，附照片、必點餐點、價位與出處</span></summary>
+      <div class="itin-res-body">
+        <div class="itin-res-form">
+          <div class="itin-res-input-row">
+            <input class="itin-res-q" id="itin-q" aria-label="搜尋地點或餐廳"
+              placeholder="${escapeHtml(placeholder)}"
+              onkeydown="if(event.key==='Enter')itinSearch(false)">
+            <select id="itin-q-day" aria-label="加入哪一天">
+              <option value="">先放入待安排候選</option>
+              ${(_itin.days || []).map(d => {
+                const area = d.area && d.area.name ? `（${d.area.name}）` : '';
+                return `<option value="${d.day_index}">加入 Day ${d.day_index}${escapeHtml(area)}</option>`;
+              }).join('')}
+            </select>
+            <button type="button" class="btn btn-primary btn-sm" id="itin-res-go" onclick="itinSearch(false)">${icon('search',{size:15})} 搜尋</button>
+          </div>
+          <div class="itin-res-controls">
+            <div class="itin-res-cats" role="radiogroup" aria-label="類型篩選">
+              ${ITIN_RESEARCH_CATS.map((c, idx) => `
+                <label class="itin-res-cat-pill">
+                  <input type="radio" name="itin-res-cat" value="${c.key}" ${idx === 0 ? 'checked' : ''}>
+                  <span>${escapeHtml(c.label)}</span>
+                </label>`).join('')}
+            </div>
+          </div>
+        </div>
+        <div id="itin-research-history" class="itin-res-history"></div>
+        <div id="itin-research-status" aria-live="polite"></div>
+        <div id="itin-results"></div>
+        <div id="itin-research-results"></div>
       </div>
     </details>`;
 }
 
-async function itinSearch() {
-  const query = (document.getElementById('itin-q').value || '').trim();
-  if (!query) return;
-  const box = document.getElementById('itin-results');
-  box.innerHTML = '<div class="plan-empty"><span class="spinner"></span> 搜尋中…</div>';
-  let result;
+async function itinSearch(refresh = false) {
+  if (!_itinTrip) return;
+  const query = (document.getElementById('itin-q')?.value || '').trim();
+  const cat = document.querySelector('input[name="itin-res-cat"]:checked')?.value || 'all';
+  const dayVal = document.getElementById('itin-q-day')?.value || '';
+  const dayIndex = dayVal ? Number(dayVal) : null;
+  const mapBox = document.getElementById('itin-results');
+  const statusEl = document.getElementById('itin-research-status');
+  const researchBox = document.getElementById('itin-research-results');
+  const goBtn = document.getElementById('itin-res-go');
+
+  if (goBtn) goBtn.disabled = true;
+  if (mapBox) mapBox.innerHTML = '';
+  if (statusEl) {
+    statusEl.innerHTML = '<div class="itin-res-loading"><span class="spinner"></span> 正在同步查詢地圖與爬取網路攻略文章、YouTube 旅遊影片（附照片、推薦餐點、價位與出處）…</div>';
+  }
+  if (researchBox && !refresh) researchBox.innerHTML = '';
+
+  // 1. 有輸入具體名稱時，先平行查地圖直接比對（秒回，方便已知店名者直接加入）
+  const mapPromise = query
+    ? planPost(`/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/search-places`, { query, limit: 4 })
+        .then(result => {
+          if (!mapBox || !(result?.places || []).length) return;
+          const dest = (_itin?.trip?.city_name || _itin?.trip?.destination || '').trim();
+          mapBox.innerHTML = `
+            <div class="itin-res-map-block">
+              <div class="itin-res-kicker">地圖直接比對結果</div>
+              <div class="itin-res-map-list">
+                ${result.places.map(p => {
+                  const photoUrl = p.photo && p.photo.name && typeof itvPhotoUrl === 'function'
+                    ? itvPhotoUrl(p.photo.name, 240)
+                    : `https://tse2.mm.bing.net/th?q=${encodeURIComponent(`${dest} ${p.name || ''}`.trim())}&w=240&h=180&c=7&rs=1&p=0`;
+                  const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${dest} ${p.name || ''}`.trim())}`;
+                  return `
+                    <div class="itin-res-map-row">
+                      <img class="itin-res-map-thumb" src="${escapeHtml(photoUrl)}" alt="${escapeHtml(p.name || '')}" loading="lazy" onerror="this.remove()">
+                      <div class="itin-res-map-info">
+                        <div class="itin-res-map-name">
+                          <b>${escapeHtml(p.name)}</b>
+                          ${p.primary_type ? `<span class="itin-res-area-tag">${escapeHtml(p.primary_type)}</span>` : ''}
+                          ${p.rating ? `<span class="itin-res-rating">★ ${p.rating}${p.review_count ? ` (${p.review_count})` : ''}</span>` : ''}
+                        </div>
+                        ${p.summary ? `<div class="itin-res-map-sub">${escapeHtml(p.summary)}</div>` : ''}
+                        <div class="itin-res-map-addr">
+                          ${escapeHtml(p.address || '')}
+                          <a href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener noreferrer">Google 地圖 ↗</a>
+                        </div>
+                      </div>
+                      <button type="button" class="btn btn-track btn-sm"
+                        data-itin-action="add-place" data-place-id="${escapeHtml(p.place_id)}">加入</button>
+                    </div>`;
+                }).join('')}
+              </div>
+              ${result.name_note ? `<div class="notice error">${escapeHtml(result.name_note)}</div>` : ''}
+            </div>`;
+        })
+        .catch(() => {})
+    : Promise.resolve();
+
+  // 2. 預設同步爬網路攻略文章與 YouTube 推薦清單
+  itinStartResearchProgress();
   try {
-    result = await planPost(
-      `/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/search-places`,
-      { query, limit: 5 });
+    const [_, res] = await Promise.all([
+      mapPromise,
+      planPost(`/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/research`, {
+        query,
+        category: cat,
+        sources: ['web', 'youtube'],
+        day_index: dayIndex,
+        refresh: !!refresh,
+      }),
+    ]);
+    _itinResearch = res;
+    _itinResearchFilterCat = 'all';
+    _itinResearchFilterSrc = 'all';
+    if (statusEl) statusEl.innerHTML = '';
+    itinRenderResearchResults();
+    itinLoadResearchHistory();
   } catch (e) {
-    box.innerHTML = `<div class="notice error">${escapeHtml(e.message)}</div>`;
-    return;
+    if (statusEl) {
+      statusEl.innerHTML = `<div class="notice error">爬文彙整失敗：${escapeHtml(e.message)}</div>`;
+    }
+  } finally {
+    itinStopResearchProgress();
+    if (goBtn) goBtn.disabled = false;
   }
-  if (!result.places.length) {
-    box.innerHTML = '<div class="plan-empty">查無這個地點。換個講法，或把區域寫進去。</div>';
-    return;
-  }
-  box.innerHTML = result.places.map(p => `
-    <div class="itin-over-row" style="gap:10px">
-      ${p.photo && p.photo.name
-        ? `<img src="${API}/api/maps/photo?name=${encodeURIComponent(p.photo.name)}&max_width=160"
-               style="width:52px;height:40px;object-fit:cover;border-radius:4px" loading="lazy"
-               onerror="this.remove()">` : ''}
-      <span style="flex:1">
-        <b>${escapeHtml(p.name)}</b>
-        ${p.rating ? `<span style="color:var(--gold2)"> ★${p.rating}</span>` : ''}
-        <div class="why">${escapeHtml(p.address || '')}</div>
-      </span>
-      <button class="btn btn-track btn-sm"
-              onclick="itinAddPlace('${escapeHtml(p.place_id)}')">加入</button>
-    </div>`).join('')
-    + (result.name_note ? `<div class="notice error">${escapeHtml(result.name_note)}</div>` : '');
 }
 
 async function itinAddPlace(placeId) {
@@ -858,41 +1061,39 @@ async function itinAddPlace(placeId) {
    AI 決定去哪，程式決定怎麼走。空的天數才會被填 —— 手排過的東西不會被一鍵蓋掉，
    除非明確勾了覆蓋。 */
 
+function itinToggleSettings(button) {
+  const settings = document.getElementById(button.getAttribute('aria-controls'));
+  settings.hidden = !settings.hidden;
+  button.setAttribute('aria-expanded', String(!settings.hidden));
+}
+
 function itinGenerateBoxHtml() {
   const empty = _itin.days.filter(d => !d.items.length && !d.overflow.length).length;
   const open = (_itin.stats?.item_count || 0) === 0 ? ' open' : '';
   return `
     <details class="itin-workbench" id="itin-generate-workbench"${open}
         ontoggle="itinSyncWorkbenchButtons()">
-      <summary><strong>用偏好規劃行程</strong><span>收起</span></summary>
-      <div class="itin-add itin-generate-form">
-        <input class="name" id="itin-pref" style="flex:1 1 100%"
-               aria-label="行程偏好"
-               placeholder="例如：喜歡古蹟和老街、帶小孩不要走太多、想吃在地小吃"
-               onkeydown="if(event.key==='Enter')itinGenerate()">
-        <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px"
-               title="每天排幾個點預設是算出來的：時間窗扣掉來回車程與吃飯，再除以平均停留。
-出遠門的那天自己會排得比較少。填了數字就照你的數字排。">
-          每天 <input id="itin-ppd" type="number" min="1" max="8" placeholder="自動"
-                     style="width:56px;padding:4px;background:var(--bg);color:var(--text);
-                            border:1px solid var(--border);border-radius:4px"> 個點
-        </label>
-        <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px">
-          節奏 <select id="itin-pace"
-                     style="padding:4px;background:var(--bg);color:var(--text);
-                            border:1px solid var(--border);border-radius:4px">
+      <summary><strong>${icon('sparkles', {size:18})} 想怎麼玩？</strong>${icon('chevronDown',{size:18})}</summary>
+      <div class="itin-generate-form">
+        <textarea id="itin-pref" rows="2" aria-label="行程偏好"
+          placeholder="老街、咖啡店、少走路…"></textarea>
+        <div class="canvas-options">
+          <button type="button" class="canvas-tune" aria-controls="canvas-settings" aria-expanded="false"
+            onclick="itinToggleSettings(this)">${icon('sliders',{size:17})} 偏好</button>
+          <div id="canvas-settings" hidden>
+          <label>每天 <input id="itin-ppd" type="number" min="1" max="8" placeholder="自動"> 站</label>
+          <label>步調 <select id="itin-pace">
             ${(_itin.paces || [{ key: 'normal', label: '適中' }]).map(p =>
               `<option value="${p.key}" ${p.key === 'normal' ? 'selected' : ''}>${escapeHtml(p.label)}</option>`).join('')}
-          </select>
-        </label>
-        <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px">
-          <input id="itin-overwrite" type="checkbox"> 重排已有行程（保留釘選）
-        </label>
-        <button class="btn btn-primary btn-sm" onclick="itinGenerate()">開始規劃</button>
-        <div style="flex:1 1 100%;font-size:11px;color:var(--muted)">
-          ${empty ? `安排 ${empty} 個空白日` : '無空白日；需勾選重排'}
+          </select></label>
+          </div>
+          <label ${empty === _itin.days.length ? 'hidden' : ''}>
+            <input id="itin-overwrite" type="checkbox"> 重排已有行程，保留釘選
+          </label>
+          <button class="btn btn-primary" onclick="itinGenerate()">${empty === _itin.days.length && empty ? `AI 規劃 ${empty} 天` : '開始規劃'}</button>
         </div>
-        <div id="itin-gen-result" style="flex:1 1 100%"></div>
+        ${!empty ? '<small>所有日期都已有安排。勾選重排後即可重新規劃。</small>' : ''}
+        <div id="itin-gen-result" aria-live="polite"></div>
       </div>
     </details>`;
 }
@@ -916,16 +1117,18 @@ const ITIN_PHASE_LABEL = {
   enrich: '補充在地資訊',
 };
 
-function itinProgressHtml(p) {
+function itinProgressHtml(p, showError = false) {
   if (!p) {
     return '<div class="plan-empty"><span class="spinner"></span> 正在開始…</div>';
   }
   // 上一次是失敗收尾的話，重新整理之後看到的要是那句話，不是一個轉圈圈的
   // 進度條加一個 100%。這一列是「上一次發生了什麼」唯一活得過重新整理的地方。
   if (p.status === 'failed') {
-    return `<div class="notice error">上一次沒有排成：${escapeHtml(p.error || '')}
-      ${p.note ? `<div style="margin-top:4px">${escapeHtml(p.note)}</div>` : ''}
-      已經排好的天數留著，修好之後再按一次「幫我排」會接著排。</div>`;
+    return `<details class="canvas-failure"${showError ? ' open' : ''}>
+      <summary>${icon('warn',{size:16})} ${showError ? '規劃未完成' : '上次規劃未完成'} ${icon('chevronDown',{size:16})}</summary>
+      <p>${escapeHtml(p.error || '請稍後再試。')}</p>
+      ${p.note ? `<p>${escapeHtml(p.note)}</p>` : ''}
+    </details>`;
   }
   // percent 是 null 的時候**不畫百分比**，畫一條跑馬燈。一條假的進度條比沒有
   // 進度條更糟：使用者會照著它決定要不要繼續等。
@@ -952,7 +1155,7 @@ function itinProgressHtml(p) {
       ${p.status === 'stale' ? `<div class="notice error" style="margin-top:6px">
         超過 ${Math.round((p.stale_after_seconds || 180) / 60)} 分鐘沒有新的進度，
         這一次可能已經中斷了（伺服器重啟或連線斷掉）。已經排好的天數留著，
-        再按一次「幫我排」會接著排。</div>` : ''}
+        再按一次「開始規劃」會接著排。</div>` : ''}
     </div>`;
 }
 
@@ -1005,69 +1208,187 @@ function itinStopProgress() {
   if (_itinProgressTimer) { clearInterval(_itinProgressTimer); _itinProgressTimer = null; }
 }
 
-async function itinGenerate() {
-  const box = document.getElementById('itin-gen-result');
-  const btns = document.querySelectorAll('#trip-itinerary button');
-  btns.forEach(b => b.disabled = true);
-  box.innerHTML = itinProgressHtml(null);
-  itinStartProgress();
-  let result;
-  try {
-    result = await planPost(`/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/generate`, {
-      preferences: (document.getElementById('itin-pref').value || '').trim(),
-      // 空的就是「自動」：由時間反推，不是預設 3。
-      places_per_day: Number(document.getElementById('itin-ppd').value) || null,
-      pace: document.getElementById('itin-pace').value || 'normal',
-      overwrite: document.getElementById('itin-overwrite').checked,
-    });
-  } catch (e) {
-    itinStopProgress();
-    btns.forEach(b => b.disabled = false);
-    box.innerHTML = `<div class="notice error">${escapeHtml(e.message)}</div>`;
-    return;
-  }
-  itinStopProgress();
-  await loadItinerary(_itinTrip);
-
+function itinRenderGenerateResult(result) {
   itinOpenWorkbench('itin-generate-workbench');
   const after = document.getElementById('itin-gen-result');
-  if (!after) return;
+  if (!after || !result) return;
   if (!result.generated) {
+    if (result.failed) {
+      after.innerHTML = itinProgressHtml({ status: 'failed', error: result.failed_reason }, true);
+      return;
+    }
     after.innerHTML = `<div class="notice">${escapeHtml(result.reason || '')}</div>`;
     return;
   }
-  // 查無的要講出來。模型講出一個不存在的餐廳是常態，靜靜少一個點的話，
-  // 使用者只會覺得「怎麼這天特別空」。
   const missing = (result.missing || []).length ? `
     <div class="notice error" style="margin-top:6px">
-      有 ${result.missing.length} 個 AI 提的地方 Google 查不到，沒有排進去
+      有 ${result.missing.length} 個 AI 提的地方沒有排進去
       （也沒有拿別家頂替）：
-      ${result.missing.map(m => `Day ${m.day}「${escapeHtml(m.name)}」`).join('、')}
+      ${result.missing.map(m => `Day ${m.day}「${escapeHtml(m.name)}」${m.reason ? `（${escapeHtml(m.reason)}）` : ''}`).join('、')}
     </div>` : '';
-  // 名字對不上但仍排進去的，一定要講。「你要的是古城區、實際排的是 Intramuros」
-  // 通常是對的，但也可能不是 —— 不講的話，幫上忙的修正跟答非所問長得一模一樣。
   const resolved = (result.resolved || []).length ? `
     <div class="notice" style="margin-top:6px">
-      這幾個 Google 查到的名字跟 AI 說的不一樣，已照查到的排進去 ——
+      這幾個查到的名字跟 AI 說的不一樣，已照查到的排進去 ——
       不對就自己換掉：
       ${result.resolved.map(r =>
         `Day ${r.day}「${escapeHtml(r.asked_for)}」→「${escapeHtml(r.resolved_as)}」`).join('、')}
     </div>` : '';
-  // 一個地方都沒排進去的時候**不准出現綠色的那一塊**。
-  // 那句「排好了：加了 0 個地方」是這個功能最糟的一次失敗：使用者等了三分鐘、
-  // 付了 150 次地點查詢，然後拿到一份空行程和一句看起來像成功的話。
   const spent = `花了 ${result.budget_used || 0} 次地點查詢`
     + (result.search_empty ? `（其中 ${result.search_empty} 次沒有任何結果）` : '');
+  const basisNote = (result.plan && result.plan.totals && result.plan.totals.basis_note)
+    ? result.plan.totals.basis_note
+    : '時間與路線已依地圖資料算完。';
   const headline = result.failed
     ? `<div class="notice error">這一次沒有排成：${escapeHtml(result.failed_reason || '')}
         ${spent}。已經排好的天數留著。</div>`
-    : `<div class="notice ok">排好了：加了 ${result.added.length} 個地方
-        （${escapeHtml(result.model || '')}）。時間與路線是 Google 算的，${spent}。</div>`;
+    : `<div class="notice ok">排好了：加了 ${(result.added || []).length} 個地方
+        （${escapeHtml(result.model || '')}）。${escapeHtml(basisNote)} ${spent}。</div>`;
   after.innerHTML = `
     ${headline}
     ${itinShapeResultHtml(result.shape, result.stopped_at)}
     ${resolved}
     ${missing}`;
+}
+
+async function itinGenerate() {
+  const box = document.getElementById('itin-gen-result');
+  const btns = document.querySelectorAll('#trip-itinerary button');
+  btns.forEach(b => b.disabled = true);
+  box.innerHTML = itinProgressHtml(null);
+  let startRes;
+  try {
+    startRes = await planPost(`/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/generate`, {
+      preferences: (document.getElementById('itin-pref').value || '').trim(),
+      places_per_day: Number(document.getElementById('itin-ppd').value) || null,
+      pace: document.getElementById('itin-pace').value || 'normal',
+      overwrite: document.getElementById('itin-overwrite').checked,
+      async_run: true,
+    });
+  } catch (e) {
+    itinStopProgress();
+    btns.forEach(b => b.disabled = false);
+    box.innerHTML = itinProgressHtml({status: 'failed', error: e.message}, true);
+    return;
+  }
+
+  // 若伺服器直接回同步結果（相容舊後端），直接收尾；否則走背景輪詢避免長連線中斷。
+  if (!startRes || !startRes.accepted) {
+    itinStopProgress();
+    await loadItinerary(_itinTrip);
+    itinRenderGenerateResult(startRes);
+    return;
+  }
+
+  itinStopProgress();
+  const pollOnce = async () => {
+    const p = await itinPollProgress();
+    if (!p || p.active) return false;
+    itinStopProgress();
+    await loadItinerary(_itinTrip);
+    if (p.result) {
+      itinRenderGenerateResult(p.result);
+    } else if (p.status === 'failed') {
+      itinOpenWorkbench('itin-generate-workbench');
+      const after = document.getElementById('itin-gen-result');
+      if (after) after.innerHTML = itinProgressHtml(p, true);
+    } else if (p.note) {
+      itinOpenWorkbench('itin-generate-workbench');
+      const after = document.getElementById('itin-gen-result');
+      if (after) after.innerHTML = `<div class="notice ok">排好了：${escapeHtml(p.note)}</div>`;
+    }
+    return true;
+  };
+  if (!(await pollOnce())) {
+    _itinProgressTimer = setInterval(pollOnce, ITIN_PROGRESS_MS);
+  }
+}
+
+/* ---------- 單站替代建議（附實景圖與繁中簡介） ---------- */
+
+async function itinSuggestAlternatives(itemId) {
+  if (!_itinTrip) return;
+  openModal({
+    title: '正在找這區的其他推薦選項…',
+    bodyHtml: '<div class="plan-empty"><span class="spinner"></span> 正在搜尋附近景點與實景介紹，請稍候…</div>',
+    cancelLabel: '關閉',
+  });
+  let data;
+  try {
+    data = await planPost(
+      `/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/items/${encodeURIComponent(itemId)}/alternatives`,
+      { limit: 6, radius_m: 2500 });
+  } catch (e) {
+    closeModal(null);
+    toast(`載入替代建議失敗：${e.message}`, 'error');
+    return;
+  }
+  const item = data.item || {};
+  const opts = data.options || [];
+  const cardsHtml = opts.length ? opts.map((opt, idx) => {
+    const imgUrl = opt.photo_name ? itvPhotoUrl(opt.photo_name, 320) : '';
+    const dist = opt.distance_m != null
+      ? (opt.distance_m >= 1000 ? `${(opt.distance_m / 1000).toFixed(1)} 公里` : `${opt.distance_m} 公尺`)
+      : '';
+    return `
+      <div class="itv-alt-card">
+        ${imgUrl ? `<img class="itv-alt-img" src="${escapeHtml(imgUrl)}" alt="${escapeHtml(opt.name || '')}" loading="lazy" onerror="this.remove()">` : ''}
+        <div class="itv-alt-main">
+          <div class="itv-alt-head">
+            <strong>${escapeHtml(opt.name || '')}</strong>
+            ${opt.from_overflow ? '<span class="itv-tag warn">同天候補</span>' : ''}
+            ${opt.primary_type ? `<span class="itv-tag">${escapeHtml(opt.primary_type)}</span>` : ''}
+            ${dist ? `<span class="itv-tag">距此站約 ${escapeHtml(dist)}${opt.walk_min ? `（步行 ${opt.walk_min} 分）` : ''}</span>` : ''}
+          </div>
+          ${opt.summary ? `<p class="itv-alt-desc">${escapeHtml(opt.summary)}</p>` : ''}
+          ${opt.address ? `<div class="itv-alt-addr">${escapeHtml(opt.address)}</div>` : ''}
+        </div>
+        <button type="button" class="btn btn-primary btn-sm itv-alt-pick" data-alt-idx="${idx}">換成這個</button>
+      </div>`;
+  }).join('') : '<div class="plan-empty">這一區暫時沒有找到其他同類型建議，你可以改用「＋ 加地點」手動搜尋任何想去的地方。</div>';
+
+  openModal({
+    title: `替換「${item.name || '這一站'}」的建議選項${item.area ? `・${item.area}` : ''}`,
+    bodyHtml: `<div class="modal-scroll itv-alt-list" id="itv-alt-list">${cardsHtml}</div>`,
+    cancelLabel: '保留原本這站',
+  });
+
+  const listEl = document.getElementById('itv-alt-list');
+  if (listEl) {
+    listEl.querySelectorAll('.itv-alt-pick').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const chosen = opts[Number(btn.dataset.altIdx)];
+        if (!chosen) return;
+        itinSwapAlternative(itemId, chosen.place_id || null, chosen.overflow_item_id || null, chosen.name || '');
+      });
+    });
+  }
+}
+
+async function itinSwapAlternative(itemId, placeId, overflowItemId, chosenName) {
+  closeModal(null);
+  toast(`正在換成「${chosenName}」並重算當天路線…`, 'info');
+  try {
+    await planPost(
+      `/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/items/${encodeURIComponent(itemId)}/swap`,
+      { place_id: placeId, overflow_item_id: overflowItemId });
+    await loadItinerary(_itinTrip);
+    toast(`已換成「${chosenName}」`, 'success');
+  } catch (e) {
+    toast(`替換失敗：${e.message}`, 'error');
+  }
+}
+
+async function itinEnrichMedia() {
+  if (!_itinTrip) return;
+  toast('正在從免費維基百科補上實景照片與中文簡介…', 'info');
+  try {
+    const res = await planPost(
+      `/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/enrich-media`, {});
+    await loadItinerary(_itinTrip);
+    toast(`已為 ${res.enriched || 0} 個景點補上圖片與介紹`, 'success');
+  } catch (e) {
+    toast(`補圖失敗：${e.message}`, 'error');
+  }
 }
 
 
@@ -1178,6 +1499,255 @@ async function itinFillMeals() {
    在這條路上不存在。 */
 
 let _itinMeals = null;
+
+function itinMealCardDishChipsHtml(dishes) {
+  if (!dishes || !dishes.length) return '';
+  return `<div class="itv-meal-dishes">
+    <span class="itv-meal-label">推薦餐點</span>
+    ${dishes.map(d => {
+      const name = typeof d === 'object' ? (d.name || '') : String(d || '');
+      const price = typeof d === 'object' ? (d.price || '') : '';
+      if (!name) return '';
+      return `<span class="itv-meal-dish-chip">${escapeHtml(name)}${price ? ` <b>${escapeHtml(price)}</b>` : ''}</span>`;
+    }).join('')}
+  </div>`;
+}
+
+function itinMealModalNearbyCardHtml(c, idx, slot) {
+  const imgUrl = c.photo_name && typeof itvPhotoUrl === 'function'
+    ? itvPhotoUrl(c.photo_name, 360)
+    : itinSafeHttpUrl(c.photo_url || '');
+  const walk = c.walk || {};
+  const distTxt = walk.metres != null
+    ? (walk.metres >= 1000 ? `${(walk.metres / 1000).toFixed(1)} 公里` : `${walk.metres} 公尺`)
+    : '';
+  const guide = c.guide || null;
+  const tb = c.tabelog || null;
+  const award = guide && guide.award ? String(guide.award).trim() : '';
+  const typeTag = c.type && String(c.type).trim() !== award ? String(c.type).trim() : '';
+  const priceText = c.price_text
+    || (slot === 'lunch' ? tb?.budget_lunch : tb?.budget_dinner)
+    || tb?.budget_lunch || tb?.budget_dinner
+    || (c.price ? `${c.price.symbol || ''} ${c.price.label || ''}`.trim() : '');
+  const dishes = (c.recommended_dishes || []).length
+    ? c.recommended_dishes
+    : (guide && guide.signature_dish ? [guide.signature_dish] : []);
+  const desc = tb?.pr_zh || tb?.pr || (c.summary && !c.summary.includes('招牌：') ? c.summary : '');
+  const mapsUrl = itinSafeHttpUrl(c.google_maps_url)
+    || ((c.lat != null && c.lon != null)
+      ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(c.name || `${c.lat},${c.lon}`)}`
+      : '');
+  const guideUrl = itinSafeHttpUrl(guide?.url || c.website || '');
+  const tbUrl = itinSafeHttpUrl(tb?.url || '');
+  const locBits = [
+    c.address || '',
+    tb?.station_zh || tb?.station || '',
+    distTxt ? `距前一站 ${distTxt}${walk.minutes ? `（步行 ${walk.minutes} 分）` : ''}` : '',
+  ].filter(Boolean);
+
+  return `
+    <div class="itv-alt-card itv-meal-rich" data-meal-group="nearby">
+      ${imgUrl ? `<img class="itv-alt-img itv-meal-photo" src="${escapeHtml(imgUrl)}" alt="${escapeHtml(c.name || '')}" loading="lazy" onerror="this.remove()">` : ''}
+      <div class="itv-alt-main">
+        <div class="itv-alt-head">
+          <strong>${escapeHtml(c.name || '')}</strong>
+          ${award ? `<span class="itv-tag warn">${escapeHtml(award)}</span>` : ''}
+          ${tb && tb.score ? `<span class="itv-tag good">食べログ ${escapeHtml(String(tb.score))}</span>` : ''}
+          ${typeTag ? `<span class="itv-tag">${escapeHtml(typeTag)}</span>` : ''}
+          ${c.rating ? `<span class="itv-tag">★ ${c.rating}${c.review_count ? ` (${c.review_count})` : ''}</span>` : ''}
+          ${priceText ? `<span class="itv-tag price">${escapeHtml(priceText)}</span>` : ''}
+        </div>
+        ${itinMealCardDishChipsHtml(dishes)}
+        ${desc ? `<p class="itv-alt-desc">${escapeHtml(desc)}</p>` : ''}
+        ${c.booking_alert?.message ? `<div class="itv-meal-tip">提醒：${escapeHtml(c.booking_alert.message)}</div>` : ''}
+        ${locBits.length ? `<div class="itv-alt-addr">${escapeHtml(locBits.join(' · '))}</div>` : ''}
+        <div class="itv-meal-links">
+          ${mapsUrl ? `<a href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener noreferrer">Google 地圖 ↗</a>` : ''}
+          ${tbUrl ? `<a href="${escapeHtml(tbUrl)}" target="_blank" rel="noopener noreferrer">食べログ ↗</a>` : ''}
+          ${guideUrl && guideUrl !== tbUrl ? `<a href="${escapeHtml(guideUrl)}" target="_blank" rel="noopener noreferrer">${award ? '米其林指南' : '官網'} ↗</a>` : ''}
+        </div>
+      </div>
+      <button type="button" class="btn btn-primary btn-sm itv-meal-choose" data-pick-kind="nearby" data-meal-idx="${idx}">選這家</button>
+    </div>`;
+}
+
+function itinMealModalResearchCardHtml(spot, idx) {
+  const imgUrl = itinSafeHttpUrl(spot.photo_url || '');
+  const count = spot.mention_count || (spot.mentions || []).length || 1;
+  const badge = spot.cross_source
+    ? `文章＋YT 一致推薦（${count} 來源）`
+    : count >= 2 ? `${count} 個來源推薦` : (spot.youtube_mentions ? 'YouTube 推薦' : '網路攻略推薦');
+  const dishes = (spot.recommended_items || []).length
+    ? spot.recommended_items
+    : (spot.highlights || []).slice(0, 3);
+  const mapsUrl = itinSafeHttpUrl(spot.google_maps_url || '');
+  const locBits = [spot.area, spot.address, spot.station_hint, spot.hours_hint].filter(Boolean);
+  const mentionsHtml = (spot.mentions || []).slice(0, 3).map(m => {
+    const u = itinSafeHttpUrl(m.url);
+    const isYt = m.source_type === 'youtube';
+    const lbl = `${isYt ? '▶ ' : '📄 '}${m.author || (isYt ? 'YouTube' : '攻略')}${m.timestamp ? ` ${m.timestamp}` : ''}`;
+    return u
+      ? `<a class="itv-meal-src ${isYt ? 'yt' : 'web'}" href="${escapeHtml(u)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(m.quote || m.title || '')}">${escapeHtml(lbl)}</a>`
+      : `<span class="itv-meal-src">${escapeHtml(lbl)}</span>`;
+  }).join('');
+
+  return `
+    <div class="itv-alt-card itv-meal-rich ${count >= 2 ? 'is-hot' : ''}" data-meal-group="research">
+      ${imgUrl ? `<img class="itv-alt-img itv-meal-photo" src="${escapeHtml(imgUrl)}" alt="${escapeHtml(spot.name || '')}" loading="lazy" onerror="this.remove()">` : ''}
+      <div class="itv-alt-main">
+        <div class="itv-alt-head">
+          <strong>${escapeHtml(spot.name || '')}</strong>
+          <span class="itv-tag ${count >= 2 ? 'warn' : ''}">${escapeHtml(badge)}</span>
+          ${spot.price_hint ? `<span class="itv-tag price">${escapeHtml(spot.price_hint)}</span>` : ''}
+        </div>
+        ${itinMealCardDishChipsHtml(dishes)}
+        ${spot.summary ? `<p class="itv-alt-desc">${escapeHtml(spot.summary)}</p>` : ''}
+        ${(spot.tips || []).length ? `<div class="itv-meal-tip">功課提醒：${escapeHtml(spot.tips.slice(0, 2).join('；'))}</div>` : ''}
+        ${locBits.length ? `<div class="itv-alt-addr">${escapeHtml(locBits.join(' · '))}</div>` : ''}
+        <div class="itv-meal-links">
+          ${mentionsHtml}
+          ${mapsUrl ? `<a href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener noreferrer">Google 地圖 ↗</a>` : ''}
+        </div>
+      </div>
+      <button type="button" class="btn btn-primary btn-sm itv-meal-choose" data-pick-kind="research" data-meal-idx="${idx}">選這家</button>
+    </div>`;
+}
+
+function itinMealModalTabelogCardHtml(tb, idx, slot) {
+  const imgUrl = itinSafeHttpUrl(tb.photo || '');
+  const priceText = (slot === 'lunch' ? tb.budget_lunch : tb.budget_dinner)
+    || tb.budget_lunch || tb.budget_dinner || '';
+  const tbUrl = itinSafeHttpUrl(tb.url || '');
+  const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(tb.name || '')}`;
+  return `
+    <div class="itv-alt-card itv-meal-rich" data-meal-group="tabelog">
+      ${imgUrl ? `<img class="itv-alt-img itv-meal-photo" src="${escapeHtml(imgUrl)}" alt="${escapeHtml(tb.name || '')}" loading="lazy" onerror="this.remove()">` : ''}
+      <div class="itv-alt-main">
+        <div class="itv-alt-head">
+          <strong>${escapeHtml(tb.name || '')}</strong>
+          ${tb.score ? `<span class="itv-tag good">食べログ ${escapeHtml(String(tb.score))}${tb.review_count ? ` (${tb.review_count}則)` : ''}</span>` : ''}
+          ${tb.genre_zh || tb.genre ? `<span class="itv-tag">${escapeHtml(tb.genre_zh || tb.genre)}</span>` : ''}
+          ${priceText ? `<span class="itv-tag price">${escapeHtml(priceText)}</span>` : ''}
+        </div>
+        ${tb.pr_zh || tb.pr ? `<p class="itv-alt-desc">${escapeHtml(tb.pr_zh || tb.pr)}</p>` : ''}
+        ${tb.station_zh || tb.station ? `<div class="itv-alt-addr">${escapeHtml(tb.station_zh || tb.station)}</div>` : ''}
+        <div class="itv-meal-links">
+          ${tbUrl ? `<a href="${escapeHtml(tbUrl)}" target="_blank" rel="noopener noreferrer">食べログ ↗</a>` : ''}
+          <a href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener noreferrer">Google 地圖 ↗</a>
+        </div>
+      </div>
+      <button type="button" class="btn btn-primary btn-sm itv-meal-choose" data-pick-kind="tabelog" data-meal-idx="${idx}">選這家</button>
+    </div>`;
+}
+
+async function itinPickMealModal(dayIndex, slot, label) {
+  if (!_itinTrip) return;
+  openModal({
+    title: `Day ${dayIndex} ${label || '用餐'}・正在彙整餐廳推薦…`,
+    bodyHtml: '<div class="plan-empty"><span class="spinner"></span> 正在同步搜尋附近名店（米其林／食べログ）與網路攻略文章、YouTube 推薦（附照片、必點餐點、價位與出處）…</div>',
+    cancelLabel: '關閉',
+  });
+  let data;
+  try {
+    data = await planPost(
+      `/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/meal-options`,
+      { day_index: dayIndex, slot, include_filled: true, limit: 6, include_research: true,
+        preferences: (document.getElementById('itin-pref')?.value || '').trim() });
+  } catch (e) {
+    closeModal(null);
+    toast(`搜尋餐廳失敗：${e.message}`, 'error');
+    return;
+  }
+  const meal = (data.meals || [])[0] || {};
+  const cands = meal.candidates || [];
+  const resSpots = (meal.research && meal.research.spots) || [];
+  const tbTop = (meal.tabelog && meal.tabelog.top) || [];
+  const totalCount = resSpots.length + cands.length + tbTop.length;
+
+  const filterBar = totalCount ? `
+    <div class="itv-meal-filters" id="itv-meal-filters">
+      <button type="button" class="itin-res-fbtn active" data-meal-tab="all">全部推薦 (${totalCount})</button>
+      ${resSpots.length ? `<button type="button" class="itin-res-fbtn" data-meal-tab="research">網路攻略＆YT (${resSpots.length})</button>` : ''}
+      ${cands.length ? `<button type="button" class="itin-res-fbtn" data-meal-tab="nearby">附近名店＆米其林 (${cands.length})</button>` : ''}
+      ${tbTop.length ? `<button type="button" class="itin-res-fbtn" data-meal-tab="tabelog">食べログ高分 (${tbTop.length})</button>` : ''}
+    </div>` : '';
+
+  const overviewNote = meal.research && meal.research.overview
+    ? `<div class="itv-meal-overview" data-meal-group="research">${escapeHtml(meal.research.overview)}</div>`
+    : '';
+
+  const cardsHtml = totalCount
+    ? [
+        overviewNote,
+        ...resSpots.map((s, i) => itinMealModalResearchCardHtml(s, i)),
+        ...cands.map((c, i) => itinMealModalNearbyCardHtml(c, i, slot)),
+        ...tbTop.map((t, i) => itinMealModalTabelogCardHtml(t, i, slot)),
+      ].join('')
+    : `<div class="plan-empty">${escapeHtml(meal.note || '這一站附近暫時沒有查到餐廳，可改用「找地點／餐廳」搜尋。')}</div>`;
+
+  openModal({
+    title: `Day ${dayIndex} ${label || meal.label || '用餐'}・精選推薦餐廳（${totalCount} 家）`,
+    bodyHtml: `${filterBar}<div class="modal-scroll itv-alt-list" id="itv-meal-modal-list">${cardsHtml}</div>`,
+    cancelLabel: '先不選',
+  });
+
+  const filterEl = document.getElementById('itv-meal-filters');
+  const listEl = document.getElementById('itv-meal-modal-list');
+  if (filterEl && listEl) {
+    filterEl.querySelectorAll('[data-meal-tab]').forEach(tab => {
+      tab.addEventListener('click', () => {
+        filterEl.querySelectorAll('[data-meal-tab]').forEach(t => t.classList.remove('active'));
+        tab.classList.add('active');
+        const wanted = tab.dataset.mealTab;
+        listEl.querySelectorAll('[data-meal-group]').forEach(el => {
+          el.style.display = (wanted === 'all' || el.dataset.mealGroup === wanted) ? '' : 'none';
+        });
+      });
+    });
+  }
+
+  if (listEl) {
+    listEl.querySelectorAll('.itv-meal-choose').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const kind = btn.dataset.pickKind;
+        const idx = Number(btn.dataset.mealIdx);
+        closeModal(null);
+        try {
+          if (kind === 'research') {
+            const spot = resSpots[idx];
+            if (!spot) return;
+            toast(`正在定位並將「${spot.name}」連同功課筆記排入 Day ${dayIndex} ${label || ''}…`, 'info');
+            await planPost(
+              `/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/research/add`,
+              { spot, day_index: dayIndex, meal_slot: slot });
+            await loadItinerary(_itinTrip);
+            toast(`已將「${spot.name}」加入 Day ${dayIndex} ${label || ''}`, 'success');
+          } else if (kind === 'tabelog') {
+            const tb = tbTop[idx];
+            if (!tb) return;
+            toast(`正在將食べログ高分店「${tb.name}」排入 Day ${dayIndex} ${label || ''}…`, 'info');
+            await planPost(
+              `/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/meal-options/pick`,
+              { day_index: dayIndex, slot, query: `${meal.area || ''} ${tb.name}`.trim() });
+            await loadItinerary(_itinTrip);
+            toast(`已將「${tb.name}」加入 Day ${dayIndex} ${label || ''}`, 'success');
+          } else {
+            const chosen = cands[idx];
+            if (!chosen) return;
+            toast(`正在將「${chosen.name}」排入 Day ${dayIndex} ${label || ''}…`, 'info');
+            await planPost(
+              `/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/meal-options/pick`,
+              { day_index: dayIndex, slot, place_id: chosen.place_id });
+            await loadItinerary(_itinTrip);
+            toast(`已將「${chosen.name}」加入 Day ${dayIndex} ${label || ''}`, 'success');
+          }
+        } catch (e) {
+          toast(`加入餐廳失敗：${e.message}`, 'error');
+        }
+      });
+    });
+  }
+}
 
 async function itinMealOptions() {
   let box = document.getElementById('itin-notice');
@@ -1338,12 +1908,11 @@ function itinMealCardHtml(meal, c) {
           `<span class="meal-tbd-award">${escapeHtml(a)}</span>`).join('')}</div>` : ''}
         <div class="meal-acts">
           <button class="btn btn-track btn-sm"
-            onclick="itinPickMeal(${meal.day_index}, '${meal.slot}', '${
-              escapeHtml(c.place_id)}', this)">${meal.current ? '換這家' : '選這家'}</button>
-          ${t && t.url ? `<button class="btn btn-ghost btn-sm"
+            data-itin-action="pick-meal" data-day-index="${meal.day_index}" data-slot="${escapeHtml(meal.slot)}" data-place-id="${escapeHtml(c.place_id)}">${meal.current ? '換這家' : '選這家'}</button>
+          ${t && itinSafeHttpUrl(t.url) ? `<button class="btn btn-ghost btn-sm"
             title="口コミ 寫什麼好吃、要不要訂位、收不收卡、哪天公休"
-            onclick="itinTbDetail(this, '${escapeHtml(t.url)}')">食べログ詳情</button>` : ''}
-          ${c.website ? `<a class="meal-link" href="${escapeHtml(c.website)}"
+            data-itin-action="tb-detail" data-url="${escapeHtml(itinSafeHttpUrl(t.url))}">食べログ詳情</button>` : ''}
+          ${itinSafeHttpUrl(c.website) ? `<a class="meal-link" href="${escapeHtml(itinSafeHttpUrl(c.website))}"
             target="_blank" rel="noopener">官網 ↗</a>` : ''}
         </div>
       </div>
@@ -1371,7 +1940,7 @@ function itinTbRowHtml(meal, r, index) {
     r.station_zh || r.station ? `<span>${escapeHtml(r.station_zh || r.station)}</span>` : '',
   ].filter(Boolean).join('');
   const genre = r.genre_zh || r.genre;
-  const name = escapeHtml((r.name || '').replace(/'/g, ''));
+  const safeTbUrl = itinSafeHttpUrl(r.url);
   return `
     <div class="meal-tb-row">
       <div class="meal-tb-rank">${index + 1}</div>
@@ -1389,11 +1958,11 @@ function itinTbRowHtml(meal, r, index) {
       </div>
       <div class="meal-tb-acts">
         <button class="btn btn-ghost btn-sm"
-          onclick="itinPickMealByName(${meal.day_index}, '${meal.slot}', '${name}', this)">${
+          data-itin-action="pick-meal-name" data-day-index="${meal.day_index}" data-slot="${escapeHtml(meal.slot)}" data-meal-name="${escapeHtml(r.name || '')}">${
           meal.current ? '換這家' : '選這家'}</button>
-        ${r.url ? `<button class="btn btn-ghost btn-sm" aria-expanded="false"
+        ${safeTbUrl ? `<button class="btn btn-ghost btn-sm" aria-expanded="false"
           title="口コミ 寫什麼好吃、菜單價錢、要不要訂位、收不收卡、哪天公休"
-          onclick="itinTbDetail(this, '${escapeHtml(r.url)}')">詳情</button>` : ''}
+          data-itin-action="tb-detail" data-url="${escapeHtml(safeTbUrl)}">詳情</button>` : ''}
       </div>
     </div>`;
 }
@@ -1480,19 +2049,20 @@ function itinTbDetailHtml(d, url) {
         escapeHtml(zr.excerpt || r.excerpt)}…</div>` : ''}
       <span class="meal-tbd-src">— 食べログ 口コミ${
         r.visited ? `（${escapeHtml(r.visited)} 訪問）` : ''}${
-        zr.title && r.url ? `　<a class="meal-link" href="${escapeHtml(r.url)}"
+        zr.title && itinSafeHttpUrl(r.url) ? `　<a class="meal-link" href="${escapeHtml(itinSafeHttpUrl(r.url))}"
           target="_blank" rel="noopener">原文 ↗</a>` : ''}</span>
     </div>`;
   }).join('');
   const translated = !!(zh.reviews || zh.hours || zh.reserve);
+  const safeDetailUrl = itinSafeHttpUrl(url);
   return `${chips ? `<div class="meal-tbd-chips">${chips}</div>` : ''}
     ${awards ? `<div>${awards}</div>` : ''}
     ${rows ? `<div class="meal-tbd-rows">${rows}</div>` : ''}
     ${menu ? `<div class="meal-tbd-h">菜單與價錢</div>${menu}` : ''}
     ${reviews ? `<div class="meal-tbd-h">吃過的人怎麼寫</div>${reviews}` : ''}
     <div class="meal-tbd-basis">
-      <a class="meal-link" href="${escapeHtml(url)}" target="_blank"
-        rel="noopener">在食べログ 開這家 ↗</a><br>
+      ${safeDetailUrl ? `<a class="meal-link" href="${escapeHtml(safeDetailUrl)}" target="_blank"
+        rel="noopener">在食べログ 開這家 ↗</a><br>` : ''}
       ${translated
         ? '以上取自食べログ 店家頁，中文為翻譯（滑過看原文，口コミ 有原文連結）——沒有一句是生成的。'
         : '以上每一句都是食べログ 店家頁上寫的，不是生成的。'}</div>`;
@@ -1706,4 +2276,405 @@ async function itinConfirmRevert(seq, dayIndex) {
     return;
   }
   await loadItinerary(_itinTrip);
+}
+
+async function itinRegenerateDayPreview(dayIndex) {
+  let preview;
+  try {
+    preview = await planPost(
+      `/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/days/${dayIndex}/regenerate`,
+      { preferences: (document.getElementById('itin-pref')?.value || '').trim(), confirm: false });
+  } catch (e) {
+    notice('itin-notice', e.message);
+    return;
+  }
+  const dp = preview.diff_preview || {};
+  const dayDiff = (dp.days || [])[0] || {};
+  const keep = (dayDiff.will_keep || []).map(i => i.name).filter(Boolean).join('、') || '無';
+  const replace = (dayDiff.will_replace || []).map(i => i.name).filter(Boolean).join('、') || '無';
+  const calls = preview.estimated_api_calls || {};
+  const detailLines = [
+    preview.summary || '',
+    `• 將保留（已釘選）：${keep}`,
+    `• 將替換（未釘選）：${replace}`,
+    `• 預估 API 呼叫：${calls.total || 0} 次（約 NT$${preview.estimated_cost_twd || 0}）`,
+  ].filter(Boolean).join('\n');
+  const ok = await confirmModal(
+    `重排 Day ${dayIndex} 預覽`,
+    detailLines,
+    { confirmLabel: '確認重新規劃', danger: true });
+  if (!ok) return;
+  try {
+    await planPost(
+      `/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/days/${dayIndex}/regenerate`,
+      { preferences: (document.getElementById('itin-pref')?.value || '').trim(), confirm: true });
+    toast(`Day ${dayIndex} 已重新規劃`, 'success');
+  } catch (e) {
+    notice('itin-notice', e.message);
+    return;
+  }
+  await loadItinerary(_itinTrip);
+}
+
+
+/* ---------- 爬文＋YouTube 推薦整合層（內嵌於「找地點／餐廳」與「找餐廳建議」） ----------
+   不另開獨立分頁：使用者平常搜尋餐廳或好玩的地方時，系統預設同步爬取網路攻略文章
+   與 YouTube 旅遊影片，補齊實景照片、推薦餐點與價錢、地點交通與原文／YT 時間軸出處。 */
+
+const ITIN_RESEARCH_CATS = [
+  { key: 'all',      label: '全部（美食＋景點）' },
+  { key: 'food',     label: '餐廳美食' },
+  { key: 'sight',    label: '景點好玩' },
+  { key: 'cafe',     label: '咖啡甜點' },
+  { key: 'shop',     label: '逛街伴手禮' },
+  { key: 'activity', label: '體驗玩法' },
+];
+
+const ITIN_RESEARCH_CAT_BADGE = {
+  food: '餐廳美食',
+  sight: '好玩景點',
+  cafe: '咖啡甜點',
+  shop: '逛街購物',
+  activity: '體驗玩法',
+};
+
+async function itinLoadResearchHistory() {
+  if (!_itinTrip) return;
+  try {
+    const res = await planGet(`/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/research/history`);
+    _itinResearchHistory = res.history || [];
+    itinRenderResearchHistory();
+    if (!_itinResearch && _itinResearchHistory.length && _itinResearchHistory[0].dossier) {
+      _itinResearch = _itinResearchHistory[0].dossier;
+      itinRenderResearchResults();
+    }
+  } catch (_) {
+    // 沒有紀錄或尚未初始化時靜默略過
+  }
+}
+
+function itinRenderResearchHistory() {
+  const box = document.getElementById('itin-research-history');
+  if (!box) return;
+  if (!_itinResearchHistory.length) {
+    box.innerHTML = '';
+    return;
+  }
+  const activeKey = _itinResearch?.cache_key || '';
+  box.innerHTML = `
+    <span class="itin-res-history-label">最近功課：</span>
+    ${_itinResearchHistory.map(h => `
+      <button type="button" class="itin-res-hist-chip ${h.cache_key === activeKey ? 'active' : ''}"
+        data-itin-action="research-history" data-cache-key="${escapeHtml(h.cache_key)}">
+        ${escapeHtml(h.topic || '功課清單')}
+        <small>${h.spot_count || 0} 點</small>
+      </button>`).join('')}`;
+}
+
+function itinSelectResearchHistory(cacheKey) {
+  const hit = _itinResearchHistory.find(h => h.cache_key === cacheKey);
+  if (!hit || !hit.dossier) return;
+  _itinResearch = hit.dossier;
+  _itinResearchFilterCat = 'all';
+  _itinResearchFilterSrc = 'all';
+  itinRenderResearchHistory();
+  itinRenderResearchResults();
+}
+
+function itinStopResearchProgress() {
+  if (_itinResearchTimer) {
+    clearInterval(_itinResearchTimer);
+    _itinResearchTimer = null;
+  }
+}
+
+function itinStartResearchProgress() {
+  itinStopResearchProgress();
+  const statusEl = document.getElementById('itin-research-status');
+  const poll = async () => {
+    if (!_itinTrip) return;
+    try {
+      const p = await planGet(`/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/research/progress`);
+      if (statusEl && p && p.message && p.status === 'running') {
+        statusEl.innerHTML = `<div class="itin-res-loading"><span class="spinner"></span> ${escapeHtml(p.message)}</div>`;
+      }
+    } catch (_) {}
+  };
+  _itinResearchTimer = setInterval(poll, 1200);
+}
+
+function itinResearchSpotIsInTrip(spotName) {
+  if (!spotName) return false;
+  const norm = String(spotName).trim().toLowerCase();
+  if (_itinResearchAdded.has(norm)) return true;
+  if (!_itin) return false;
+  const all = [
+    ...(_itin.candidates || []),
+    ...(_itin.days || []).flatMap(d => [...(d.items || []), ...(d.overflow || [])]),
+  ];
+  return all.some(i => String(i.name || '').trim().toLowerCase() === norm);
+}
+
+function itinRenderResearchResults() {
+  const box = document.getElementById('itin-research-results');
+  if (!box || !_itinResearch) return;
+  const data = _itinResearch;
+  const allSpots = data.spots || [];
+  const webSources = data.web_sources || [];
+  const ytSources = data.youtube_sources || [];
+  const warnings = data.warnings || [];
+
+  // 依目前篩選條件過濾
+  const filtered = allSpots
+    .map((spot, origIdx) => ({ spot, origIdx }))
+    .filter(({ spot }) => {
+      if (_itinResearchFilterCat !== 'all' && spot.category !== _itinResearchFilterCat) return false;
+      if (_itinResearchFilterSrc === 'consensus' && (spot.mention_count || 0) < 2) return false;
+      if (_itinResearchFilterSrc === 'youtube' && !(spot.youtube_mentions > 0)) return false;
+      if (_itinResearchFilterSrc === 'web' && !(spot.web_mentions > 0)) return false;
+      return true;
+    });
+
+  // 各分類數量統計
+  const catCounts = {};
+  for (const s of allSpots) {
+    catCounts[s.category] = (catCounts[s.category] || 0) + 1;
+  }
+  const consensusCount = allSpots.filter(s => (s.mention_count || 0) >= 2).length;
+  const ytSpotCount = allSpots.filter(s => s.youtube_mentions > 0).length;
+  const webSpotCount = allSpots.filter(s => s.web_mentions > 0).length;
+
+  const overviewHtml = `
+    <div class="itin-res-overview">
+      <div class="itin-res-overview-head">
+        <div>
+          <div class="itin-res-kicker">功課整理 · ${escapeHtml(data.topic || data.destination || '')}</div>
+          <div class="itin-res-stats">
+            分析 <b>${webSources.length}</b> 篇攻略文章 ＋ <b>${ytSources.length}</b> 部 YouTube 影片
+            → 彙整 <b>${allSpots.length}</b> 個推薦地點
+            ${consensusCount ? `（其中 <b>${consensusCount}</b> 個為多人一致推薦）` : ''}
+            ${data.cached ? '<span class="itin-res-pill muted">快取結果</span>' : ''}
+          </div>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="itinSearch(true)"
+          title="略過快取重新爬取最新文章與影片">${icon('refresh',{size:14})} 重新抓取</button>
+      </div>
+      ${data.overview ? `<p class="itin-res-overview-text">${escapeHtml(data.overview)}</p>` : ''}
+      ${warnings.length ? `<div class="itin-res-warn">${warnings.map(escapeHtml).join('；')}</div>` : ''}
+    </div>`;
+
+  const filterBarHtml = allSpots.length ? `
+    <div class="itin-res-filters">
+      <div class="itin-res-filter-group">
+        <button type="button" class="itin-res-fbtn ${_itinResearchFilterCat === 'all' ? 'active' : ''}"
+          data-itin-action="research-cat" data-cat="all">全部 (${allSpots.length})</button>
+        ${Object.entries(ITIN_RESEARCH_CAT_BADGE)
+          .filter(([k]) => catCounts[k])
+          .map(([k, lbl]) => `
+            <button type="button" class="itin-res-fbtn ${_itinResearchFilterCat === k ? 'active' : ''}"
+              data-itin-action="research-cat" data-cat="${k}">${escapeHtml(lbl)} (${catCounts[k]})</button>`).join('')}
+      </div>
+      <div class="itin-res-filter-group">
+        <button type="button" class="itin-res-fbtn ${_itinResearchFilterSrc === 'all' ? 'active' : ''}"
+          data-itin-action="research-src" data-src="all">所有來源</button>
+        ${consensusCount ? `<button type="button" class="itin-res-fbtn ${_itinResearchFilterSrc === 'consensus' ? 'active' : ''}"
+          data-itin-action="research-src" data-src="consensus">多人共識 (${consensusCount})</button>` : ''}
+        ${ytSpotCount ? `<button type="button" class="itin-res-fbtn ${_itinResearchFilterSrc === 'youtube' ? 'active' : ''}"
+          data-itin-action="research-src" data-src="youtube">YT 推薦 (${ytSpotCount})</button>` : ''}
+        ${webSpotCount ? `<button type="button" class="itin-res-fbtn ${_itinResearchFilterSrc === 'web' ? 'active' : ''}"
+          data-itin-action="research-src" data-src="web">文章推薦 (${webSpotCount})</button>` : ''}
+      </div>
+    </div>` : '';
+
+  const cardsHtml = filtered.length
+    ? `<div class="itin-res-grid">${filtered.map(({ spot, origIdx }) => itinResearchSpotCardHtml(spot, origIdx)).join('')}</div>`
+    : `<div class="plan-empty">${allSpots.length ? '目前篩選條件下沒有符合的推薦點，可切換上方分類。' : '這一輪沒有整理出具體地點，可換個關鍵字再試。'}</div>`;
+
+  const sourcesDrawerHtml = (webSources.length || ytSources.length) ? `
+    <details class="itin-res-sources-drawer">
+      <summary>查看本次爬取的 ${webSources.length} 篇網路文章與 ${ytSources.length} 部 YouTube 影片原始來源</summary>
+      <div class="itin-res-sources-grid">
+        ${ytSources.length ? `
+          <div class="itin-res-src-col">
+            <h4>${icon('play',{size:14})} YouTube 旅遊影片（${ytSources.length}）</h4>
+            ${ytSources.map(v => {
+              const safeUrl = itinSafeHttpUrl(v.url);
+              const safeThumb = itinSafeHttpUrl(v.thumbnail);
+              return `
+                <a class="itin-res-yt-row" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">
+                  ${safeThumb ? `<img src="${escapeHtml(safeThumb)}" alt="" loading="lazy" onerror="this.remove()">` : ''}
+                  <div>
+                    <div class="itin-res-src-title">[${escapeHtml(v.ref)}] ${escapeHtml(v.title)}</div>
+                    <div class="itin-res-src-meta">
+                      ${escapeHtml(v.channel || 'YouTube')}
+                      ${v.duration ? ` · ${escapeHtml(v.duration)}` : ''}
+                      ${v.views ? ` · ${escapeHtml(v.views)}` : ''}
+                      ${v.chapter_count ? ` · ${v.chapter_count} 個時間軸章節` : ''}
+                    </div>
+                  </div>
+                </a>`;
+            }).join('')}
+          </div>` : ''}
+        ${webSources.length ? `
+          <div class="itin-res-src-col">
+            <h4>${icon('bookOpen',{size:14})} 網路攻略文章（${webSources.length}）</h4>
+            ${webSources.map(w => {
+              const safeUrl = itinSafeHttpUrl(w.url);
+              return `
+                <a class="itin-res-web-row" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">
+                  <div class="itin-res-src-title">[${escapeHtml(w.ref)}] ${escapeHtml(w.title)}</div>
+                  <div class="itin-res-src-meta">${escapeHtml(w.domain || '')}${w.crawled ? ' · 已讀全文' : ' · 摘要'}</div>
+                  ${w.snippet ? `<div class="itin-res-src-snip">${escapeHtml(w.snippet)}</div>` : ''}
+                </a>`;
+            }).join('')}
+          </div>` : ''}
+      </div>
+    </details>` : '';
+
+  box.innerHTML = overviewHtml + filterBarHtml + cardsHtml + sourcesDrawerHtml;
+}
+
+function itinResearchSpotCardHtml(spot, origIdx) {
+  const catLabel = ITIN_RESEARCH_CAT_BADGE[spot.category] || '推薦地點';
+  const count = spot.mention_count || (spot.mentions || []).length || 1;
+  const consensusBadge = spot.cross_source
+    ? `<span class="itin-res-consensus hot">文章＋YT 一致推薦（${count} 來源）</span>`
+    : count >= 2
+      ? `<span class="itin-res-consensus hot">${count} 個來源推薦</span>`
+      : `<span class="itin-res-consensus">${spot.youtube_mentions ? 'YT 推薦' : '攻略推薦'}</span>`;
+
+  const already = itinResearchSpotIsInTrip(spot.name);
+  const isFood = spot.category === 'food' || spot.category === 'cafe';
+  const photoUrl = itinSafeHttpUrl(spot.photo_url || '');
+  const mapsUrl = itinSafeHttpUrl(spot.google_maps_url || '');
+
+  const recItems = (spot.recommended_items || []).length
+    ? spot.recommended_items
+    : (spot.highlights || []).map(h => ({ name: h, price: null }));
+  const itemsHtml = recItems.length ? `
+    <div class="itin-res-block">
+      <div class="itin-res-block-label">${isFood ? '推薦必點餐點' : '必看／必體驗亮點'}</div>
+      <div class="itin-res-tags">
+        ${recItems.slice(0, 4).map(it => {
+          const nm = typeof it === 'object' ? (it.name || '') : String(it || '');
+          const pr = typeof it === 'object' ? (it.price || '') : '';
+          return nm ? `<span class="itin-res-hl-chip">${escapeHtml(nm)}${pr ? ` <b>${escapeHtml(pr)}</b>` : ''}</span>` : '';
+        }).join('')}
+      </div>
+    </div>` : '';
+
+  const facts = [];
+  if (spot.price_hint) facts.push(`<span class="itin-res-fact price">價位：${escapeHtml(spot.price_hint)}</span>`);
+  if (spot.hours_hint) facts.push(`<span class="itin-res-fact">營業：${escapeHtml(spot.hours_hint)}</span>`);
+  if (spot.station_hint || spot.address) {
+    facts.push(`<span class="itin-res-fact">地點：${escapeHtml([spot.address, spot.station_hint].filter(Boolean).join(' · '))}</span>`);
+  }
+  const factsHtml = (facts.length || mapsUrl) ? `
+    <div class="itin-res-facts">
+      ${facts.join('')}
+      ${mapsUrl ? `<a class="itin-res-fact link" href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener noreferrer">Google 地圖 ↗</a>` : ''}
+    </div>` : '';
+
+  const tipsHtml = (spot.tips || []).length ? `
+    <div class="itin-res-block">
+      <div class="itin-res-block-label">功課提醒</div>
+      <ul class="itin-res-tips">
+        ${spot.tips.map(t => `<li>${escapeHtml(t)}</li>`).join('')}
+      </ul>
+    </div>` : '';
+
+  const mentionsHtml = (spot.mentions || []).length ? `
+    <div class="itin-res-mentions">
+      ${spot.mentions.map(m => {
+        const safeUrl = itinSafeHttpUrl(m.url);
+        const isYt = m.source_type === 'youtube';
+        const badge = isYt
+          ? `${icon('play',{size:12})} ${escapeHtml(m.author || 'YouTube')}${m.timestamp ? ` ${escapeHtml(m.timestamp)}` : ''}`
+          : `${icon('bookOpen',{size:12})} ${escapeHtml(m.author || '攻略文章')}`;
+        return `
+          <div class="itin-res-mention-row">
+            ${safeUrl
+              ? `<a class="itin-res-mention-src ${isYt ? 'yt' : 'web'}" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(m.title || '')}">${badge}</a>`
+              : `<span class="itin-res-mention-src ${isYt ? 'yt' : 'web'}">${badge}</span>`}
+            <span class="itin-res-mention-quote">${escapeHtml(m.quote || m.title || '')}</span>
+          </div>`;
+      }).join('')}
+    </div>` : '';
+
+  return `
+    <article class="itin-res-card ${count >= 2 ? 'is-consensus' : ''}">
+      <div class="itin-res-card-top">
+        ${photoUrl ? `<img class="itin-res-photo" src="${escapeHtml(photoUrl)}" alt="${escapeHtml(spot.name || '')}" loading="lazy" onerror="this.remove()">` : ''}
+        <div class="itin-res-card-title-wrap">
+          <div class="itin-res-card-badges">
+            <span class="itin-res-cat-tag cat-${escapeHtml(spot.category || 'sight')}">${escapeHtml(catLabel)}</span>
+            ${spot.area ? `<span class="itin-res-area-tag">${escapeHtml(spot.area)}</span>` : ''}
+            ${consensusBadge}
+          </div>
+          <h4>
+            ${escapeHtml(spot.name)}
+            ${spot.local_name ? `<small>${escapeHtml(spot.local_name)}</small>` : ''}
+          </h4>
+          ${spot.summary ? `<p class="itin-res-summary">${escapeHtml(spot.summary)}</p>` : ''}
+        </div>
+      </div>
+
+      ${itemsHtml}
+      ${factsHtml}
+      ${tipsHtml}
+      ${mentionsHtml}
+
+      <div class="itin-res-card-foot">
+        <div class="itin-res-tags-mini">
+          ${(spot.tags || []).slice(0, 3).map(t => `<span>#${escapeHtml(t)}</span>`).join('')}
+        </div>
+        <div class="itin-res-card-acts">
+          ${isFood ? `
+            <select class="itin-res-slot-sel" id="itin-res-slot-${origIdx}" aria-label="指定餐期">
+              <option value="">不限餐期</option>
+              <option value="lunch">排為午餐</option>
+              <option value="dinner">排為晚餐</option>
+            </select>` : ''}
+          <button type="button" class="btn ${already ? 'btn-ghost' : 'btn-track'} btn-sm"
+            data-itin-action="research-add" data-spot-idx="${origIdx}"
+            ${already ? 'disabled' : ''}>
+            ${already ? '✓ 已在行程' : '＋ 加入行程'}
+          </button>
+        </div>
+      </div>
+    </article>`;
+}
+
+async function itinAddResearchedSpot(spotIdx, btn) {
+  if (!_itinTrip || !_itinResearch || !(_itinResearch.spots || [])[spotIdx]) return;
+  const spot = _itinResearch.spots[spotIdx];
+  const dayVal = document.getElementById('itin-q-day')?.value || '';
+  const dayIndex = dayVal ? Number(dayVal) : null;
+  const slotSel = document.getElementById(`itin-res-slot-${spotIdx}`);
+  const mealSlot = slotSel && slotSel.value ? slotSel.value : null;
+
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '定位加入中…';
+  }
+  try {
+    const res = await planPost(
+      `/api/trips/${encodeURIComponent(_itinTrip)}/itinerary/research/add`,
+      { spot, day_index: dayIndex, meal_slot: mealSlot });
+    _itinResearchAdded.add(String(spot.name || '').trim().toLowerCase());
+    const targetLabel = dayIndex ? `Day ${dayIndex}` : '待安排候選清單';
+    if (res.warning) {
+      toast(`已加入 ${targetLabel}（${res.warning}）`, 'info');
+    } else {
+      toast(`已將「${spot.name}」連同功課筆記加入 ${targetLabel}`, 'success');
+    }
+    _itinResearchOpen = true;
+    await loadItinerary(_itinTrip);
+  } catch (e) {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '＋ 加入行程';
+    }
+    toast(`加入失敗：${e.message}`, 'error');
+  }
 }

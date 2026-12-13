@@ -45,8 +45,6 @@ function bkCoverageHtml(cov, stays) {
 
 function bkStayRowHtml(s) {
   const meta = [
-    s.checkin_time ? `入住 ${escapeHtml(s.checkin_time)}` : null,
-    s.checkout_time ? `退房 ${escapeHtml(s.checkout_time)}` : null,
     s.confirmation ? `確認碼 ${escapeHtml(s.confirmation)}` : null,
     s.platform ? escapeHtml(s.platform) : null,
     s.price_twd != null ? planMoney(s.price_twd) : null,
@@ -55,15 +53,16 @@ function bkStayRowHtml(s) {
     <div class="bk-row is-editable" role="button" tabindex="0"
       aria-label="編輯住宿：${escapeHtml(s.name)}"
       onclick="bkEditStay(${s.id})" onkeydown="bkRowKey(event, () => bkEditStay(${s.id}))">
-      <span class="bk-ic">${icon('hotel', { size: 16 })}</span>
+      <div class="bk-dates">
+        <span>入住 <b>${bkShortDate(s.checkin_date)}</b> ${escapeHtml(s.checkin_time || '')}</span>
+        <span>退房 <b>${bkShortDate(s.checkout_date)}</b> ${escapeHtml(s.checkout_time || '')}</span>
+      </div>
       <div class="bk-main">
-        <div class="bk-t">${escapeHtml(s.name)}</div>
-        <div class="bk-d"><span class="bk-when">${bkShortDate(s.checkin_date)} – ${bkShortDate(s.checkout_date)}
-          · ${s.nights} 晚</span>${meta ? ` · ${meta}` : ''}</div>
+        <div class="bk-t">${escapeHtml(s.name)} <small>${s.nights} 晚</small></div>
+        ${meta ? `<div class="bk-d">${meta}</div>` : ''}
         ${s.free_cancel_until
           ? `<div class="bk-d">免費取消到 ${escapeHtml(s.free_cancel_until)}</div>` : ''}
-        ${s.located ? '' : `<div class="bk-d warn">還沒定位 —— 排程不會從這裡算路線。
-          點這一列，用「在 Google 找這間」補上。</div>`}
+        ${s.located ? '' : `<div class="bk-d warn">尚未定位。點選住宿補上位置，才能計算交通時間。</div>`}
       </div>
       <span class="bk-chev">${icon('pencil', { size: 14 })}</span>
     </div>`;
@@ -124,6 +123,19 @@ function bkReservationGroupsHtml(reservations) {
   }).join('');
 }
 
+function bkTripRouteSummaryHtml(t) {
+  if (!t) return '';
+  const type = t.trip_type || 'roundtrip';
+  const badges = [];
+  if (type === 'open_jaw' && t.open_jaw_return_origin) {
+    badges.push(`<div class="bk-d">不同點進出（Open-Jaw）：去程 ${escapeHtml(t.origin)} → ${escapeHtml(t.destination)} · 回程 ${escapeHtml(t.open_jaw_return_origin)} → ${escapeHtml(t.origin)}</div>`);
+  } else if (type === 'multi_city' && (t.multi_city || []).length) {
+    const stops = t.multi_city.map(s => escapeHtml(s.city_code || s.airport || s.city || '')).filter(Boolean).join(' → ');
+    if (stops) badges.push(`<div class="bk-d">多城市串聯：${stops}</div>`);
+  }
+  return badges.join('');
+}
+
 function bookingsViewHtml(data) {
   const t = data.trip;
   const stays = data.stays || [];
@@ -133,6 +145,7 @@ function bookingsViewHtml(data) {
       <section class="ts-card">
         <div class="ts-card-head"><h3>${icon('plane', { size: 16 })}航班</h3>
           <button type="button" class="ts-card-link" onclick="openBookedForm()">${icon('pencil', { size: 14 })}編輯</button></div>
+        ${bkTripRouteSummaryHtml(t)}
         ${typeof tsFlightsHtml === 'function' ? tsFlightsHtml(t) : ''}
       </section>
       <section class="ts-card" id="trip-bookings">
@@ -281,7 +294,22 @@ function bkPickPlace(index) {
   bkLocatedLine();
 }
 
-async function bkEditStay(stayId) {
+// 從日期進入時只填到下一間住宿的入住日，避免跨過已有的訂位。
+function bkNightHtml(date) {
+  const trip = currentTrip?.trip;
+  if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date) || !trip || !(trip.depart_date <= date && date < trip.return_date)) return '';
+  const matches = (currentTrip.stays || []).filter(s => s.checkin_date <= date && date < s.checkout_date);
+  const stay = matches[0];
+  const action = matches.length > 1 ? "switchTripView('bookings')"
+    : stay ? `bkEditStay(${stay.id})` : `bkEditStay(null, '${date}')`;
+  const label = matches.length > 1 ? '住宿重疊，查看訂位'
+    : stay ? escapeHtml(stay.name) : '新增住宿';
+  return `<button type="button" class="bk-tonight ${matches.length === 1 ? '' : 'open'}"
+    onclick="${escapeHtml(action)}">${icon('hotel', {size: 16})}
+    <span>當晚住宿</span><strong>${label}</strong>${icon(stay ? 'chevronRight' : 'plus', {size: 16})}</button>`;
+}
+
+async function bkEditStay(stayId, from = null) {
   const existing = stayId == null ? null : (currentTrip.stays || []).find(s => s.id === stayId);
   const t = currentTrip.trip;
   const stays = currentTrip.stays || [];
@@ -316,9 +344,11 @@ async function bkEditStay(stayId) {
     // 新的一段從上一段退房那天接著住，第一段從出發日開始 —— 這是最常見的填法。
     // 退房日預填回程日，但前面已經住滿到回程日時就留空：入住＝退房是一個不能存的
     // 區間，預填它等於要使用者先發現錯、再改掉。
-    const checkin = last ? last.checkout_date : t.depart_date;
+    const checkin = from || (last ? last.checkout_date : t.depart_date);
+    const checkout = from ? [t.return_date, ...stays.map(s => s.checkin_date)]
+      .filter(d => d > checkin).sort()[0] : t.return_date;
     bkFill({ 'bk-s-in': checkin,
-             'bk-s-out': t.return_date && t.return_date > checkin ? t.return_date : null });
+             'bk-s-out': checkout > checkin ? checkout : null });
   }
   bkLocatedLine();
   const body = await pending;

@@ -565,3 +565,341 @@ async function openNewTripModal() {
 
 /* 舊的頁尾表單已經拿掉；保留名字給可能還在呼叫它的地方。 */
 function addManualTrip() { openNewTripModal(); }
+
+/* ---------- M2F: 憑證解析、社群匯入、護航建議、航班動態、旅伴分享、回憶覆盤 ---------- */
+
+const MAX_INTAKE_CLIENT_BYTES = 10 * 1024 * 1024;
+let _lastIntakeDraft = null;
+
+function _readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = String(reader.result || '');
+      resolve(res.includes(',') ? res.split(',')[1] : res);
+    };
+    reader.onerror = () => reject(new Error('讀取檔案失敗'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function openIntakeModal() {
+  if (!currentTrip || !currentTrip.trip) return;
+  const tripId = currentTrip.trip.id;
+  _lastIntakeDraft = null;
+  openModal({
+    title: '匯入收據／確認信草稿',
+    bodyHtml: `
+      <div class="bk-form">
+        <div style="font-size:12px;color:var(--muted);margin-bottom:8px">
+          支援收據照片（JPG/PNG/WebP）、電子機票或訂房確認信（.eml / .html / .pdf / 純文字），上限 10 MB。解析後先產生草稿，確認無誤才寫入。
+        </div>
+        <label class="bk-field">選擇檔案（選填）
+          <input id="in-file" type="file" accept="image/*,.eml,.html,.htm,.pdf,.txt">
+        </label>
+        <label class="bk-field">或直接貼上確認信／收據文字
+          <textarea id="in-text" rows="5" placeholder="例：Booking.com 確認碼 ABC123，入住 2027-01-15，退房 2027-01-18，NT$12,000..."></textarea>
+        </label>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button type="button" class="btn btn-ghost btn-sm" onclick="runIntakeParse()">解析成草稿</button>
+          <span id="in-parse-status" class="ts-small ts-muted"></span>
+        </div>
+        <div id="in-draft-box" style="margin-top:10px"></div>
+      </div>`,
+    confirmLabel: '確認寫入草稿',
+    onConfirm: async () => {
+      if (!_lastIntakeDraft) {
+        toast('請先按「解析成草稿」', 'info');
+        return;
+      }
+      const kindEl = document.getElementById('in-draft-kind');
+      const fieldsEl = document.getElementById('in-draft-fields');
+      let parsedFields = _lastIntakeDraft.fields || {};
+      if (fieldsEl && fieldsEl.value.trim()) {
+        try {
+          parsedFields = JSON.parse(fieldsEl.value);
+        } catch (e) {
+          toast(`欄位 JSON 格式有誤：${e.message}`, 'error');
+          return;
+        }
+      }
+      const kind = kindEl ? kindEl.value : _lastIntakeDraft.kind;
+      try {
+        await planPost(`/api/trips/${encodeURIComponent(tripId)}/intake/commit`, {
+          kind,
+          fields: parsedFields,
+        });
+        closeModal(true);
+        toast('已確認寫入旅程', 'success');
+        openTrip(tripId);
+      } catch (e) {
+        toast(`寫入失敗：${e.message}`, 'error');
+      }
+    },
+  });
+}
+
+async function runIntakeParse() {
+  if (!currentTrip || !currentTrip.trip) return;
+  const tripId = currentTrip.trip.id;
+  const fileInput = document.getElementById('in-file');
+  const textInput = document.getElementById('in-text');
+  const statusEl = document.getElementById('in-parse-status');
+  const box = document.getElementById('in-draft-box');
+  const file = fileInput && fileInput.files && fileInput.files[0];
+  const rawText = textInput ? textInput.value.trim() : '';
+
+  if (!file && !rawText) {
+    toast('請先選擇檔案或貼上文字', 'info');
+    return;
+  }
+  if (file && file.size > MAX_INTAKE_CLIENT_BYTES) {
+    toast('檔案超過 10 MB 上限', 'error');
+    return;
+  }
+
+  if (statusEl) statusEl.textContent = '解析中…';
+  try {
+    const payload = { raw_text: rawText || null };
+    if (file) {
+      payload.filename = file.name;
+      payload.content_type = file.type || null;
+      payload.content_base64 = await _readFileAsBase64(file);
+    }
+    const draft = await planPost(`/api/trips/${encodeURIComponent(tripId)}/intake/parse`, payload);
+    _lastIntakeDraft = draft;
+    if (statusEl) statusEl.textContent = `信心度 ${Math.round((draft.confidence || 0) * 100)}%（尚未寫入）`;
+    const warns = (draft.warnings || []).map(w => `<div class="ts-risk">${escapeHtml(w)}</div>`).join('');
+    box.innerHTML = `
+      ${warns}
+      <label class="bk-field">識別類型
+        <select id="in-draft-kind">
+          ${['expense', 'stay', 'flight', 'reservation'].map(k =>
+            `<option value="${k}" ${draft.kind === k ? 'selected' : ''}>${k}</option>`
+          ).join('')}
+        </select>
+      </label>
+      <label class="bk-field">草稿欄位（可微調後按「確認寫入草稿」）
+        <textarea id="in-draft-fields" rows="6">${escapeHtml(JSON.stringify(draft.fields || {}, null, 2))}</textarea>
+      </label>`;
+  } catch (e) {
+    if (statusEl) statusEl.textContent = '';
+    box.innerHTML = `<div class="notice error">${escapeHtml(e.message)}</div>`;
+  }
+}
+
+async function openExtractPlacesModal() {
+  if (!currentTrip || !currentTrip.trip) return;
+  const tripId = currentTrip.trip.id;
+  openModal({
+    title: '從貼文／網址擷取景點進候選池',
+    bodyHtml: `
+      <div class="bk-form">
+        <label class="bk-field">貼上部落格／IG／Threads 網址或文章文字
+          <textarea id="ep-input" rows="5" placeholder="貼上攻略網址或直接貼上推薦清單文字…"></textarea>
+        </label>
+        <div id="ep-result"></div>
+      </div>`,
+    confirmLabel: '擷取並驗證',
+    onConfirm: async () => {
+      const val = (document.getElementById('ep-input')?.value || '').trim();
+      const resBox = document.getElementById('ep-result');
+      if (!val) { toast('請貼上網址或文章內容', 'info'); return; }
+      if (resBox) resBox.innerHTML = '<div class="plan-empty"><span class="spinner"></span> 擷取與驗證地點中…</div>';
+      try {
+        const res = await planPost(`/api/trips/${encodeURIComponent(tripId)}/extract-places`, {
+          url_or_text: val,
+          import_to_candidates: true,
+        });
+        const added = res.added || [];
+        const unv = res.unverified || [];
+        const warns = (res.warnings || []).map(w => `<div class="ts-small ts-muted">${escapeHtml(w)}</div>`).join('');
+        if (resBox) {
+          resBox.innerHTML = `
+            <div style="margin-top:8px">
+              <strong>已加入候選池 ${added.length} 筆</strong>（查無或略過 ${unv.length} 筆）
+              ${warns}
+            </div>`;
+        }
+        toast(`已擷取並匯入 ${added.length} 個地點到候選池`, added.length ? 'success' : 'info');
+        if (typeof loadItinerary === 'function') loadItinerary(tripId).catch(() => {});
+        if (added.length) closeModal(true);
+      } catch (e) {
+        if (resBox) resBox.innerHTML = `<div class="notice error">${escapeHtml(e.message)}</div>`;
+      }
+    },
+  });
+}
+
+async function checkTripFlightStatus() {
+  if (!currentTrip || !currentTrip.trip) return;
+  const t = currentTrip.trip;
+  const flightNo = await promptModal('查詢即時航班動態', {
+    placeholder: '輸入航班代號（例：CI156、BR132）',
+    defaultValue: '',
+  });
+  if (flightNo === null) return;
+  try {
+    const q = new URLSearchParams();
+    if (flightNo.trim()) q.set('flight_number', flightNo.trim());
+    if (t.depart_date) q.set('flight_date', t.depart_date);
+    const data = await planGet(`/api/trips/${encodeURIComponent(t.id)}/flight-status?${q.toString()}`);
+    if (!data.available) {
+      toast(data.reason || '目前無法取得即時航班動態', 'info');
+      return;
+    }
+    const delayTxt = data.dep_delay_min ? `延誤 ${data.dep_delay_min} 分鐘` : '準點';
+    const gateTxt = [data.terminal ? `航廈 ${data.terminal}` : '', data.gate ? `登機門 ${data.gate}` : ''].filter(Boolean).join(' · ');
+    const preview = data.day1_preview
+      ? `<div class="ts-risk" style="margin-top:8px">Day 1 抵達時間窗建議由 <b>${escapeHtml(data.day1_preview.old_window_start)}</b> 延後至 <b>${escapeHtml(data.day1_preview.new_window_start)}</b></div>`
+      : '';
+    openModal({
+      title: `航班動態｜${data.flight_number}（${data.flight_date}）`,
+      bodyHtml: `
+        <div>狀態：<b>${escapeHtml(data.status || '未知')}</b> · ${escapeHtml(delayTxt)}</div>
+        ${gateTxt ? `<div class="ts-small ts-muted">${escapeHtml(gateTxt)}</div>` : ''}
+        ${preview}`,
+      confirmLabel: '知道了',
+      onConfirm: () => closeModal(true),
+    });
+  } catch (e) {
+    toast(`查詢失敗：${e.message}`, 'error');
+  }
+}
+
+async function openTripShareModal() {
+  if (!currentTrip || !currentTrip.trip) return;
+  const tripId = currentTrip.trip.id;
+  try {
+    const share = await planPost(`/api/trips/${encodeURIComponent(tripId)}/share`, { ttl_days: 14 });
+    const fullUrl = `${location.origin}${share.share_url}`;
+    const dlUrl = `${location.origin}${share.download_url}`;
+    openModal({
+      title: '旅伴共編分享頁（唯讀 + 投票）',
+      bodyHtml: `
+        <div class="bk-form">
+          <div class="ts-small ts-muted" style="margin-bottom:8px">
+            已自動隱藏訂位代號 PNR、確認碼、機酒金額與花費帳本，可安心分享給旅伴查看與投票。
+          </div>
+          <input id="sh-url" type="text" readonly value="${escapeHtml(fullUrl)}" style="width:100%">
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <a class="btn btn-primary btn-sm" href="${escapeHtml(share.share_url)}" target="_blank" rel="noopener">開啟分享頁</a>
+            <a class="btn btn-ghost btn-sm" href="${escapeHtml(dlUrl)}" download>下載離線 HTML</a>
+          </div>
+        </div>`,
+      confirmLabel: '複製連結',
+      onConfirm: async () => {
+        try {
+          if (navigator.clipboard) await navigator.clipboard.writeText(fullUrl);
+          toast('已複製分享連結', 'success');
+        } catch (_) {}
+        closeModal(true);
+      },
+    });
+  } catch (e) {
+    toast(`建立分享失敗：${e.message}`, 'error');
+  }
+}
+
+async function openTripRetroModal() {
+  if (!currentTrip || !currentTrip.trip) return;
+  const tripId = currentTrip.trip.id;
+  openModal({
+    title: '生成回憶日誌與花費覆盤',
+    bodyHtml: `
+      <div class="bk-form">
+        <div class="bk-grid">
+          <label class="bk-field">整體評分（1–5）
+            <input id="rt-rating" type="number" min="1" max="5" value="5">
+          </label>
+          <label class="bk-field">行程節奏感受
+            <select id="rt-pace">
+              <option value="適中">適中</option>
+              <option value="太趕">太趕</option>
+              <option value="太鬆">太鬆</option>
+            </select>
+          </label>
+        </div>
+        <label class="bk-field">旅程心得備註（選填）
+          <textarea id="rt-notes" rows="3" placeholder="例：清水寺早上八點去剛剛好，下次可以多留一點時間逛宇治。"></textarea>
+        </label>
+        <div id="rt-output"></div>
+      </div>`,
+    confirmLabel: '生成並儲存報告',
+    onConfirm: async () => {
+      const ratingVal = Number(document.getElementById('rt-rating')?.value || 5);
+      const paceVal = document.getElementById('rt-pace')?.value || null;
+      const notesVal = (document.getElementById('rt-notes')?.value || '').trim() || null;
+      const out = document.getElementById('rt-output');
+      try {
+        const res = await planPost(`/api/trips/${encodeURIComponent(tripId)}/retrospective`, {
+          rating: ratingVal,
+          pace_feedback: paceVal,
+          notes: notesVal,
+        });
+        const st = res.stats || {};
+        if (out) {
+          out.innerHTML = `
+            <div style="margin-top:8px;padding:10px;border-radius:8px;background:var(--bg-soft, #f8fafc)">
+              <div><b>已儲存覆盤報告</b> · 實花 NT$${Number(st.total_twd || 0).toLocaleString()} · 景點 ${st.visited_pois_count || 0} 處 · 餐廳 ${st.visited_meals_count || 0} 家</div>
+              <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+                <a class="btn btn-primary btn-sm" href="${API}/api/trips/${encodeURIComponent(tripId)}/retrospective/export?format=html" target="_blank" rel="noopener">預覽 HTML</a>
+                <a class="btn btn-ghost btn-sm" href="${API}/api/trips/${encodeURIComponent(tripId)}/retrospective/export?format=html&download=1" download>下載 HTML</a>
+                <a class="btn btn-ghost btn-sm" href="${API}/api/trips/${encodeURIComponent(tripId)}/retrospective/export?format=md&download=1" download>下載 Markdown</a>
+              </div>
+            </div>`;
+        }
+        toast('回憶日誌與花費覆盤已生成', 'success');
+      } catch (e) {
+        if (out) out.innerHTML = `<div class="notice error">${escapeHtml(e.message)}</div>`;
+      }
+    },
+  });
+}
+
+async function loadGuardianAlerts(tripId) {
+  const host = document.getElementById('trip-guardian-host');
+  if (!host) return;
+  try {
+    const data = await planGet(`/api/trips/${encodeURIComponent(tripId)}/guardian`);
+    const list = (data.suggestions || []).filter(s => s.status === 'pending');
+    if (!list.length) {
+      host.innerHTML = '<div class="fc-rail-sub">目前沒有豪雨或降價重訂提醒。</div>';
+      return;
+    }
+    host.innerHTML = list.map(s => `
+      <div class="ts-risk" style="margin-bottom:8px">
+        <div><strong>${escapeHtml(s.title)}</strong></div>
+        <div style="display:flex;gap:6px;margin-top:6px">
+          <button type="button" class="btn btn-primary btn-sm" onclick="applyGuardianSuggestion(${s.id})">套用備案</button>
+          <button type="button" class="btn btn-ghost btn-sm" onclick="dismissGuardianSuggestion(${s.id})">略過</button>
+        </div>
+      </div>`).join('');
+  } catch (_) {
+    host.innerHTML = '<div class="fc-rail-sub">無法讀取護航狀態。</div>';
+  }
+}
+
+async function applyGuardianSuggestion(suggestionId) {
+  if (!currentTrip || !currentTrip.trip) return;
+  const tripId = currentTrip.trip.id;
+  try {
+    await planPost(`/api/trips/${encodeURIComponent(tripId)}/guardian/${suggestionId}/apply`, {});
+    toast('已套用護航建議（已建立版本快照可隨時還原）', 'success');
+    openTrip(tripId);
+  } catch (e) {
+    toast(`套用失敗：${e.message}`, 'error');
+  }
+}
+
+async function dismissGuardianSuggestion(suggestionId) {
+  if (!currentTrip || !currentTrip.trip) return;
+  const tripId = currentTrip.trip.id;
+  try {
+    await planPost(`/api/trips/${encodeURIComponent(tripId)}/guardian/${suggestionId}/dismiss`, {});
+    toast('已略過這項提醒', 'info');
+    loadGuardianAlerts(tripId);
+  } catch (e) {
+    toast(`操作失敗：${e.message}`, 'error');
+  }
+}
