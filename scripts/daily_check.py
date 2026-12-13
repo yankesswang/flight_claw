@@ -38,12 +38,15 @@ sys.path.insert(0, SCRIPTS)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import alerts
+import flight_status
 import fx
+import guardian
 import notify
 import scan_ops
 import signals
 import source_health
 import status as run_status
+import usage
 from advice import build_price_advice
 from airports import label as _airport_label
 from database import PriceHistory, TrackedFlight, get_session, init_db
@@ -328,13 +331,29 @@ def run() -> dict:
         print(f"  [彈性追蹤] 提醒評估失敗: {exc}")
     _send_digest(pending, stay_pending)
 
+    guardian_summary: dict = {"checked_trips": 0, "notified": 0}
+    try:
+        guardian_summary = guardian.run_checks(notify_user=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"  [出遊護航] 檢查失敗，略過: {exc}")
+
+    flight_status_summary: dict = {"checked": 0, "results": []}
+    try:
+        with usage.attribute("daily_check"):
+            flight_status_summary = flight_status.check_upcoming()
+    except Exception as exc:  # noqa: BLE001
+        print(f"  [航班動態] 檢查失敗，略過: {exc}")
+
     outcome_status = "ok" if failed == 0 else ("failed" if ok == 0 else "partial")
     run_status.record_run(
         "daily_check", outcome_status, started,
         ok_count=ok, skipped_count=skipped, failed_count=failed,
         rate_limited_count=rate_limited, failures=failures,
         meta={"archived": archived, "alerts": len(pending),
-              "stay_alerts": len(stay_pending)},
+              "stay_alerts": len(stay_pending),
+              "guardian_checked": guardian_summary.get("checked_trips", 0),
+              "guardian_notified": guardian_summary.get("notified", 0),
+              "flight_status_checked": flight_status_summary.get("checked", 0)},
     )
 
     print(
@@ -345,7 +364,8 @@ def run() -> dict:
     if failed:
         print("  失敗項目可在系統狀態頁一鍵重跑。")
     return {"ok": ok, "skipped": skipped, "failed": failed, "alerts": len(pending),
-            "stay_alerts": len(stay_pending)}
+            "stay_alerts": len(stay_pending), "guardian": guardian_summary,
+            "flight_status": flight_status_summary}
 
 
 if __name__ == "__main__":

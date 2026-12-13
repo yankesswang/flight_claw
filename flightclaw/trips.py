@@ -29,11 +29,14 @@ from datetime import date, datetime, timedelta, timezone
 
 try:
     from . import (
-        airlines, airports, cities, climate, costs, events, pricebook, trip_bookings, trip_cost,
-        trip_expenses,
+        airlines, airports, cities, climate, costs, events, preflight, pricebook,
+        trip_bookings, trip_cost, trip_expenses, trip_shopping,
     )
     from .database import StayBooking, StayTrack, TrackedFlight, get_session
-    from .trip_models import Trip, TripChecklistItem, TripCostSnapshot
+    from .trip_models import (
+        ProactiveSuggestion, Trip, TripChecklistItem, TripCostSnapshot,
+        TripMemory, TripRetrospective, TripShare, TripShareVote,
+    )
 except ImportError:  # loaded via sys.path, which is how every entry point runs
     import airlines
     import airports
@@ -41,12 +44,17 @@ except ImportError:  # loaded via sys.path, which is how every entry point runs
     import climate
     import costs
     import events
+    import preflight
     import pricebook
     import trip_bookings
     import trip_cost
     import trip_expenses
+    import trip_shopping
     from database import StayBooking, StayTrack, TrackedFlight, get_session
-    from trip_models import Trip, TripChecklistItem, TripCostSnapshot
+    from trip_models import (
+        ProactiveSuggestion, Trip, TripChecklistItem, TripCostSnapshot,
+        TripMemory, TripRetrospective, TripShare, TripShareVote,
+    )
 
 PLANNING, BOOKED, DONE = "planning", "booked", "done"
 
@@ -115,6 +123,9 @@ def _serialize(trip: Trip) -> dict:
         "stay_free_cancel_until": trip.stay_free_cancel_until,
         "cost_overrides": json.loads(trip.cost_overrides_json or "{}"),
         "travelers": json.loads(trip.travelers_json or "[]"),
+        "trip_type": getattr(trip, "trip_type", None) or "roundtrip",
+        "open_jaw_return_origin": getattr(trip, "open_jaw_return_origin", None),
+        "multi_city": json.loads(getattr(trip, "multi_city_json", None) or "[]"),
         "notes": trip.notes,
         "created_at": trip.created_at.isoformat() if trip.created_at else None,
         "updated_at": trip.updated_at.isoformat() if trip.updated_at else None,
@@ -146,18 +157,37 @@ def _countdown(days: int | None, phase: str) -> str:
 def create(origin: str, destination: str, depart: str, return_date: str | None,
            name: str | None = None, adults: int = 2, rooms: int = 1,
            flight_id: str | None = None, stay_track_id: str | None = None,
-           status: str = PLANNING) -> dict:
+           status: str = PLANNING,
+           trip_type: str = "roundtrip",
+           open_jaw_return_origin: str | None = None,
+           multi_city: list[dict] | None = None) -> dict:
     origin, destination = (origin or "").upper(), (destination or "").upper()
+    return_origin = (open_jaw_return_origin or "").strip().upper() or None
+    mc_list = list(multi_city) if multi_city else []
+    eff_type = (trip_type or "roundtrip").strip() or "roundtrip"
+    if eff_type == "roundtrip":
+        if return_origin and return_origin != destination:
+            eff_type = "open_jaw"
+        elif mc_list and len(mc_list) >= 2:
+            eff_type = "multi_city"
     city_code = cities.for_airport(destination) or destination
     trip_id = _new_id(origin, destination, depart)
+    default_name = (
+        f"{airports.name(origin)} → {airports.name(destination)} / {airports.name(return_origin)} → {airports.name(origin)}"
+        if return_origin and return_origin != destination
+        else f"{airports.name(origin)} → {airports.name(destination)}"
+    )
     with get_session() as session:
         trip = Trip(
             id=trip_id,
-            name=name or f"{airports.name(origin)} → {airports.name(destination)}",
+            name=name or default_name,
             origin=origin, destination=destination, city_code=city_code,
             depart_date=depart, return_date=return_date,
             adults=max(1, adults), rooms=max(1, rooms),
             status=status, flight_id=flight_id, stay_track_id=stay_track_id,
+            trip_type=eff_type,
+            open_jaw_return_origin=return_origin,
+            multi_city_json=json.dumps(mc_list, ensure_ascii=False) if mc_list else None,
         )
         session.add(trip)
         session.commit()
@@ -227,7 +257,7 @@ _EDITABLE = {
     "outbound_dep", "outbound_arr", "inbound_dep", "inbound_arr",
     "outbound_terminal", "stay_name", "stay_free_cancel_until", "notes",
     "booked_flight_twd", "booked_stay_twd", "flight_id", "stay_track_id",
-    "depart_date", "return_date",
+    "depart_date", "return_date", "trip_type", "open_jaw_return_origin",
 }
 
 
@@ -242,12 +272,19 @@ def update(trip_id: str, **fields) -> dict | None:
                 continue
             if key in ("depart_date", "return_date") and getattr(trip, key) != value:
                 dates_changed = True
+            if key == "open_jaw_return_origin" and isinstance(value, str):
+                value = value.strip().upper() or None
             setattr(trip, key, value)
         if fields.get("status") == BOOKED and trip.booked_at is None:
             trip.booked_at = _utcnow()
         if fields.get("cost_overrides") is not None:
             trip.cost_overrides_json = json.dumps(fields["cost_overrides"],
                                                   ensure_ascii=False)
+        if fields.get("multi_city") is not None:
+            mc = fields["multi_city"]
+            trip.multi_city_json = json.dumps(mc, ensure_ascii=False) if mc else None
+            if mc and len(mc) >= 2 and trip.trip_type == "roundtrip":
+                trip.trip_type = "multi_city"
         trip.updated_at = _utcnow()
         session.commit()
     # 舊的單一住宿欄位（iOS App、訂位表單還會送）轉成住宿列。在重生成清單之前做，
@@ -279,9 +316,24 @@ def delete(trip_id: str) -> bool:
         if trip is None:
             return False
         session.query(TripChecklistItem).filter(
-            TripChecklistItem.trip_id == trip_id).delete()
+            TripChecklistItem.trip_id == trip_id).delete(synchronize_session=False)
         session.query(TripCostSnapshot).filter(
-            TripCostSnapshot.trip_id == trip_id).delete()
+            TripCostSnapshot.trip_id == trip_id).delete(synchronize_session=False)
+        share_tokens = [
+            row[0]
+            for row in session.query(TripShare.token).filter(TripShare.trip_id == trip_id).all()
+        ]
+        if share_tokens:
+            session.query(TripShareVote).filter(
+                TripShareVote.token.in_(share_tokens)).delete(synchronize_session=False)
+        session.query(TripShare).filter(
+            TripShare.trip_id == trip_id).delete(synchronize_session=False)
+        session.query(ProactiveSuggestion).filter(
+            ProactiveSuggestion.trip_id == trip_id).delete(synchronize_session=False)
+        session.query(TripRetrospective).filter(
+            TripRetrospective.trip_id == trip_id).delete(synchronize_session=False)
+        session.query(TripMemory).filter(
+            TripMemory.trip_id == trip_id).delete(synchronize_session=False)
         session.delete(trip)
         session.commit()
     # 當地行程也要跟著走。外鍵上寫著 CASCADE，但 SQLite 沒開 foreign_keys，
@@ -293,6 +345,7 @@ def delete(trip_id: str) -> bool:
     itinerary.purge(trip_id)
     trip_bookings.purge(trip_id)
     trip_expenses.purge(trip_id)
+    trip_shopping.purge(trip_id)
     return True
 
 
@@ -371,25 +424,27 @@ def _auto_items(trip: dict) -> list[dict]:
             f"約 {profile.get('transfer_min')} 分鐘，單程每人約 NT${round(profile['transfer'])}。"
             "有些票線上買比較便宜。", order=40)
 
-    # --- 天氣與行李 ---
+    # --- 天氣與智慧打包行李（P2-1） ---
+    shop_weight = 0.0
+    try:
+        shop_weight = float(trip_shopping.baggage_rollup(trip["id"]).get("shopping_weight_kg") or 0.0)
+    except Exception:
+        shop_weight = 0.0
+    packing = preflight.smart_packing(
+        trip["origin"], trip["destination"],
+        trip["depart_date"], trip["return_date"],
+        airline=trip.get("airline"),
+        adults=trip.get("adults") or 1,
+        city_code=trip.get("city_code") or trip["destination"],
+        shopping_weight_kg=shop_weight,
+    )
+    items.extend(packing.get("items") or [])
     outlook = climate.outlook(trip["city_code"] or trip["destination"],
                               trip["depart_date"], trip["return_date"] or trip["depart_date"])
-    if outlook.get("available"):
-        low = outlook.get("temp_min")
-        rain = outlook.get("rain_day_pct")
-        if low is not None and low <= 10:
-            add("warm_clothes", f"帶保暖衣物（當地夜間約 {low:.0f}°C）", "pack",
-                depart - timedelta(days=2), outlook.get("summary"), order=50)
-        if low is not None and low <= 0:
-            add("winter_gear", "防滑鞋與厚外套", "pack", depart - timedelta(days=3),
-                "當地會結冰，一般球鞋在結冰路面上很危險。", order=49)
-        if rain is not None and rain >= 35:
-            add("rain_gear", f"帶雨具（歷史降雨日約 {rain}%）", "pack",
-                depart - timedelta(days=2), outlook.get("summary"), order=51)
-        if outlook.get("sunset"):
-            add("daylight", f"當地日落約 {outlook['sunset']}", "weather",
-                depart - timedelta(days=7),
-                "排戶外行程時把這個算進去 —— 天黑之後很多景點就沒得看了。", order=60)
+    if outlook.get("available") and outlook.get("sunset"):
+        add("daylight", f"當地日落約 {outlook['sunset']}", "weather",
+            depart - timedelta(days=7),
+            "排戶外行程時把這個算進去 —— 天黑之後很多景點就沒得看了。", order=60)
     for risk in outlook.get("risks") or []:
         if risk.get("severity") == "high":
             add(f"risk_{risk['risk']}", f"注意{risk['label']}", "weather",
@@ -527,6 +582,10 @@ def cost_now(trip_id: str, style: str = "standard") -> dict | None:
         airline=trip["airline"],
         stay_track_id=trip["stay_track_id"],
         overrides=trip["cost_overrides"],
+        trip_type=trip.get("trip_type") or "roundtrip",
+        open_jaw_return_origin=trip.get("open_jaw_return_origin"),
+        multi_city=trip.get("multi_city"),
+        trip_id=trip_id,
     )
 
 
@@ -623,6 +682,7 @@ def dashboard(trip_id: str, style: str = "standard") -> dict | None:
         },
         "cost": cost,
         "ledger": trip_expenses.summary(trip_id, cost=cost),
+        "shopping": trip_shopping.list_items(trip_id),
         "stays": trip_bookings.stays(trip_id),
         "stay_coverage": trip_bookings.coverage(trip_id),
         "reservations": trip_bookings.reservations(trip_id),

@@ -164,25 +164,101 @@ def _nights(checkin: str, checkout: str) -> int:
 
 # ---------- 行李與選位 ----------
 
+def _int_or(val, default: int = 0) -> int:
+    try:
+        return int(float(val)) if val not in (None, "") else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _float_or(val, default: float = 0.0) -> float:
+    try:
+        return float(val) if val not in (None, "") else default
+    except (TypeError, ValueError):
+        return default
+
+
+def baggage_breakdown(airline: str | None, adults: int = 1, *,
+                      shopping_weight_kg: float = 0.0) -> dict | None:
+    """Detailed baggage allowance & LCC add-on cost breakdown (P2-1)."""
+    policy = airlines.policy(airline) if hasattr(airlines, "policy") else None
+    if policy is None:
+        policy = _policy_fallback(airline)
+    if not policy:
+        return None
+    adults = max(1, int(adults or 1))
+    checked_kg = int(policy.get("checked_kg") or 0)
+    carry_on_kg = int(policy.get("carry_on_kg") or 0)
+    is_lcc = policy.get("type") == "LCC"
+    bag_per_person = _int_or(policy.get("bag_fee_twd"), 0)
+    seat_per_person = _int_or(policy.get("seat_fee_twd"), 0)
+
+    if is_lcc and not checked_kg:
+        if bag_per_person <= 0:
+            bag_per_person = LCC_BAG_ROUNDTRIP
+        if seat_per_person <= 0 and policy.get("seat_fee") == "paid":
+            seat_per_person = LCC_SEAT_ROUNDTRIP
+        needed = True
+    else:
+        needed = False
+
+    extra_bags = 0
+    if shopping_weight_kg > 0:
+        if checked_kg == 0:
+            if shopping_weight_kg > carry_on_kg * adults:
+                extra_bags = 1
+        elif shopping_weight_kg > checked_kg * adults:
+            extra_bags = max(1, int((shopping_weight_kg - checked_kg * adults + 19) // 20))
+
+    bag_total = (bag_per_person * adults if needed else 0) + (
+        extra_bags * (bag_per_person or LCC_BAG_ROUNDTRIP) if not needed and extra_bags else 0
+    )
+    seat_total = seat_per_person * adults if needed else 0
+    total = bag_total + seat_total
+
+    return {
+        "needed": needed or extra_bags > 0,
+        "policy": policy,
+        "adults": adults,
+        "checked_kg": checked_kg,
+        "carry_on_kg": carry_on_kg,
+        "bag_fee_per_person_twd": bag_per_person if needed else 0,
+        "seat_fee_per_person_twd": seat_per_person if needed else 0,
+        "extra_bags": extra_bags,
+        "total_bag_twd": bag_total,
+        "total_seat_twd": seat_total,
+        "total": total,
+        "note": (
+            f"{policy['airline']} 是廉航且基本票不含托運，"
+            f"來回加購行李約 NT${bag_per_person:,}、選位約 NT${seat_per_person:,}／人"
+            if needed else (
+                f"購物預估 {shopping_weight_kg:.1f}kg 超出免費託運 {checked_kg * adults}kg，"
+                f"建議加購 {extra_bags} 件行李（約 NT${bag_total:,}）"
+                if extra_bags else
+                f"{policy['airline']} 含 {checked_kg}kg 託運 + {carry_on_kg}kg 手提"
+            )
+        ),
+    }
+
+
 def baggage_component(airline: str | None, adults: int) -> dict | None:
     """廉航基本票不含托運時，把那筆錢算進來。
 
     這是「看起來便宜」的最大單一來源：一張比全服務航空便宜 NT$1,200 的廉航
     票，加上來回托運與選位之後常常反而比較貴。不加進來的比較是無效的。
     """
-    policy = airlines.policy(airline) if hasattr(airlines, "policy") else None
-    if policy is None:
-        policy = _policy_fallback(airline)
-    if not policy:
+    bd = baggage_breakdown(airline, adults)
+    if not bd:
         return None
-    if policy.get("type") != "LCC" or policy.get("checked_kg"):
-        return {"needed": False, "policy": policy, "total": 0}
-    total = (LCC_BAG_ROUNDTRIP + LCC_SEAT_ROUNDTRIP) * adults
+    if not bd["needed"]:
+        return {"needed": False, "policy": bd["policy"], "total": 0}
     return {
-        "needed": True, "policy": policy, "total": total,
-        "note": (f"{policy['airline']} 是廉航且基本票不含托運，"
-                 f"來回加購行李約 NT${LCC_BAG_ROUNDTRIP:,}、選位約 "
-                 f"NT${LCC_SEAT_ROUNDTRIP:,}／人"),
+        "needed": True,
+        "policy": bd["policy"],
+        "total": bd["total"],
+        "total_bag_twd": bd["total_bag_twd"],
+        "total_seat_twd": bd["total_seat_twd"],
+        "note": bd["note"],
     }
 
 
@@ -207,9 +283,13 @@ def _policy_fallback(airline: str | None) -> dict | None:
                         "airline": row["airline"],
                         "airline_zh": airlines.AIRLINE_ZH.get(row["airline"], row["airline"]),
                         "type": row.get("type"),
-                        "checked_kg": int(row.get("checked_kg") or 0),
-                        "carry_on_kg": int(row.get("carry_on_kg") or 0),
+                        "checked_kg": _int_or(row.get("checked_kg"), 0),
+                        "carry_on_kg": _int_or(row.get("carry_on_kg"), 0),
                         "seat_fee": row.get("seat_fee"),
+                        "bag_fee_twd": _int_or(row.get("bag_fee_twd"), 0),
+                        "seat_fee_twd": _int_or(row.get("seat_fee_twd"), 0),
+                        "brand_tier": row.get("brand_tier") or None,
+                        "ontime_score": _float_or(row.get("ontime_score"), 0.8),
                         "note": row.get("note"),
                     }
         except OSError:
@@ -222,6 +302,54 @@ def _policy_fallback(airline: str | None) -> dict | None:
 
 def airline_policy(airline: str | None) -> dict | None:
     return _policy_fallback(airline)
+
+
+def open_jaw_fare_estimate(
+    origin: str,
+    outbound_dest: str,
+    return_origin: str,
+    depart: str,
+    return_date: str | None,
+) -> dict | None:
+    """Combine one-way legs for an Open-Jaw itinerary using pricebook.leg_prices()."""
+    origin = (origin or "").upper()
+    outbound_dest = (outbound_dest or "").upper()
+    return_origin = (return_origin or "").upper()
+    if not origin or not outbound_dest or not depart:
+        return None
+    out_map = pricebook.leg_prices(origin, outbound_dest, [depart])
+    out = out_map.get(depart)
+    if not return_date or not return_origin:
+        if not out:
+            return None
+        return {
+            **out,
+            "basis": "observed",
+            "basis_label": f"Open-Jaw 去程單程觀測價（{origin}→{outbound_dest}）",
+        }
+    back_map = pricebook.leg_prices(return_origin, origin, [return_date])
+    back = back_map.get(return_date)
+    if out and back:
+        return {
+            "twd": out["twd"] + back["twd"],
+            "out_twd": out["twd"],
+            "ret_twd": back["twd"],
+            "out_airline": out.get("airline"),
+            "ret_airline": back.get("airline"),
+            "observed_at": max(filter(None, [out.get("observed_at"), back.get("observed_at")]), default=None),
+            "airline": out.get("airline") or back.get("airline"),
+            "booking_url": out.get("booking_url") or back.get("booking_url"),
+            "basis": "legs",
+            "basis_label": f"Open-Jaw 雙段組合（{origin}→{outbound_dest} + {return_origin}→{origin}）",
+        }
+    known = out or back
+    if known:
+        return {
+            **known,
+            "basis": "partial",
+            "basis_label": "Open-Jaw 只有單邊觀測價，僅供參考",
+        }
+    return None
 
 
 # ---------- 主入口 ----------
@@ -239,12 +367,19 @@ def estimate(
     stay_track_id: str | None = None,
     overrides: dict | None = None,
     include_home_transfer: bool = True,
+    trip_type: str = "roundtrip",
+    open_jaw_return_origin: str | None = None,
+    multi_city: list[dict] | None = None,
+    trip_id: str | None = None,
+    shopping_twd: float | None = None,
 ) -> dict:
     """一趟旅行的完整成本，每一行都標明是報價還是估算。"""
     origin, destination = (origin or "").upper(), (destination or "").upper()
+    return_origin = (open_jaw_return_origin or "").upper() or None
     overrides = overrides or {}
     adults = max(1, adults)
     rooms = max(1, rooms)
+    multi_city = list(multi_city or [])
 
     city_code = cities.for_airport(destination) or destination
     profile = costs.city_profile(city_code)
@@ -255,8 +390,13 @@ def estimate(
 
     # --- 機票 ---
     if flight_twd is None:
-        quote = pricebook.RoutePrices(origin, destination,
-                                      [d for d in (depart, return_date) if d]).quote(depart, return_date)
+        if return_origin and return_origin != destination:
+            quote = open_jaw_fare_estimate(origin, destination, return_origin, depart, return_date)
+        else:
+            quote = pricebook.RoutePrices(
+                origin, destination,
+                [d for d in (depart, return_date) if d],
+            ).quote(depart, return_date)
         flight_twd = (quote or {}).get("twd")
         flight_basis = (quote or {}).get("basis_label")
         airline = airline or (quote or {}).get("airline")
@@ -275,18 +415,51 @@ def estimate(
 
     # --- 住宿 ---
     if return_date and nights > 0:
-        stay = stay_component(city_code, depart, return_date, rooms, stay_track_id)
-        if stay.get("total") is not None:
-            lines.append(_cost_line(
-                "stay", f"住宿 {nights} 晚 × {rooms} 間",
-                stay["basis"], stay["low"], stay["total"], stay["high"],
-                note=stay.get("note"), source=stay.get("source"),
-                detail={"nightly": stay.get("nightly"),
-                        "free_cancel_until": stay.get("free_cancel_until")},
-            ))
+        mc_stay_segments = [
+            seg for seg in multi_city
+            if isinstance(seg, dict)
+            and (seg.get("city_code") or seg.get("airport"))
+            and (seg.get("checkin") or seg.get("start_date"))
+            and (seg.get("checkout") or seg.get("end_date"))
+        ]
+        if mc_stay_segments and not stay_track_id:
+            seg_low = seg_mid = seg_high = 0.0
+            seg_notes = []
+            seg_basis = OBSERVED
+            for seg in mc_stay_segments:
+                sc = seg.get("city_code") or cities.for_airport(seg["airport"]) or seg["airport"]
+                ci = seg.get("checkin") or seg.get("start_date")
+                co = seg.get("checkout") or seg.get("end_date")
+                part = stay_component(sc, ci, co, rooms, None)
+                if part.get("total") is not None:
+                    seg_low += part["low"]
+                    seg_mid += part["total"]
+                    seg_high += part["high"]
+                    if part["basis"] == ESTIMATED:
+                        seg_basis = ESTIMATED
+                    seg_notes.append(f"{cities.name(sc) or sc} {part['nights']}晚")
+            if seg_mid > 0:
+                lines.append(_cost_line(
+                    "stay", f"多城市住宿 {nights} 晚 × {rooms} 間",
+                    seg_basis, seg_low, seg_mid, seg_high,
+                    note="＋".join(seg_notes), source="多城市分段試算",
+                ))
+            else:
+                lines.append(_cost_line("stay", f"住宿 {nights} 晚", ESTIMATED, 0, 0, 0,
+                                        note="這幾個城市還沒有住宿參考資料"))
         else:
-            lines.append(_cost_line("stay", f"住宿 {nights} 晚", ESTIMATED, 0, 0, 0,
-                                    note=stay.get("note")))
+            stay = stay_component(city_code, depart, return_date, rooms, stay_track_id)
+            if stay.get("total") is not None:
+                lines.append(_cost_line(
+                    "stay", f"住宿 {nights} 晚 × {rooms} 間",
+                    stay["basis"], stay["low"], stay["total"], stay["high"],
+                    note=stay.get("note"), source=stay.get("source"),
+                    detail={"nightly": stay.get("nightly"),
+                            "free_cancel_until": stay.get("free_cancel_until")},
+                ))
+            else:
+                lines.append(_cost_line("stay", f"住宿 {nights} 晚", ESTIMATED, 0, 0, 0,
+                                        note=stay.get("note")))
 
     # --- 機場交通 ---
     if profile:
@@ -318,13 +491,36 @@ def estimate(
             source=costs.CONFIDENCE_LABEL.get(profile.get("confidence")),
         ))
 
+    # --- 伴手禮與購物清單預算（P1-6）---
+    shop_weight = 0.0
+    if shopping_twd is None and trip_id:
+        try:
+            from . import trip_shopping
+        except ImportError:
+            import trip_shopping
+        shopping_twd = trip_shopping.shopping_budget_twd(trip_id)
+        shop_weight = trip_shopping.baggage_rollup(trip_id).get("shopping_weight_kg") or 0.0
+    if shopping_twd and shopping_twd > 0:
+        lines.append(_cost_line(
+            "shopping", "伴手禮與購物清單", ESTIMATED,
+            shopping_twd * 0.9, shopping_twd, shopping_twd * 1.15,
+            note="依購物清單預估金額彙總", source="購物清單",
+        ))
+
     # --- 行李與選位 ---
-    bags = baggage_component(airline, adults)
+    bags = baggage_breakdown(airline, adults, shopping_weight_kg=shop_weight)
     if bags and bags.get("needed"):
         lines.append(_cost_line(
             "baggage", "托運行李與選位", ESTIMATED,
             bags["total"] * 0.7, bags["total"], bags["total"] * 1.3,
             note=bags["note"],
+            detail={
+                "bag_twd": bags.get("total_bag_twd"),
+                "seat_twd": bags.get("total_seat_twd"),
+                "extra_bags": bags.get("extra_bags"),
+                "checked_kg": bags.get("checked_kg"),
+                "carry_on_kg": bags.get("carry_on_kg"),
+            },
         ))
 
     # --- 簽證與稅費 ---
@@ -359,6 +555,8 @@ def estimate(
     return {
         "origin": origin,
         "destination": destination,
+        "trip_type": trip_type,
+        "open_jaw_return_origin": return_origin,
         "city_code": city_code,
         "city_name": cities.name(city_code),
         "depart": depart,

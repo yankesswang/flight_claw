@@ -599,8 +599,15 @@ def day_bookings(trip_id: str) -> dict[str, list[dict]]:
         trip = session.get(Trip, trip_id)
         if trip is None:
             return out
-        flights = [("outbound", trip.outbound_dep, trip.outbound_arr, "去程航班"),
-                   ("inbound", trip.inbound_dep, trip.inbound_arr, "回程航班")]
+        return_origin = getattr(trip, "open_jaw_return_origin", None)
+        out_label = (f"去程航班（{trip.origin} → {trip.destination}）"
+                     if return_origin and return_origin != trip.destination
+                     else "去程航班")
+        in_label = (f"回程航班（{return_origin} → {trip.origin}）"
+                    if return_origin and return_origin != trip.destination
+                    else "回程航班")
+        flights = [("outbound", trip.outbound_dep, trip.outbound_arr, out_label),
+                   ("inbound", trip.inbound_dep, trip.inbound_arr, in_label)]
         airline = trip.airline
     for key, dep, arr, label in flights:
         if not dep:
@@ -645,3 +652,190 @@ def _timeline_key(entry: dict) -> str:
     if entry["type"] == "checkin":
         return "15:00"
     return "99:99"
+
+
+# ---------- Multi-city / Open-Jaw 城市歸屬 ----------
+
+def city_for_day(trip: dict, day: dict, trip_stays: list[dict] | None = None) -> str | None:
+    """Resolve the effective city_code / airport for one itinerary day."""
+    day_date = day.get("date")
+    day_index = day.get("day_index")
+    segments = trip.get("multi_city") or []
+    for seg in segments:
+        if not isinstance(seg, dict):
+            continue
+        seg_days = seg.get("days")
+        if isinstance(seg_days, list) and day_index in seg_days:
+            return seg.get("city_code") or seg.get("airport") or seg.get("city")
+        c_in, c_out = seg.get("checkin") or seg.get("start_date"), seg.get("checkout") or seg.get("end_date")
+        if day_date and c_in and c_out and c_in <= day_date < c_out:
+            return seg.get("city_code") or seg.get("airport") or seg.get("city")
+        if day_date and c_in and not c_out and day_date >= c_in:
+            return seg.get("city_code") or seg.get("airport") or seg.get("city")
+    # If open-jaw return origin is set and this is the final departure day with no multi-city segment
+    if (
+        trip.get("open_jaw_return_origin")
+        and trip.get("return_date")
+        and day_date == trip.get("return_date")
+    ):
+        if trip_stays:
+            prev_day = (_iso_date(day_date) - timedelta(days=1)).isoformat() if _iso_date(day_date) else None
+            has_stay_here = any(
+                s.get("checkin_date") and s.get("checkout_date")
+                and (s["checkin_date"] <= day_date < s["checkout_date"]
+                     or (prev_day and s["checkin_date"] <= prev_day < s["checkout_date"]))
+                for s in trip_stays
+            )
+            if not has_stay_here:
+                return trip.get("open_jaw_return_origin")
+    return trip.get("city_code") or trip.get("destination")
+
+
+# ---------- 對話工具包裝（P0-7） ----------
+
+def manage_trip_stay(
+    action: str,
+    stay_id: int,
+    name: str | None = None,
+    checkin_date: str | None = None,
+    checkout_date: str | None = None,
+    price_twd: float | None = None,
+    free_cancel_until: str | None = None,
+    address: str | None = None,
+    lat: float | None = None,
+    lon: float | None = None,
+    confirmation: str | None = None,
+    platform: str | None = None,
+    notes: str | None = None,
+) -> dict:
+    """Update or delete an existing booked stay segment (re-syncing day anchors)."""
+    act = (action or "").strip().lower()
+    if act == "delete":
+        res = delete_stay(int(stay_id))
+        if res.get("error"):
+            return res
+        return {"ok": True, **res}
+    if act == "update":
+        patch = {
+            k: v for k, v in {
+                "name": name, "checkin_date": checkin_date, "checkout_date": checkout_date,
+                "price_twd": price_twd, "free_cancel_until": free_cancel_until,
+                "address": address, "lat": lat, "lon": lon,
+                "confirmation": confirmation, "platform": platform, "notes": notes,
+            }.items() if v is not None
+        }
+        if not patch:
+            return {"error": "update 至少要提供一個要修改的欄位"}
+        res = update_stay(int(stay_id), **patch)
+        if res.get("error"):
+            return res
+        return {"ok": True, **res}
+    return {"error": "action 只能是 update 或 delete"}
+
+
+def manage_trip_reservation(
+    action: str,
+    reservation_id: int,
+    title: str | None = None,
+    start_at: str | None = None,
+    end_at: str | None = None,
+    status: str | None = None,
+    price_twd: float | None = None,
+    kind: str | None = None,
+    from_name: str | None = None,
+    to_name: str | None = None,
+    location: str | None = None,
+    confirmation: str | None = None,
+    provider: str | None = None,
+    notes: str | None = None,
+) -> dict:
+    """Update or delete an existing reservation."""
+    act = (action or "").strip().lower()
+    if act == "delete":
+        res = delete_reservation(int(reservation_id))
+        if res.get("error"):
+            return res
+        return {"ok": True, **res}
+    if act == "update":
+        patch = {
+            k: v for k, v in {
+                "title": title, "start_at": start_at, "end_at": end_at,
+                "status": status, "price_twd": price_twd, "kind": kind,
+                "from_name": from_name, "to_name": to_name, "location": location,
+                "confirmation": confirmation, "provider": provider, "notes": notes,
+            }.items() if v is not None
+        }
+        if not patch:
+            return {"error": "update 至少要提供一個要修改的欄位"}
+        res = update_reservation(int(reservation_id), **patch)
+        if res.get("error"):
+            return res
+        return {"ok": True, **res}
+    return {"error": "action 只能是 update 或 delete"}
+
+
+TOOL_SPECS = [
+    {
+        "schema": {
+            "type": "function",
+            "function": {
+                "name": "manage_trip_stay",
+                "description": "修改或刪除旅程中已登記的一段住宿，改完自動重新同步每天行程起點與行前清單。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["update", "delete"]},
+                        "stay_id": {"type": "integer", "description": "住宿段落 id"},
+                        "name": {"type": "string"},
+                        "checkin_date": {"type": "string", "description": "YYYY-MM-DD"},
+                        "checkout_date": {"type": "string", "description": "YYYY-MM-DD"},
+                        "price_twd": {"type": "number"},
+                        "free_cancel_until": {"type": "string", "description": "YYYY-MM-DD"},
+                        "address": {"type": "string"},
+                        "lat": {"type": "number"},
+                        "lon": {"type": "number"},
+                        "confirmation": {"type": "string"},
+                        "platform": {"type": "string"},
+                        "notes": {"type": "string"},
+                    },
+                    "required": ["action", "stay_id"],
+                },
+            },
+        },
+        "impl": manage_trip_stay,
+        "label": "編修旅程住宿",
+        "mutating": True,
+    },
+    {
+        "schema": {
+            "type": "function",
+            "function": {
+                "name": "manage_trip_reservation",
+                "description": "修改或刪除旅程中的交通、餐廳、門票等訂位紀錄。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["update", "delete"]},
+                        "reservation_id": {"type": "integer", "description": "訂位 id"},
+                        "title": {"type": "string"},
+                        "start_at": {"type": "string", "description": "YYYY-MM-DD HH:MM"},
+                        "end_at": {"type": "string", "description": "YYYY-MM-DD HH:MM"},
+                        "status": {"type": "string", "enum": list(RESERVATION_STATUSES)},
+                        "price_twd": {"type": "number"},
+                        "kind": {"type": "string", "enum": list(RESERVATION_KINDS.keys())},
+                        "from_name": {"type": "string"},
+                        "to_name": {"type": "string"},
+                        "location": {"type": "string"},
+                        "confirmation": {"type": "string"},
+                        "provider": {"type": "string"},
+                        "notes": {"type": "string"},
+                    },
+                    "required": ["action", "reservation_id"],
+                },
+            },
+        },
+        "impl": manage_trip_reservation,
+        "label": "編修旅程訂位",
+        "mutating": True,
+    },
+]

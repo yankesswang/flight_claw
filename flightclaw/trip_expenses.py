@@ -22,6 +22,8 @@ from __future__ import annotations
 import json
 from datetime import date, datetime, timezone
 
+from sqlalchemy.exc import IntegrityError
+
 try:
     from . import fx
     from .database import get_session
@@ -48,7 +50,7 @@ PLAN_GROUPS = (
     ("flight", "機票", {"flight", "baggage"}, {"flight"}),
     ("stay", "住宿", {"stay", "local_tax"}, {"stay"}),
     ("transfer", "機場交通", {"transfer_home", "transfer_dest"}, {"transfer"}),
-    ("daily", "當地花費", {"daily"},
+    ("daily", "當地花費", {"daily", "shopping"},
      {"transport", "food", "activity", "shopping"}),
     ("other", "其他", {"visa"}, {"visa", "other"}),
 )
@@ -59,7 +61,7 @@ _RESERVATION_CATEGORY = {
 }
 
 _FIELDS = {"spent_on", "category", "title", "amount", "currency", "paid_by", "split", "note",
-           "amount_twd"}
+           "amount_twd", "client_ref"}
 MAX_TRAVELERS = 12
 
 
@@ -146,6 +148,7 @@ def _serialize(row: TripExpense) -> dict:
         "paid_by": row.paid_by,
         "split": _split_of(row),
         "note": row.note,
+        "client_ref": row.client_ref,
     }
 
 
@@ -214,18 +217,111 @@ def add(trip_id: str, **fields) -> dict:
     data = _clean(fields)
     data.setdefault("category", "other")
     data.setdefault("currency", "TWD")
+    client_ref = data.get("client_ref")
     with get_session() as session:
         trip = session.get(Trip, trip_id)
         if trip is None:
             return {"error": "找不到這趟旅程", "status": 404}
+        if client_ref:
+            existing = (
+                session.query(TripExpense)
+                .filter(TripExpense.trip_id == trip_id,
+                        TripExpense.client_ref == client_ref)
+                .one_or_none()
+            )
+            if existing is not None:
+                return {"expense": _serialize(existing), "deduplicated": True}
         error = _validate(data, _travelers_of(trip))
         if error:
             return {"error": error}
-        row = TripExpense(trip_id=trip_id)
+        row = TripExpense(trip_id=trip_id, client_ref=client_ref)
         _apply(row, data, data)
         session.add(row)
-        session.commit()
+        try:
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            if client_ref:
+                existing = (
+                    session.query(TripExpense)
+                    .filter(TripExpense.trip_id == trip_id,
+                            TripExpense.client_ref == client_ref)
+                    .one_or_none()
+                )
+                if existing is not None:
+                    return {"expense": _serialize(existing), "deduplicated": True}
+            raise
         return {"expense": _serialize(row)}
+
+
+def manage_trip_expense(
+    action: str,
+    expense_id: int,
+    title: str | None = None,
+    amount: float | None = None,
+    currency: str | None = None,
+    category: str | None = None,
+    spent_on: str | None = None,
+    paid_by: str | None = None,
+    split: list[str] | None = None,
+    note: str | None = None,
+    amount_twd: float | None = None,
+) -> dict:
+    """Update or delete an existing trip expense row."""
+    act = (action or "").strip().lower()
+    if act == "delete":
+        res = delete(int(expense_id))
+        if res.get("error"):
+            return res
+        return {"ok": True, **res}
+    if act == "update":
+        patch = {
+            k: v for k, v in {
+                "title": title, "amount": amount, "currency": currency,
+                "category": category, "spent_on": spent_on, "paid_by": paid_by,
+                "split": split, "note": note, "amount_twd": amount_twd,
+            }.items() if v is not None
+        }
+        if not patch:
+            return {"error": "update 至少要提供一個要修改的欄位"}
+        res = update(int(expense_id), **patch)
+        if res.get("error"):
+            return res
+        return {"ok": True, **res}
+    return {"error": "action 只能是 update 或 delete"}
+
+
+TOOL_SPECS = [
+    {
+        "schema": {
+            "type": "function",
+            "function": {
+                "name": "manage_trip_expense",
+                "description": "修改或刪除已經記在旅程帳本裡的花費（更改金額、幣別、分類、備註或刪除）。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["update", "delete"]},
+                        "expense_id": {"type": "integer", "description": "帳本項目 id"},
+                        "title": {"type": "string"},
+                        "amount": {"type": "number"},
+                        "currency": {"type": "string"},
+                        "category": {"type": "string", "enum": list(CATEGORIES.keys())},
+                        "spent_on": {"type": "string", "description": "YYYY-MM-DD"},
+                        "paid_by": {"type": "string"},
+                        "split": {"type": "array", "items": {"type": "string"}},
+                        "note": {"type": "string"},
+                        "amount_twd": {"type": "number"},
+                    },
+                    "required": ["action", "expense_id"],
+                },
+            },
+        },
+        "impl": manage_trip_expense,
+        "label": "編修花費帳本",
+        "mutating": True,
+    },
+]
 
 
 def update(expense_id: int, **fields) -> dict:
@@ -253,6 +349,10 @@ def delete(expense_id: int) -> dict:
         session.delete(row)
         session.commit()
     return {"deleted": expense_id}
+
+
+update_expense = update
+delete_expense = delete
 
 
 def purge(trip_id: str) -> None:

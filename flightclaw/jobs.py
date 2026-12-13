@@ -36,6 +36,15 @@ except ImportError:  # loaded via sys.path, which is how every entry point runs
 
 ACTIVE_STATUSES = ("queued", "running")
 TERMINAL_STATUSES = ("done", "failed", "cancelled")
+SUPPORTED_KINDS = (
+    "refresh_all",
+    "refresh_flight",
+    "refresh_board",
+    "retry_failed",
+    "refresh_stays",
+    "guardian_check",
+    "flight_status_check",
+)
 
 # Pause between routes. Sequential + spaced is deliberate: the bottleneck is
 # Google's rate limiter, not our CPU, and a personal install refreshing a dozen
@@ -252,6 +261,10 @@ def run_job(job_id: str, sleep=time.sleep) -> dict | None:
 
     if kind == "refresh_stays":
         return _run_stay_job(job_id, params, sleep)
+    if kind == "guardian_check":
+        return _run_guardian_job(job_id, params)
+    if kind == "flight_status_check":
+        return _run_flight_status_job(job_id, params)
 
     flight_ids = _flight_ids_for(kind, params)
     _update(job_id, status="running", started_at=_now(), total=len(flight_ids),
@@ -302,6 +315,80 @@ def run_job(job_id: str, sleep=time.sleep) -> dict | None:
     status = "done" if failed == 0 else "failed" if done == 0 else "done"
     _update(job_id, status=status, finished_at=_now(), current=None,
             errors_json=json.dumps(errors, ensure_ascii=False))
+    return get_job(job_id)
+
+
+def _run_guardian_job(job_id: str, params: dict) -> dict | None:
+    """Run proactive rain-backup & stay-rebook guardian checks in the job worker."""
+    try:
+        from . import guardian
+    except ImportError:
+        import guardian  # type: ignore
+
+    _update(job_id, status="running", started_at=_now(), total=1,
+            done=0, failed=0, skipped=0, errors_json="[]", current="出遊護航檢查")
+    try:
+        trip_id = params.get("trip_id")
+        if trip_id:
+            res = guardian.check_trip(
+                str(trip_id), notify_user=bool(params.get("notify_user", False)),
+            )
+            if res.get("error"):
+                _update(job_id, status="failed", failed=1, error=res["error"],
+                        finished_at=_now(), current=None)
+                return get_job(job_id)
+        else:
+            guardian.run_checks(
+                within_days=int(params.get("within_days") or 16),
+                notify_user=bool(params.get("notify_user", True)),
+            )
+        _update(job_id, status="done", done=1, finished_at=_now(), current=None)
+    except Exception as exc:  # noqa: BLE001
+        _update(job_id, status="failed", failed=1, error=str(exc),
+                finished_at=_now(), current=None)
+    return get_job(job_id)
+
+
+def _run_flight_status_job(job_id: str, params: dict) -> dict | None:
+    """Run AeroDataBox / FlightAware live flight status checks in the job worker."""
+    try:
+        from . import flight_status
+    except ImportError:
+        import flight_status  # type: ignore
+
+    _update(job_id, status="running", started_at=_now(), total=1,
+            done=0, failed=0, skipped=0, errors_json="[]", current="即時航班動態檢查")
+    try:
+        trip_id = params.get("trip_id")
+        fn = params.get("flight_number")
+        fdate = params.get("flight_date")
+        if trip_id:
+            res = flight_status.check_trip(
+                str(trip_id),
+                flight_number=fn,
+                flight_date=fdate,
+                force=bool(params.get("force", False)),
+                notify_user=bool(params.get("notify_user", True)),
+            )
+            if res.get("error"):
+                _update(job_id, status="failed", failed=1, error=res["error"],
+                        finished_at=_now(), current=None)
+                return get_job(job_id)
+        elif fn and fdate:
+            flight_status.get_status(
+                str(fn), str(fdate),
+                force=bool(params.get("force", False)),
+                notify_user=bool(params.get("notify_user", True)),
+            )
+        else:
+            with usage.attribute("daily_check"):
+                flight_status.check_upcoming(
+                    within_hours=int(params.get("within_hours") or 24),
+                )
+        _update(job_id, status="done", done=1, finished_at=_now(), current=None)
+    except Exception as exc:  # noqa: BLE001
+        _update(job_id, status="failed", failed=1, error=str(exc),
+                finished_at=_now(), current=None)
     return get_job(job_id)
 
 
