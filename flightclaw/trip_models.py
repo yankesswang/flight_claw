@@ -116,6 +116,9 @@ class Trip(Base):
     # Separate from `adults` on purpose: `adults` prices the trip and is right
     # from the first search, names only matter once money is actually spent.
     travelers_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    open_jaw_return_origin: Mapped[str | None] = mapped_column(String, nullable=True)
+    multi_city_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    trip_type: Mapped[str] = mapped_column(String, default="roundtrip")
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
@@ -315,5 +318,100 @@ class TripExpense(Base):
     paid_by: Mapped[str | None] = mapped_column(String, nullable=True)
     split_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    client_ref: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+
+
+class TripMemory(Base):
+    """Per-trip decision & preference memory."""
+
+    __tablename__ = "trip_memory"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    trip_id: Mapped[str] = mapped_column(String, nullable=False)
+    key: Mapped[str] = mapped_column(String, nullable=False)
+    value_json: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
+
+
+class TripRetrospective(Base):
+    """Post-trip retrospective summary, stats, and Markdown/HTML report."""
+
+    __tablename__ = "trip_retrospectives"
+
+    trip_id: Mapped[str] = mapped_column(String, primary_key=True)
+    rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pace_feedback: Mapped[str | None] = mapped_column(String, nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    report_md: Mapped[str | None] = mapped_column(Text, nullable=True)
+    report_html: Mapped[str | None] = mapped_column(Text, nullable=True)
+    stats_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
+
+
+class TripShopping(Base):
+    """Souvenir & shopping wishlist linked to tax-free threshold, itinerary districts, and baggage."""
+
+    __tablename__ = "trip_shopping"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    trip_id: Mapped[str] = mapped_column(String, nullable=False)
+    title: Mapped[str] = mapped_column(String, nullable=False)
+    category: Mapped[str | None] = mapped_column(String, default="souvenir")
+    area_name: Mapped[str | None] = mapped_column(String, nullable=True)
+    store_name: Mapped[str | None] = mapped_column(String, nullable=True)
+    recipient: Mapped[str | None] = mapped_column(String, nullable=True)
+    est_jpy: Mapped[float | None] = mapped_column(Float, nullable=True)
+    est_twd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    tax_free_eligible: Mapped[int] = mapped_column(Integer, default=0)
+    bought: Mapped[int] = mapped_column(Integer, default=0)
+    actual_twd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    weight_kg: Mapped[float | None] = mapped_column(Float, nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
+
+
+class TripShare(Base):
+    """Token-scoped read-only companion share page."""
+
+    __tablename__ = "trip_shares"
+
+    token: Mapped[str] = mapped_column(String, primary_key=True)
+    trip_id: Mapped[str] = mapped_column(String, nullable=False)
+    title: Mapped[str | None] = mapped_column(String, nullable=True)
+    active: Mapped[int] = mapped_column(Integer, default=1)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
+
+
+class TripShareVote(Base):
+    """Companion vote / comment on a shared itinerary candidate or stop."""
+
+    __tablename__ = "trip_share_votes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    token: Mapped[str] = mapped_column(String, nullable=False)
+    item_key: Mapped[str] = mapped_column(String, nullable=False)
+    voter_name: Mapped[str] = mapped_column(String, nullable=False)
+    vote: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
+
+
+class ProactiveSuggestion(Base):
+    """Proactive guardian suggestion (rain backup, cheaper refundable rebook, etc.)."""
+
+    __tablename__ = "proactive_suggestions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    trip_id: Mapped[str] = mapped_column(String, nullable=False)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    dedup_key: Mapped[str] = mapped_column(String, nullable=False)
+    title: Mapped[str] = mapped_column(String, nullable=False)
+    detail_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str | None] = mapped_column(String, default="pending")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
+    acted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

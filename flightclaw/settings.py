@@ -254,6 +254,29 @@ def bind_port() -> int:
         return DEFAULT_PORT
 
 
+# ---------- optional ecosystem adapters (Web Search / Flight Status) ----------
+
+
+def tavily_api_key() -> str:
+    return env_str("TAVILY_API_KEY", "")
+
+
+def brave_api_key() -> str:
+    return env_str("BRAVE_API_KEY", "")
+
+
+def firecrawl_api_key() -> str:
+    return env_str("FIRECRAWL_API_KEY", "")
+
+
+def aerodatabox_api_key() -> str:
+    return env_str("AERODATABOX_API_KEY", "")
+
+
+def flightaware_api_key() -> str:
+    return env_str("FLIGHTAWARE_API_KEY", "")
+
+
 def as_dict() -> dict:
     """Everything the frontend needs, as served by GET /api/config."""
     return {

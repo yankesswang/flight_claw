@@ -521,6 +521,11 @@ class StayProperty(Base):
     walk_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
     deep_link: Mapped[str | None] = mapped_column(Text, nullable=True)
     photo_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    brand_tier: Mapped[str | None] = mapped_column(String, nullable=True)
+    opened_year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    renovated_year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    room_sqm: Mapped[float | None] = mapped_column(Float, nullable=True)
+    canonical_key: Mapped[str | None] = mapped_column(String, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
 
 
@@ -545,6 +550,10 @@ class StayPropertyContent(Base):
     reviews_json: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON list of quotes
     rating: Mapped[float | None] = mapped_column(Float, nullable=True)
     review_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    aspect_scores_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    red_flags_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    vlm_interior_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    amenities_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     fetched_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
 
 
@@ -578,6 +587,11 @@ class StayPropertyQuote(Base):
     refundable: Mapped[int | None] = mapped_column(Integer, nullable=True)
     free_cancel_until: Mapped[str | None] = mapped_column(String, nullable=True)
     breakfast: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    smoking: Mapped[str | None] = mapped_column(String, nullable=True)
+    bed_type: Mapped[str | None] = mapped_column(String, nullable=True)
+    bath_type: Mapped[str | None] = mapped_column(String, nullable=True)
+    terms_hash: Mapped[str | None] = mapped_column(String, nullable=True)
+    day_bucket: Mapped[str | None] = mapped_column(String, default="all")
     provider: Mapped[str | None] = mapped_column(String, nullable=True)
     # live_search | stay_check | manual_refresh
     source: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -614,6 +628,7 @@ class StayQuote(Base):
     fx_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
     fx_source: Mapped[str | None] = mapped_column(String, nullable=True)
     provider: Mapped[str | None] = mapped_column(String, nullable=True)
+    day_bucket: Mapped[str | None] = mapped_column(String, default="all")
     fetched_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, index=True)
 
 
@@ -776,6 +791,48 @@ class FxRateHistory(Base):
     # yahoo | yahoo_backfill | cross | manual
     source: Mapped[str | None] = mapped_column(String, nullable=True)
     captured_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+
+class UserMemory(Base):
+    """Long-term user persona & travel preferences across all trips."""
+
+    __tablename__ = "user_memory"
+
+    key: Mapped[str] = mapped_column(String, primary_key=True)
+    category: Mapped[str] = mapped_column(String, nullable=False, default="preference")
+    value_json: Mapped[str] = mapped_column(Text, nullable=False)
+    source: Mapped[str | None] = mapped_column(String, default="user")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
+
+
+class FlightStatusCache(Base):
+    """Cached live flight status from AeroDataBox / FlightAware adapters."""
+
+    __tablename__ = "flight_status_cache"
+
+    flight_key: Mapped[str] = mapped_column(String, primary_key=True)
+    flight_number: Mapped[str] = mapped_column(String, nullable=False)
+    flight_date: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str | None] = mapped_column(String, nullable=True)
+    dep_delay_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    terminal: Mapped[str | None] = mapped_column(String, nullable=True)
+    gate: Mapped[str | None] = mapped_column(String, nullable=True)
+    payload_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
+
+
+class McpServer(Base):
+    """Configured external MCP server bridge (stdio or Streamable HTTP)."""
+
+    __tablename__ = "mcp_servers"
+
+    name: Mapped[str] = mapped_column(String, primary_key=True)
+    transport: Mapped[str] = mapped_column(String, nullable=False)
+    target: Mapped[str] = mapped_column(String, nullable=False)
+    args_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    env_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    enabled: Mapped[int] = mapped_column(Integer, default=1)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
 
 
 def get_setting(key: str) -> str | None:

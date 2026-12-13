@@ -785,6 +785,254 @@ def _m027_trip_expenses(conn):
             "ON trip_expenses(trip_id, spent_on)"))
 
 
+def _m028_watch_anchor_and_open_jaw(conn):
+    """Open-jaw / multi-city trip columns (flight_watches.spec_json stores anchor fields transparently)."""
+    _add_column(conn, "trips", "open_jaw_return_origin", "VARCHAR")
+    _add_column(conn, "trips", "multi_city_json", "TEXT")
+    _add_column(conn, "trips", "trip_type", "VARCHAR DEFAULT 'roundtrip'")
+
+
+def _m029_stay_quality_and_matching(conn):
+    """Stay interior quality, brand tier, review aspects, weekday/weekend split, and cross-provider terms."""
+    _add_column(conn, "stay_properties", "brand_tier", "VARCHAR")
+    _add_column(conn, "stay_properties", "opened_year", "INTEGER")
+    _add_column(conn, "stay_properties", "renovated_year", "INTEGER")
+    _add_column(conn, "stay_properties", "room_sqm", "FLOAT")
+    _add_column(conn, "stay_properties", "canonical_key", "VARCHAR")
+
+    _add_column(conn, "stay_property_content", "aspect_scores_json", "TEXT")
+    _add_column(conn, "stay_property_content", "red_flags_json", "TEXT")
+    _add_column(conn, "stay_property_content", "vlm_interior_json", "TEXT")
+    _add_column(conn, "stay_property_content", "amenities_json", "TEXT")
+
+    _add_column(conn, "stay_property_quotes", "smoking", "VARCHAR")
+    _add_column(conn, "stay_property_quotes", "bed_type", "VARCHAR")
+    _add_column(conn, "stay_property_quotes", "bath_type", "VARCHAR")
+    _add_column(conn, "stay_property_quotes", "terms_hash", "VARCHAR")
+    _add_column(conn, "stay_property_quotes", "day_bucket", "VARCHAR DEFAULT 'all'")
+
+    _add_column(conn, "stay_quotes", "day_bucket", "VARCHAR DEFAULT 'all'")
+
+    if _table_exists(conn, "stay_properties"):
+        conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_stay_prop_canonical "
+            "ON stay_properties(canonical_key)"
+        ))
+    if _table_exists(conn, "stay_quotes"):
+        conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_stay_quotes_cell_bucket "
+            "ON stay_quotes(city_code, day_bucket, checkin, nights, adults, fetched_at DESC)"
+        ))
+
+
+def _m030_memory_and_retrospectives(conn):
+    """Three-layer persistent memory and post-trip retrospectives."""
+    conn.execute(text(
+        """
+        CREATE TABLE IF NOT EXISTS user_memory (
+            key        VARCHAR PRIMARY KEY,
+            category   VARCHAR NOT NULL DEFAULT 'preference',
+            value_json TEXT NOT NULL,
+            source     VARCHAR DEFAULT 'user',
+            updated_at DATETIME NOT NULL
+        )
+        """
+    ))
+    conn.execute(text(
+        """
+        CREATE TABLE IF NOT EXISTS trip_memory (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            trip_id    VARCHAR NOT NULL,
+            key        VARCHAR NOT NULL,
+            value_json TEXT NOT NULL,
+            updated_at DATETIME NOT NULL
+        )
+        """
+    ))
+    conn.execute(text(
+        "CREATE UNIQUE INDEX IF NOT EXISTS ix_trip_memory_trip_key "
+        "ON trip_memory(trip_id, key)"
+    ))
+    conn.execute(text(
+        """
+        CREATE TABLE IF NOT EXISTS trip_retrospectives (
+            trip_id       VARCHAR PRIMARY KEY,
+            rating        INTEGER,
+            pace_feedback VARCHAR,
+            notes         TEXT,
+            report_md     TEXT,
+            report_html   TEXT,
+            stats_json    TEXT,
+            created_at    DATETIME NOT NULL,
+            updated_at    DATETIME NOT NULL
+        )
+        """
+    ))
+
+
+def _m031_shopping_status_and_expense_idempotency(conn):
+    """Offline expense client_ref idempotency, trip shopping wishlist, and flight status cache."""
+    _add_column(conn, "trip_expenses", "client_ref", "VARCHAR")
+    if _table_exists(conn, "trip_expenses"):
+        conn.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_trip_expenses_client_ref "
+            "ON trip_expenses(trip_id, client_ref) WHERE client_ref IS NOT NULL"
+        ))
+    conn.execute(text(
+        """
+        CREATE TABLE IF NOT EXISTS trip_shopping (
+            id                INTEGER PRIMARY KEY AUTOINCREMENT,
+            trip_id           VARCHAR NOT NULL,
+            title             VARCHAR NOT NULL,
+            category          VARCHAR DEFAULT 'souvenir',
+            area_name         VARCHAR,
+            store_name        VARCHAR,
+            recipient         VARCHAR,
+            est_jpy           FLOAT,
+            est_twd           FLOAT,
+            tax_free_eligible INTEGER DEFAULT 0,
+            bought            INTEGER DEFAULT 0,
+            actual_twd        FLOAT,
+            weight_kg         FLOAT,
+            notes             TEXT,
+            created_at        DATETIME NOT NULL,
+            updated_at        DATETIME NOT NULL
+        )
+        """
+    ))
+    conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_trip_shopping_trip "
+        "ON trip_shopping(trip_id)"
+    ))
+    conn.execute(text(
+        """
+        CREATE TABLE IF NOT EXISTS flight_status_cache (
+            flight_key    VARCHAR PRIMARY KEY,
+            flight_number VARCHAR NOT NULL,
+            flight_date   VARCHAR NOT NULL,
+            status        VARCHAR,
+            dep_delay_min INTEGER,
+            terminal      VARCHAR,
+            gate          VARCHAR,
+            payload_json  TEXT,
+            fetched_at    DATETIME NOT NULL
+        )
+        """
+    ))
+
+
+def _m032_restaurant_guides_and_shares(conn):
+    """Restaurant guides (Michelin / CatchTable) and companion read-only share links + votes."""
+    conn.execute(text(
+        """
+        CREATE TABLE IF NOT EXISTS restaurant_guides (
+            id                 VARCHAR PRIMARY KEY,
+            source             VARCHAR NOT NULL,
+            city_code          VARCHAR NOT NULL,
+            name               VARCHAR NOT NULL,
+            name_local         VARCHAR,
+            cuisine            VARCHAR,
+            award              VARCHAR,
+            booking_difficulty VARCHAR,
+            url                TEXT,
+            lat                FLOAT,
+            lon                FLOAT,
+            payload_json       TEXT,
+            updated_at         DATETIME NOT NULL
+        )
+        """
+    ))
+    conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_rest_guides_city "
+        "ON restaurant_guides(city_code, source)"
+    ))
+    conn.execute(text(
+        """
+        CREATE TABLE IF NOT EXISTS trip_shares (
+            token      VARCHAR PRIMARY KEY,
+            trip_id    VARCHAR NOT NULL,
+            title      VARCHAR,
+            active     INTEGER DEFAULT 1,
+            expires_at DATETIME,
+            created_at DATETIME NOT NULL
+        )
+        """
+    ))
+    conn.execute(text(
+        """
+        CREATE TABLE IF NOT EXISTS trip_share_votes (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            token      VARCHAR NOT NULL,
+            item_key   VARCHAR NOT NULL,
+            voter_name VARCHAR NOT NULL,
+            vote       INTEGER NOT NULL DEFAULT 1,
+            comment    TEXT,
+            created_at DATETIME NOT NULL
+        )
+        """
+    ))
+    conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_share_votes_token "
+        "ON trip_share_votes(token)"
+    ))
+
+
+def _m033_proactive_guardian_and_mcp(conn):
+    """Proactive guardian suggestions and configured external MCP servers."""
+    conn.execute(text(
+        """
+        CREATE TABLE IF NOT EXISTS proactive_suggestions (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            trip_id     VARCHAR NOT NULL,
+            kind        VARCHAR NOT NULL,
+            dedup_key   VARCHAR NOT NULL,
+            title       VARCHAR NOT NULL,
+            detail_json TEXT,
+            status      VARCHAR DEFAULT 'pending',
+            created_at  DATETIME NOT NULL,
+            acted_at    DATETIME
+        )
+        """
+    ))
+    conn.execute(text(
+        "CREATE UNIQUE INDEX IF NOT EXISTS ix_proactive_dedup "
+        "ON proactive_suggestions(trip_id, dedup_key)"
+    ))
+    conn.execute(text(
+        """
+        CREATE TABLE IF NOT EXISTS mcp_servers (
+            name       VARCHAR PRIMARY KEY,
+            transport  VARCHAR NOT NULL,
+            target     VARCHAR NOT NULL,
+            args_json  TEXT,
+            env_json   TEXT,
+            enabled    INTEGER DEFAULT 1,
+            updated_at DATETIME NOT NULL
+        )
+        """
+    ))
+
+
+def _m034_travel_research_cache(conn):
+    """Web article & YouTube travel research cache / per-trip homework history."""
+    conn.execute(text(
+        """
+        CREATE TABLE IF NOT EXISTS travel_research_cache (
+            cache_key    VARCHAR PRIMARY KEY,
+            trip_id      VARCHAR,
+            query        VARCHAR NOT NULL,
+            category     VARCHAR DEFAULT 'all',
+            payload_json TEXT,
+            fetched_at   DATETIME NOT NULL
+        )
+        """
+    ))
+    conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_travel_research_trip "
+        "ON travel_research_cache(trip_id, fetched_at)"
+    ))
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "initial", _m001_baseline),
     (2, "add_booking_url", _m002_price_history_booking_url),
@@ -813,6 +1061,13 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (25, "price_history_legs", _m025_price_history_legs),
     (26, "trip_bookings", _m026_trip_bookings),
     (27, "trip_expenses", _m027_trip_expenses),
+    (28, "watch_anchor_and_open_jaw", _m028_watch_anchor_and_open_jaw),
+    (29, "stay_quality_and_matching", _m029_stay_quality_and_matching),
+    (30, "memory_and_retrospectives", _m030_memory_and_retrospectives),
+    (31, "shopping_status_and_expense_idempotency", _m031_shopping_status_and_expense_idempotency),
+    (32, "restaurant_guides_and_shares", _m032_restaurant_guides_and_shares),
+    (33, "proactive_guardian_and_mcp", _m033_proactive_guardian_and_mcp),
+    (34, "travel_research_cache", _m034_travel_research_cache),
 ]
 
 

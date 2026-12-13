@@ -319,3 +319,40 @@ class WebPlaceTip(Base):
     tips_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     sources_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     fetched_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, index=True)
+
+
+class RestaurantGuide(Base):
+    """Curated restaurant guide entries (Michelin Bib Gourmand, CatchTable, etc.)."""
+
+    __tablename__ = "restaurant_guides"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    source: Mapped[str] = mapped_column(String, nullable=False)
+    city_code: Mapped[str] = mapped_column(String, nullable=False)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    name_local: Mapped[str | None] = mapped_column(String, nullable=True)
+    cuisine: Mapped[str | None] = mapped_column(String, nullable=True)
+    award: Mapped[str | None] = mapped_column(String, nullable=True)
+    booking_difficulty: Mapped[str | None] = mapped_column(String, nullable=True)
+    url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    lon: Mapped[float | None] = mapped_column(Float, nullable=True)
+    payload_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
+
+
+class TravelResearchCache(Base):
+    """爬文＋YouTube 旅遊功課結果快取與旅程紀錄。
+
+    7 天內相同目的地＋主題直接讀快取，避免重複打搜尋與重跑 LLM；
+    同時用 trip_id 索引，讓使用者重開行程頁時可直接翻回先前爬好的功課清單。
+    """
+
+    __tablename__ = "travel_research_cache"
+
+    cache_key: Mapped[str] = mapped_column(String, primary_key=True)
+    trip_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
+    query: Mapped[str] = mapped_column(String, nullable=False)
+    category: Mapped[str] = mapped_column(String, default="all")
+    payload_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, index=True)

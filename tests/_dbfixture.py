@@ -10,6 +10,7 @@ every test file in one process, and rebinding database.engine at import time
 leaves earlier-imported modules pointing at a database that no longer exists.
 """
 
+import importlib
 import os
 import shutil
 import sys
@@ -24,6 +25,7 @@ for path in (ROOT / "flightclaw", ROOT / "flightclaw" / "scripts"):
         sys.path.insert(0, str(path))
 
 import database  # noqa: E402
+import env_config  # noqa: E402
 import scan_ops  # noqa: E402
 
 # 這兩個模組只是為了**把它們的表註冊進 Base.metadata**：`init_db()` 建的是
@@ -37,6 +39,23 @@ import trip_models  # noqa: E402,F401
 
 _UNSET = object()
 
+_SCRUBBED_ENV_KEYS = (
+    "COMPOSIO_API_KEY",
+    "SERPAPI_API_KEY",
+    "OPENAI_API_KEY",
+    "AMADEUS_CLIENT_ID",
+    "AMADEUS_CLIENT_SECRET",
+    "TRAVELPAYOUTS_TOKEN",
+    "TAVILY_API_KEY",
+    "BRAVE_API_KEY",
+    "FIRECRAWL_API_KEY",
+    "AERODATABOX_API_KEY",
+    "FLIGHTAWARE_API_KEY",
+    "TELEGRAM_TOKEN",
+    "ADMIN_ID",
+    "GOOGLE_MAPS_EMBED_KEY",
+)
+
 
 class TempDatabase:
     """Swap database.engine onto a throwaway file for the life of a test class."""
@@ -44,16 +63,26 @@ class TempDatabase:
     def __init__(self, prefix="flightclaw-test-"):
         self.prefix = prefix
         self._saved = None
-        self._saved_maps = None
+        self._saved_env = None
         self._tmp = None
 
     def start(self):
-        # 測試絕不打付費 API。`.env` 會被 env_config 自動載入，所以只要開發機上
-        # 有 COMPOSIO_API_KEY，排程器就會在測試裡送出真的計費請求 —— 一次跑完
-        # 整個 suite 就是一張帳單，而且沒有人會發現，因為測試還是綠的。
-        # 用得起 TempDatabase 就代表這是測試環境，這裡把地圖釘死關閉。
-        self._saved_maps = os.environ.get("FLIGHTCLAW_MAPS_ENABLED")
+        # 測試絕不打付費 API。先呼叫所有可能模組別名的 load_env() 讓 .env 只載入一次，
+        # 再快照並清除所有付費外部金鑰與釘死 test mode / maps=0，避免後續 env_str()
+        # 首次觸發 load_env() 又把 .env 裡的真實金鑰塞回來。
+        for mod_name in ("env_config", "scripts.env_config", "flightclaw.scripts.env_config"):
+            try:
+                mod = sys.modules.get(mod_name) or importlib.import_module(mod_name)
+                mod.load_env()
+            except ImportError:
+                pass
+        keys_to_snapshot = ("FLIGHTCLAW_TEST_MODE", "FLIGHTCLAW_MAPS_ENABLED", *_SCRUBBED_ENV_KEYS)
+        self._saved_env = {k: os.environ.get(k, _UNSET) for k in keys_to_snapshot}
+        os.environ["FLIGHTCLAW_TEST_MODE"] = "1"
         os.environ["FLIGHTCLAW_MAPS_ENABLED"] = "0"
+        for k in _SCRUBBED_ENV_KEYS:
+            os.environ.pop(k, None)
+
         self._saved = (database.engine, database.DATA_DIR, database.DB_PATH)
         self._tmp = tempfile.mkdtemp(prefix=self.prefix)
         database.DATA_DIR = self._tmp
@@ -72,10 +101,13 @@ class TempDatabase:
     def stop(self):
         database.engine.dispose()
         database.engine, database.DATA_DIR, database.DB_PATH = self._saved
-        if self._saved_maps is None:
-            os.environ.pop("FLIGHTCLAW_MAPS_ENABLED", None)
-        else:
-            os.environ["FLIGHTCLAW_MAPS_ENABLED"] = self._saved_maps
+        if self._saved_env is not None:
+            for k, old in self._saved_env.items():
+                if old is _UNSET:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = old
+            self._saved_env = None
         shutil.rmtree(self._tmp, ignore_errors=True)
 
 
