@@ -32,13 +32,13 @@ from datetime import datetime, timezone
 try:
     from .. import cities, usage
     from ..database import get_session
-    from . import client
+    from . import client, osm
     from .models import MapsCallLog, MapsRouteCache
 except ImportError:  # loaded via sys.path, which is how every entry point runs
     import cities
     import usage
     from database import get_session
-    from maps import client
+    from maps import client, osm
     from maps.models import MapsCallLog, MapsRouteCache
 
 MATRIX_URL = "https://routes.googleapis.com/distanceMatrix/v2:computeRouteMatrix"
@@ -63,6 +63,10 @@ def _round(value: float) -> float:
 
 def _key(a: tuple, b: tuple, mode: str) -> str:
     return f"{_round(a[0])},{_round(a[1])}|{_round(b[0])},{_round(b[1])}|{mode}"
+
+
+def _osm_key(a: tuple, b: tuple, mode: str) -> str:
+    return f"osm|{_key(a, b, mode)}"
 
 
 def best_mode(a: tuple, b: tuple) -> str:
@@ -95,7 +99,7 @@ def _cached(keys: list[str]) -> dict[str, dict]:
             "condition": r.condition,
             "travel_mode": r.travel_mode,
             "polyline": r.polyline,
-            "basis": "google",
+            "basis": "osm" if r.key.startswith("osm|") else "google",
         } for r in rows}
 
 
@@ -147,12 +151,16 @@ def matrix(points: list[tuple], mode: str, *, pairs: list[tuple] | None = None,
     if not wanted:
         return {}
     keys = {(i, j): _key(points[i], points[j], mode) for i, j in wanted}
-    hits = _cached(list(keys.values()))
+    osm_keys = {(i, j): _osm_key(points[i], points[j], mode) for i, j in wanted}
+    all_keys = list(keys.values()) + (list(osm_keys.values()) if client.osm_enabled() else [])
+    hits = _cached(all_keys)
 
     out: dict = {}
     missing: list[tuple] = []
     for pair in wanted:
         cell = hits.get(keys[pair])
+        if cell is None and client.osm_enabled():
+            cell = hits.get(osm_keys[pair])
         if cell is not None:
             if cell.get("condition") == "ROUTE_EXISTS":
                 out[pair] = cell
@@ -161,6 +169,18 @@ def matrix(points: list[tuple], mode: str, *, pairs: list[tuple] | None = None,
 
     if not missing:
         return out
+
+    # 雙軌策略：WALK / DRIVE 優先使用免費 OSRM（方案 B），失敗再降級補打 Google（方案 A）。
+    use_osm_first = mode in ("WALK", "DRIVE") and client.prefer_osm_for_routes()
+    if use_osm_first:
+        osm_cells = osm.matrix(points, mode, pairs=missing)
+        if osm_cells:
+            for pair, cell in osm_cells.items():
+                _store(_osm_key(points[pair[0]], points[pair[1]], mode), mode, cell)
+                out[pair] = cell
+            return out
+        if not client.can_use_google():
+            return out
 
     # 缺的配對用到哪些 origin / destination，就只請求那一塊矩形。
     origins = sorted({i for i, _ in missing})
@@ -177,7 +197,16 @@ def matrix(points: list[tuple], mode: str, *, pairs: list[tuple] | None = None,
         data = client.proxy("POST", MATRIX_URL, body=body,
                             headers={"X-Goog-FieldMask": MATRIX_FIELDS})
     except (client.MapsError, client.MapsUnconfigured) as exc:
+        if client.is_quota_error(exc):
+            client.mark_google_quota_exceeded(str(exc))
         _log("computeRouteMatrix", elements, trip_id, ok=False, error=str(exc)[:300])
+        if not use_osm_first and mode in ("WALK", "DRIVE") and client.osm_enabled() and client.provider_mode() != "google_only":
+            osm_cells = osm.matrix(points, mode, pairs=missing)
+            for pair, cell in osm_cells.items():
+                _store(_osm_key(points[pair[0]], points[pair[1]], mode), mode, cell)
+                out[pair] = cell
+            if osm_cells:
+                return out
         raise
     _log("computeRouteMatrix", elements, trip_id)
 
@@ -209,9 +238,21 @@ def leg(a: tuple, b: tuple, mode: str | None = None, *,
     """單一起訖。**一對起訖絕不用 1×1 的矩陣去問** —— 一樣計費，但拿不到 polyline。"""
     mode = mode or best_mode(a, b)
     key = _key(a, b, mode)
-    hit = _cached([key]).get(key)
+    okey = _osm_key(a, b, mode)
+    lookup = [key, okey] if client.osm_enabled() else [key]
+    cached_map = _cached(lookup)
+    hit = cached_map.get(key) or cached_map.get(okey)
     if hit is not None and (hit.get("polyline") or not want_polyline):
         return hit if hit.get("condition") == "ROUTE_EXISTS" else None
+
+    use_osm_first = mode in ("WALK", "DRIVE") and client.prefer_osm_for_routes()
+    if use_osm_first:
+        cell = osm.leg(a, b, mode, want_polyline=want_polyline)
+        if cell is not None:
+            _store(okey, mode, cell)
+            return cell
+        if not client.can_use_google():
+            return None
 
     body = {
         "origin": {"location": {"latLng": {"latitude": a[0], "longitude": a[1]}}},
@@ -223,7 +264,14 @@ def leg(a: tuple, b: tuple, mode: str | None = None, *,
         data = client.proxy("POST", ROUTE_URL, body=body,
                             headers={"X-Goog-FieldMask": ROUTE_FIELDS})
     except (client.MapsError, client.MapsUnconfigured) as exc:
+        if client.is_quota_error(exc):
+            client.mark_google_quota_exceeded(str(exc))
         _log("computeRoutes", 1, trip_id, ok=False, error=str(exc)[:300])
+        if not use_osm_first and mode in ("WALK", "DRIVE") and client.osm_enabled() and client.provider_mode() != "google_only":
+            cell = osm.leg(a, b, mode, want_polyline=want_polyline)
+            if cell is not None:
+                _store(okey, mode, cell)
+                return cell
         raise
     _log("computeRoutes", 1, trip_id)
 
@@ -253,7 +301,9 @@ def cached_leg(a: tuple, b: tuple, mode: str | None = None) -> dict | None:
     """
     mode = mode or best_mode(a, b)
     key = _key(a, b, mode)
-    hit = _cached([key]).get(key)
+    okey = _osm_key(a, b, mode)
+    cached_map = _cached([key, okey])
+    hit = cached_map.get(key) or cached_map.get(okey)
     if hit is None or hit.get("condition") != "ROUTE_EXISTS":
         return None
     return hit

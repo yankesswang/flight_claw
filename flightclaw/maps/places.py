@@ -22,12 +22,12 @@ from datetime import datetime, timezone
 try:
     from .. import usage
     from ..database import get_session
-    from . import client
+    from . import client, osm
     from .models import MapsCallLog, MapsPhotoCache, MapsPlaceCache
 except ImportError:  # loaded via sys.path, which is how every entry point runs
     import usage
     from database import get_session
-    from maps import client
+    from maps import client, osm
     from maps.models import MapsCallLog, MapsPhotoCache, MapsPlaceCache
 
 TEXT_SEARCH_URL = "https://places.googleapis.com/v1/places:searchText"
@@ -211,6 +211,7 @@ def _summarize(place: dict) -> dict:
         # 因為那會是一句讀起來很像事實的推測。
         "summary": (place.get("editorialSummary") or {}).get("text"),
         "photo": _photo(place),
+        "source": place.get("source") or "google",
     }
 
 
@@ -231,13 +232,8 @@ def _cache(summary: dict, raw: dict, language: str) -> None:
         session.commit()
 
 
-def search(query: str, *, limit: int = 8, language: str = "zh-TW",
-           region: str = "TW", expected_name: str = "",
-           bias: dict | None = None, trip_id: str | None = None) -> dict:
-    """一次文字搜尋。區域寫在 query 裡（「京都 清水寺附近的咖啡廳」），不先 geocode。"""
-    query = (query or "").strip()
-    if not query:
-        return {"query": query, "places": [], "found_count": 0}
+def _search_google(query: str, *, limit: int, language: str, region: str,
+                   bias: dict | None, trip_id: str | None) -> list[dict]:
     body: dict = {
         "textQuery": query,
         "maxResultCount": max(1, min(int(limit), 20)),
@@ -253,18 +249,87 @@ def search(query: str, *, limit: int = 8, language: str = "zh-TW",
         data = client.proxy("POST", TEXT_SEARCH_URL, body=body,
                             headers={"X-Goog-FieldMask": SEARCH_FIELDS})
     except (client.MapsError, client.MapsUnconfigured) as exc:
+        if client.is_quota_error(exc):
+            client.mark_google_quota_exceeded(str(exc))
         _log("places:searchText", trip_id, ok=False, error=str(exc)[:300])
         raise
     _log("places:searchText", trip_id)
 
-    raw_places = data.get("places") or []
     places = []
-    for raw in raw_places:
+    for raw in (data.get("places") or []):
         summary = _summarize(raw)
         _cache(summary, raw, language)
         places.append(summary)
+    return places
 
-    result = {"query": query, "places": places, "found_count": len(places)}
+
+def _search_osm(query: str, *, limit: int, language: str,
+                expected_name: str, bias: dict | None) -> list[dict]:
+    hits = osm.search(
+        query, limit=limit, language=language,
+        expected_name=expected_name, bias=bias,
+    )
+    for summary in hits:
+        _cache(summary, {"_osm_summary": summary}, language)
+    return hits
+
+
+def search(query: str, *, limit: int = 8, language: str = "zh-TW",
+           region: str = "TW", expected_name: str = "",
+           bias: dict | None = None, trip_id: str | None = None) -> dict:
+    """一次文字搜尋。雙軌自動切換：優先免費 OSM（方案 B）或直連 Google（方案 A），配額滿自動降級。"""
+    query = (query or "").strip()
+    if not query:
+        return {"query": query, "places": [], "found_count": 0}
+
+    places: list[dict] = []
+    source = "google"
+
+    if client.prefer_osm_for_places():
+        osm_err = None
+        try:
+            places = _search_osm(
+                query, limit=limit, language=language,
+                expected_name=expected_name, bias=bias,
+            )
+            source = "osm"
+        except Exception as exc:  # noqa: BLE001
+            osm_err = exc
+        if not places and client.can_use_google():
+            try:
+                places = _search_google(
+                    query, limit=limit, language=language, region=region,
+                    bias=bias, trip_id=trip_id,
+                )
+                source = "google"
+            except (client.MapsError, client.MapsUnconfigured):
+                if osm_err is not None:
+                    raise
+                places = []
+                source = "osm"
+        elif osm_err is not None and not places:
+            raise client.MapsError(f"OpenStreetMap 地點搜尋失敗：{osm_err}") from osm_err
+    else:
+        try:
+            places = _search_google(
+                query, limit=limit, language=language, region=region,
+                bias=bias, trip_id=trip_id,
+            )
+            source = "google"
+        except (client.MapsError, client.MapsUnconfigured):
+            if client.osm_enabled() and client.provider_mode() != "google_only":
+                try:
+                    places = _search_osm(
+                        query, limit=limit, language=language,
+                        expected_name=expected_name, bias=bias,
+                    )
+                    source = "osm"
+                except Exception:
+                    raise
+            else:
+                raise
+
+    result = {"query": query, "places": places, "found_count": len(places), "source": source}
     if expected_name:
         wanted = expected_name.strip().lower()
         # 雙向比對：Google 常常回一個比使用者說法更短的官方名（「聖奧古斯丁教堂」
@@ -303,7 +368,10 @@ def details(place_id: str, *, language: str = "zh-TW",
         if row is None or not row.payload_json:
             return None
         try:
-            return _summarize(json.loads(row.payload_json))
+            payload = json.loads(row.payload_json)
+            if isinstance(payload, dict) and isinstance(payload.get("_osm_summary"), dict):
+                return dict(payload["_osm_summary"])
+            return _summarize(payload)
         except (ValueError, TypeError):
             return None
 
@@ -314,18 +382,29 @@ def details(place_id: str, *, language: str = "zh-TW",
 PHOTO_TTL_SECONDS = 6 * 24 * 3600
 
 
+def cache_summary(summary: dict, language: str = "zh-TW") -> None:
+    """把 OSM／外部候選地點寫入 MapsPlaceCache，供一鍵加入或替換行程使用。"""
+    _cache(summary, {"_osm_summary": summary}, language)
+
+
 def photo_uri(photo_name: str, *, max_width: int = 900,
               trip_id: str | None = None, refresh: bool = False) -> str | None:
     """把 photo 資源名換成瀏覽器可以直接載入的網址。
 
-    `skipHttpRedirect=true` 讓 Google 回 JSON 而不是 302，我們才拿得到那個網址交給
-    瀏覽器 —— 圖片本身不經過這台伺服器，Google 的 CDN 比我們快，也省一次轉手。
+    Wikimedia Commons 的直連 URL 直接放行（不經 Google）；Google 的 photo 資源名
+    則走 Places Media API + 本地 6 天快取。
     """
     from datetime import timedelta
 
     photo_name = (photo_name or "").strip()
     if not photo_name:
         return None
+    if photo_name.startswith((
+        "https://upload.wikimedia.org/",
+        "https://thumb.wikimedia.org/",
+        "https://commons.wikimedia.org/",
+    )):
+        return photo_name
 
     if not refresh:
         with get_session() as session:

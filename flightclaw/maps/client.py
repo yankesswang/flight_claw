@@ -29,6 +29,7 @@ API 對憑證的要求不一樣：
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -44,6 +45,19 @@ except ImportError:  # loaded via sys.path, which is how every entry point runs
 DEFAULT_BASE_URL = "https://backend.composio.dev/api/v3.1"
 TOOLKIT = "google_maps"
 
+_QUOTA_TOKENS = (
+    "quota exceeded",
+    "resource_exhausted",
+    "http 429",
+    "billing",
+    "api_key_invalid",
+    "permission_denied",
+    "request_denied",
+)
+_QUOTA_COOLDOWN_SECONDS = 900.0
+_GOOGLE_QUOTA_UNTIL = 0.0
+_GOOGLE_QUOTA_REASON = ""
+
 
 class MapsUnconfigured(RuntimeError):
     """還沒設定。這是全新安裝的正常狀態，不是壞掉 —— 呼叫端要降級，不是 500。"""
@@ -57,12 +71,98 @@ def api_key() -> str:
     return env_str("COMPOSIO_API_KEY", "").strip()
 
 
+def google_api_key() -> str:
+    """直連 Google Maps Platform 的 API Key（方案 A）。"""
+    return env_str("GOOGLE_MAPS_API_KEY", "").strip()
+
+
 def base_url() -> str:
     return (env_str("COMPOSIO_BASE_URL", DEFAULT_BASE_URL) or DEFAULT_BASE_URL).rstrip("/")
 
 
+def google_configured() -> bool:
+    return bool(google_api_key() or api_key())
+
+
+def osm_enabled() -> bool:
+    try:
+        from . import osm
+    except ImportError:
+        from maps import osm
+    return osm.enabled()
+
+
+def provider_mode() -> str:
+    """雙軌策略：auto（預設：能用 B 做的就用 B，必要/有直連 key 補 A，配額滿退 B）| osm_first | google_first | osm_only | google_only。"""
+    raw = env_str("FLIGHTCLAW_MAPS_PROVIDER", "auto").strip().lower()
+    if raw in ("auto", "osm_first", "google_first", "osm_only", "google_only"):
+        return raw
+    return "auto"
+
+
+def is_quota_error(exc_or_msg) -> bool:
+    lowered = str(exc_or_msg or "").lower()
+    return any(tok in lowered for tok in _QUOTA_TOKENS)
+
+
+def mark_google_quota_exceeded(reason: str, seconds: float = _QUOTA_COOLDOWN_SECONDS) -> None:
+    global _GOOGLE_QUOTA_UNTIL, _GOOGLE_QUOTA_REASON
+    _GOOGLE_QUOTA_UNTIL = time.monotonic() + max(1.0, float(seconds))
+    _GOOGLE_QUOTA_REASON = str(reason or "").strip()[:300]
+
+
+def reset_google_quota_cooldown() -> None:
+    global _GOOGLE_QUOTA_UNTIL, _GOOGLE_QUOTA_REASON
+    _GOOGLE_QUOTA_UNTIL = 0.0
+    _GOOGLE_QUOTA_REASON = ""
+
+
+def google_quota_cooled_down() -> bool:
+    return time.monotonic() < _GOOGLE_QUOTA_UNTIL
+
+
+def google_quota_reason() -> str:
+    return _GOOGLE_QUOTA_REASON if google_quota_cooled_down() else ""
+
+
+def prefer_osm_for_routes() -> bool:
+    """路線矩陣／步行與開車時間：能用免費 OSRM（方案 B）做的就優先用 B。"""
+    if not osm_enabled():
+        return False
+    mode = provider_mode()
+    if mode == "google_only":
+        return False
+    if mode == "google_first":
+        return (not google_configured()) or google_quota_cooled_down()
+    # auto / osm_first / osm_only → 一律優先免費 OSRM
+    return True
+
+
+def prefer_osm_for_places() -> bool:
+    """地點搜尋：auto 下沒直連 Google Key 或配額冷卻時優先用免費 OSM（方案 B）。"""
+    if not osm_enabled():
+        return False
+    mode = provider_mode()
+    if mode == "google_only":
+        return False
+    if mode in ("osm_first", "osm_only"):
+        return True
+    if mode == "google_first":
+        return (not google_configured()) or google_quota_cooled_down()
+    # auto：有直連 GOOGLE_MAPS_API_KEY 且未冷卻 → 先打 A（拿照片/評分）；否則優先 B
+    if google_api_key() and not google_quota_cooled_down():
+        return False
+    return True
+
+
+def can_use_google() -> bool:
+    if provider_mode() == "osm_only":
+        return False
+    return google_configured() and not google_quota_cooled_down()
+
+
 def configured() -> bool:
-    return bool(api_key())
+    return google_configured() or osm_enabled()
 
 
 def _request(method: str, path: str, *, query: dict | None = None,
@@ -183,9 +283,55 @@ def _decode(payload: dict) -> dict:
     return {}
 
 
+def _direct_google(method: str, endpoint: str, *, body: dict | None = None,
+                   headers: dict | None = None, query: dict | None = None,
+                   timeout: int = 60) -> dict:
+    """直連 Google Maps Platform（方案 A：帶 X-Goog-Api-Key，不經 Composio）。"""
+    key = google_api_key()
+    if not key:
+        raise MapsUnconfigured("還沒設定 GOOGLE_MAPS_API_KEY。")
+    url = endpoint
+    if query:
+        sep = "&" if "?" in url else "?"
+        url += sep + urllib.parse.urlencode(query, doseq=True)
+    raw = json.dumps(body).encode("utf-8") if body is not None else None
+    req_headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "X-Goog-Api-Key": key,
+    }
+    if headers:
+        req_headers.update({str(k): str(v) for k, v in headers.items()})
+    req = urllib.request.Request(url, data=raw, method=method.upper(), headers=req_headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            text = resp.read().decode("utf-8")
+            payload = json.loads(text) if text else {}
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        msg = _error_message(exc.code, detail)
+        if is_quota_error(msg):
+            mark_google_quota_exceeded(msg)
+        raise MapsError(msg) from exc
+    except urllib.error.URLError as exc:
+        raise MapsError(f"連不到 Google Maps：{exc.reason}") from exc
+    if isinstance(payload, dict) and payload.get("error"):
+        inner = payload["error"]
+        message = (inner.get("message") if isinstance(inner, dict) else inner)
+        msg = "Google Maps 回了錯誤：" + (str(message).strip()[:200] or "（沒有訊息）")
+        if is_quota_error(msg):
+            mark_google_quota_exceeded(msg)
+        raise MapsError(msg)
+    if isinstance(payload, list):
+        return {"items": payload}
+    return payload if isinstance(payload, dict) else {}
+
+
 def proxy(method: str, endpoint: str, *, body: dict | None = None,
           headers: dict | None = None, query: dict | None = None) -> dict:
-    """一次計費呼叫。body 原樣轉給 Google，Composio 只注入憑證。"""
+    """一次計費呼叫。有 GOOGLE_MAPS_API_KEY 時直連 Google（方案 A），否則走 Composio 代理。"""
+    if google_api_key():
+        return _direct_google(method, endpoint, body=body, headers=headers, query=query)
     parameters: list[dict] = []
     for key, value in (headers or {}).items():
         parameters.append({"name": str(key), "value": str(value), "type": "header"})
@@ -202,29 +348,112 @@ def proxy(method: str, endpoint: str, *, body: dict | None = None,
         envelope["parameters"] = parameters
     if body is not None:
         envelope["body"] = body
-    return _decode(_request("POST", "/tools/execute/proxy", body=envelope))
+    try:
+        return _decode(_request("POST", "/tools/execute/proxy", body=envelope))
+    except MapsError as exc:
+        if is_quota_error(exc):
+            mark_google_quota_exceeded(str(exc))
+        raise
 
 
 def status() -> dict:
-    """連線檢查。不花計費呼叫 —— 列帳號是管理端點，不是工具執行。"""
-    if not configured():
-        return {"configured": False, "connected": False,
-                "note": "還沒設定 COMPOSIO_API_KEY。"}
-    try:
-        account = connected_account_id(refresh=True)
-    except (MapsUnconfigured, MapsError) as exc:
-        return {"configured": True, "connected": False, "note": str(exc)}
-    return {
-        "configured": True,
-        "connected": True,
-        "connected_account_id": account,
-        # 實測過的能力邊界。寫在這裡是為了讓 UI 講得出「為什麼沒有轉乘時間」。
-        "capabilities": {
-            "places": True,
-            "routes_drive": True,
-            "routes_walk": True,
-            "routes_transit": False,
-        },
-        "note": "大眾運輸時間需要 API_KEY 模式的 auth config；目前這個連線是 OAUTH2，"
-                "只拿得到步行與開車。",
-    }
+    """連線檢查。不花計費呼叫。"""
+    osm_ok = osm_enabled()
+    mode = provider_mode()
+    direct_key = bool(google_api_key())
+    composio_key = bool(api_key())
+    quota_down = google_quota_cooled_down()
+
+    if direct_key:
+        return {
+            "configured": True,
+            "connected": True,
+            "provider": "google_direct",
+            "google_mode": "api_key",
+            "provider_mode": mode,
+            "osm_fallback": osm_ok,
+            "google_quota_cooled_down": quota_down,
+            "capabilities": {
+                "places": True,
+                "routes_drive": True,
+                "routes_walk": True,
+                "routes_transit": True,
+            },
+            "note": (
+                "已啟用直連 Google Maps API Key（支援大眾運輸）"
+                + ("，路線優先走免費 OSRM 並啟用 OpenStreetMap 自動降級。" if osm_ok else "。")
+                + (f"（Google 配額冷卻中：{google_quota_reason()}）" if quota_down else "")
+            ),
+        }
+
+    if composio_key:
+        try:
+            account = connected_account_id(refresh=True)
+            connected = True
+            err_note = ""
+        except (MapsUnconfigured, MapsError) as exc:
+            account = None
+            connected = False
+            err_note = str(exc)
+        if connected:
+            return {
+                "configured": True,
+                "connected": True,
+                "connected_account_id": account,
+                "provider": "osm+composio" if osm_ok else "composio",
+                "google_mode": "composio",
+                "provider_mode": mode,
+                "osm_fallback": osm_ok,
+                "google_quota_cooled_down": quota_down,
+                "capabilities": {
+                    "places": True,
+                    "routes_drive": True,
+                    "routes_walk": True,
+                    "routes_transit": False,
+                },
+                "note": (
+                    "雙軌模式：優先使用免費 OpenStreetMap + OSRM，必要時補查 Google（Composio）；"
+                    "若需照片／評分／大眾運輸可於 .env 設定自己的 GOOGLE_MAPS_API_KEY。"
+                    if osm_ok else
+                    "大眾運輸時間需要 API_KEY 模式的 auth config；目前這個連線是 OAUTH2，只拿得到步行與開車。"
+                ),
+            }
+        if osm_ok:
+            return {
+                "configured": True,
+                "connected": True,
+                "provider": "osm",
+                "google_mode": "composio_error",
+                "provider_mode": mode,
+                "osm_fallback": True,
+                "google_quota_cooled_down": quota_down,
+                "capabilities": {
+                    "places": True,
+                    "routes_drive": True,
+                    "routes_walk": True,
+                    "routes_transit": False,
+                },
+                "note": f"目前使用免費 OpenStreetMap + OSRM（Composio 連線異常：{err_note}）。",
+            }
+        return {"configured": True, "connected": False, "note": err_note}
+
+    if osm_ok:
+        return {
+            "configured": True,
+            "connected": True,
+            "provider": "osm",
+            "google_mode": "none",
+            "provider_mode": mode,
+            "osm_fallback": True,
+            "google_quota_cooled_down": False,
+            "capabilities": {
+                "places": True,
+                "routes_drive": True,
+                "routes_walk": True,
+                "routes_transit": False,
+            },
+            "note": "目前使用免費 OpenStreetMap + OSRM（免 API Key）。若需 Google 照片、評分與大眾運輸時間，可在 .env 補上 GOOGLE_MAPS_API_KEY。",
+        }
+
+    return {"configured": False, "connected": False,
+            "note": "還沒設定 GOOGLE_MAPS_API_KEY 或 COMPOSIO_API_KEY。"}

@@ -93,13 +93,20 @@ def configured() -> bool:
     return bool(settings.maps_embed_key())
 
 
+def _google_place_id(point: dict) -> str:
+    pid = str((point or {}).get("place_id") or "").strip()
+    if not pid or pid.startswith("osm:"):
+        return ""
+    return pid
+
+
 def _place(point: dict) -> str:
     """一個點在網址裡長什麼樣。
 
-    有 `place_id` 就用它 —— 地圖上的圖釘會顯示那個地方的名字，而不是一根落在
-    座標上的無名釘。查不到 place_id 的（使用者手打的點）退回經緯度。
+    有 Google `place_id` 就用它 —— 地圖上的圖釘會顯示那個地方的名字，而不是一根落在
+    座標上的無名釘。OSM 或手打的點退回經緯度。
     """
-    place_id = (point or {}).get("place_id")
+    place_id = _google_place_id(point)
     if place_id:
         return f"place_id:{place_id}"
     lat, lon = (point or {}).get("lat"), (point or {}).get("lon")
@@ -214,12 +221,12 @@ def day_urls(points: list[dict], *, anchor: dict | None = None,
         link_parts.append(
             "waypoints=" + quote("|".join(_coord(p) for p in link_waypoints)))
     ids = [ordered[0], *link_waypoints, destination_point]
-    if all((p or {}).get("place_id") for p in ids):
-        link_parts.append(f"origin_place_id={quote(ordered[0]['place_id'])}")
-        link_parts.append(f"destination_place_id={quote(destination_point['place_id'])}")
+    if all(_google_place_id(p) for p in ids):
+        link_parts.append(f"origin_place_id={quote(_google_place_id(ordered[0]))}")
+        link_parts.append(f"destination_place_id={quote(_google_place_id(destination_point))}")
         if link_waypoints:
             link_parts.append("waypoint_place_ids="
-                              + quote("|".join(p["place_id"] for p in link_waypoints)))
+                              + quote("|".join(_google_place_id(p) for p in link_waypoints)))
     link = f"{LINK_URL}?{'&'.join(link_parts)}"
     return {"embed": embed, "embeds": embeds, "link": link, "mode": mode,
             "modes": list(usable_modes),
@@ -287,8 +294,9 @@ def _single(point: dict, mode: str) -> dict:
         url = _keyless_place(point)
         source = "keyless"
     link = f"{SEARCH_URL}?api=1&query={quote(_coord(point))}"
-    if point.get("place_id"):
-        link += f"&query_place_id={quote(point['place_id'])}"
+    gpid = _google_place_id(point)
+    if gpid:
+        link += f"&query_place_id={quote(gpid)}"
     # 一個地方沒有「怎麼過去」可選，四種模式給同一張圖 —— 前端據此不畫切換鈕。
     return {"embed": url, "embeds": {m: url for m in MODES}, "link": link,
             "modes": [], "transit_legs": [],
