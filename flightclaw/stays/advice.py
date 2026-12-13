@@ -99,10 +99,10 @@ def _days_until(value: str | None, today: date | None = None,
                 city_code: str | None = None) -> int | None:
     """Days remaining, never overstated.
 
-    The deadline is set in the property's timezone but acted on in the user's,
-    and those can differ by a calendar day. Taking the smaller of the two
-    counts means the prompt can arrive a day early but never a day late —
-    the only direction that is safe when the thing being counted expires.
+    When `today` is explicitly injected (e.g. deterministic evaluation/tests),
+    use that clock exclusively rather than mixing it with real wall-clock
+    `_city_today()`. Otherwise take the smaller of local today and property-city
+    today so a deadline prompt can arrive a day early but never a day late.
     """
     if not value:
         return None
@@ -110,7 +110,9 @@ def _days_until(value: str | None, today: date | None = None,
         target = date.fromisoformat(value[:10])
     except ValueError:
         return None
-    counts = [(target - (today or _today())).days]
+    if today is not None:
+        return (target - today).days
+    counts = [(target - _today()).days]
     there = _city_today(city_code)
     if there is not None:
         counts.append((target - there).days)
@@ -168,8 +170,9 @@ def build_stay_advice(track: dict, latest: dict | None, history: list[dict],
     prev = prices[-2] if len(prices) >= 2 else None
     drop_pct = round((prev - current) / prev * 100, 1) if prev and current and prev > 0 else None
 
+    day_bucket = store.classify_day_bucket(city, track.get("checkin"), nights)
     position, vs_median = _band_position(current, band)
-    seasonal_note = _seasonal_note(current, seasonal)
+    seasonal_note = _seasonal_note(current, seasonal, day_bucket=day_bucket, city_code=city)
 
     deadline = (booking or {}).get("free_cancel_until") or (latest or {}).get("free_cancel_until")
     days_to_deadline = _days_until(deadline, today, city)
@@ -208,22 +211,42 @@ def build_stay_advice(track: dict, latest: dict | None, history: list[dict],
             "total_twd": round(current * nights * rooms) if current else None,
         },
         "band": band,
+        "day_bucket": day_bucket,
         "booking": booking,
         "caveat": CAVEAT,
         "is_demo": bool((latest or {}).get("is_demo")),
     }
 
 
-def _seasonal_note(current: float | None, seasonal: list[dict] | None) -> str | None:
-    """How this week compares with the city's own recent level.
+def _seasonal_note(current: float | None, seasonal: list[dict] | None,
+                   *, day_bucket: str | None = None,
+                   city_code: str | None = None) -> str | None:
+    """How this week compares with the city's own recent level in the same day_bucket.
 
-    Deliberately the city's band and not the property's history: a hotel that
-    doubles every cherry-blossom season is not setting a record, it is being a
-    hotel in April.
+    Separates `weekday` from `weekend_event` (Fri/Sat + festival/event surges)
+    so a Saturday or cherry-blossom rate is benchmarked against weekend/event
+    baselines rather than mixed into Tuesday medians.
     """
     if not current or not seasonal:
         return None
-    medians = [row["p50"] for row in seasonal if row.get("usable") and row.get("p50")]
+    usable_rows = [row for row in seasonal if row.get("usable") and row.get("p50")]
+    if day_bucket in (store.WEEKDAY_BUCKET, store.WEEKEND_EVENT_BUCKET):
+        bucket_rows = []
+        for row in usable_rows:
+            row_bucket = row.get("day_bucket")
+            if row_bucket not in (store.WEEKDAY_BUCKET, store.WEEKEND_EVENT_BUCKET):
+                row_bucket = store.resolve_day_bucket(
+                    row_bucket,
+                    row.get("city_code") or city_code,
+                    row.get("checkin"),
+                    row.get("nights") or 1,
+                )
+            if row_bucket == day_bucket:
+                bucket_rows.append(row)
+        if len(bucket_rows) >= 3:
+            usable_rows = bucket_rows
+
+    medians = [row["p50"] for row in usable_rows]
     if len(medians) < 3:
         return None
     baseline = median(medians)

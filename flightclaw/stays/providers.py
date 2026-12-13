@@ -20,6 +20,8 @@ questions that decide whether the rebook path is viable at all.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import statistics
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
@@ -60,6 +62,73 @@ CAPABILITY_LABELS = {
 
 # ---------- transfer objects ----------
 
+def _tri_bool(value) -> bool | None:
+    if value is None:
+        return None
+    return bool(value)
+
+
+def _norm_term(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    if not text:
+        return None
+    aliases = {
+        "non-smoking": "non_smoking",
+        "nonsmoking": "non_smoking",
+        "no_smoking": "non_smoking",
+        "smoke_free": "non_smoking",
+        "禁菸": "non_smoking",
+        "禁煙": "non_smoking",
+        "smoking": "smoking",
+        "吸菸": "smoking",
+        "吸煙": "smoking",
+        "twin": "twin",
+        "雙床": "twin",
+        "兩床": "twin",
+        "double": "double",
+        "大床": "double",
+        "一大床": "double",
+        "king": "king",
+        "queen": "queen",
+        "single": "single",
+        "private": "private",
+        "獨立衛浴": "private",
+        "shared": "shared",
+        "共用衛浴": "shared",
+        "onsen": "onsen",
+        "大浴場": "onsen",
+    }
+    return aliases.get(text, text)
+
+
+def compute_terms_key(quote) -> tuple:
+    """Tri-state normalized booking terms tuple. Unknown (None) stays distinct from False."""
+    if isinstance(quote, dict):
+        get = quote.get
+    else:
+        get = lambda k: getattr(quote, k, None)
+    refundable = get("refundable")
+    if refundable is None and get("free_cancel_until"):
+        refundable = True
+    return (
+        _tri_bool(get("tax_included")),
+        _tri_bool(refundable),
+        _tri_bool(get("breakfast")),
+        _norm_term(get("smoking")),
+        _norm_term(get("bed_type")),
+        _norm_term(get("bath_type")),
+    )
+
+
+def compute_terms_hash(quote) -> str:
+    """Deterministic SHA-256 prefix over the tri-state normalized terms_key."""
+    key = compute_terms_key(quote)
+    payload = json.dumps(key, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
 @dataclass
 class Property:
     """One hotel as a provider describes it, before it is stored."""
@@ -78,6 +147,12 @@ class Property:
     photo_url: str | None = None
     location: str | None = None
     distance: str | None = None
+    brand_tier: str | None = None
+    opened_year: int | None = None
+    renovated_year: int | None = None
+    room_sqm: float | None = None
+    canonical_key: str | None = None
+    amenities: list[str] | None = None
 
     @property
     def id(self) -> str:
@@ -93,11 +168,12 @@ class Property:
 
 @dataclass
 class Quote:
-    """One nightly price with the four terms that decide comparability.
+    """One nightly price with the terms that decide comparability.
 
-    `tax_included` / `refundable` / `free_cancel_until` / `breakfast` are not
-    metadata. Two quotes that disagree on any of them are quotes for different
-    products, and the comparison paths treat them that way.
+    `tax_included` / `refundable` / `free_cancel_until` / `breakfast` /
+    `smoking` / `bed_type` / `bath_type` are not metadata. Two quotes that
+    disagree on any of them are quotes for different products, and the
+    comparison paths treat them that way.
     """
 
     property_id: str
@@ -111,10 +187,18 @@ class Quote:
     breakfast: bool | None = None
     total: float | None = None        # whole stay, when the provider gives one
     deep_link: str | None = None
+    smoking: str | None = None
+    bed_type: str | None = None
+    bath_type: str | None = None
+    room_sqm: float | None = None
 
     def terms_key(self) -> tuple:
         """Identity of the *product*, used to refuse cross-term comparisons."""
-        return (bool(self.tax_included), bool(self.refundable), bool(self.breakfast))
+        return compute_terms_key(self)
+
+    def terms_hash(self) -> str:
+        """Short deterministic hash of `terms_key()`."""
+        return compute_terms_hash(self)
 
 
 @dataclass
@@ -140,6 +224,7 @@ class Band:
     sample_count: int = 0
     area_id: str | None = None
     prices: list[float] = field(default_factory=list)
+    day_bucket: str | None = None
 
     def usable(self) -> bool:
         return self.sample_count >= settings.stay_min_band_samples() and self.p50 is not None
@@ -184,7 +269,8 @@ class StayProvider(Protocol):
 
 def build_band(city_code: str, checkin: str, nights: int, adults: int, tier_key: str,
                prices: list[float], currency: str, provider: str,
-               area_id: str | None = None) -> Band:
+               area_id: str | None = None,
+               day_bucket: str | None = None) -> Band:
     """Percentiles from a price list, shared by every provider.
 
     Uses nearest-rank rather than interpolation: with 10–40 samples an
@@ -194,7 +280,7 @@ def build_band(city_code: str, checkin: str, nights: int, adults: int, tier_key:
     ordered = sorted(p for p in prices if p and p > 0)
     if not ordered:
         return Band(city_code, checkin, nights, adults, tier_key,
-                              currency, provider, area_id=area_id)
+                    currency, provider, area_id=area_id, day_bucket=day_bucket)
 
     def rank(p: float) -> float:
         index = max(0, min(len(ordered) - 1, round(p * (len(ordered) - 1))))
@@ -204,7 +290,7 @@ def build_band(city_code: str, checkin: str, nights: int, adults: int, tier_key:
         city_code=city_code, checkin=checkin, nights=nights, adults=adults,
         tier_key=tier_key, currency=currency, provider=provider, area_id=area_id,
         p25=rank(0.25), p50=statistics.median(ordered), p75=rank(0.75),
-        sample_count=len(ordered), prices=ordered,
+        sample_count=len(ordered), prices=ordered, day_bucket=day_bucket,
     )
 
 # ---------- registry ----------

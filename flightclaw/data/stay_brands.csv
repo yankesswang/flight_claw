@@ -1,0 +1,66 @@
+brand_id,brand_name,aliases,brand_tier,perks,perk_value_twd,note
+hoshinoya,Hoshinoya,星のや|虹夕諾雅,luxury,onsen;lounge;breakfast_quality,1500,星野頂級奢華溫泉度假系列
+hoshino_kai,Hoshino KAI,星野界|界 |Hoshino Resorts KAI,luxury,onsen;breakfast_quality,1200,星野精品溫泉旅館
+hoshino_omo,Hoshino OMO,OMO|OMO5|OMO3|OMO7|星野OMO,upper_midscale,lounge;breakfast_quality,450,星野都市觀光飯店，含在地導覽與公共空間
+mitsui_garden,Mitsui Garden,Mitsui Garden Hotel|三井花園|三井ガーデン,upscale,onsen;breakfast_quality,420,多數分館附設大浴場與高品質在地早餐
+onyado_nono,Onyado Nono,御宿野乃|御宿 野乃|Onyado Nono Natural Hot Spring,upper_midscale,onsen;late_ramen;breakfast_quality,850,共立維護全館榻榻米＋天然溫泉＋免費夜鳴拉麵
+dormy_inn,Dormy Inn,Dormy Inn|Dormy Inn Premium|多美迎|ドーミーイン,upper_midscale,onsen;late_ramen;breakfast_quality,650,天然溫泉大浴場＋免費夜鳴拉麵＋湯後冰棒乳酸飲
+la_vista,La Vista,La Vista|ラビスタ|Kyoritsu Resort,upscale,onsen;late_ramen;breakfast_quality,850,共立度假系列，高評價天然溫泉與海鮮早餐
+candeo,Candeo Hotels,Candeo|カンデオホテルズ|光芒飯店,upper_midscale,onsen;breakfast_quality,500,頂樓 SkySpa 露天大浴場
+daiwa_roynet,Daiwa Roynet,Daiwa Roynet Hotel|大和魯內|ダイワロイネット,upper_midscale,spacious_room;breakfast_quality,300,房型較寬敞、乾濕分離比例高
+richmond_premier,Richmond Premier,Richmond Hotel Premier|里士滿頂級|リッチモンドホテルプレミア,upscale,lounge;spacious_room;breakfast_quality,500,里士滿高階館，常見住客免費 Lounge 飲品
+richmond,Richmond Hotel,Richmond|里士滿|リッチモンド,upper_midscale,spacious_room;breakfast_quality,300,商旅中房型尺寸與服務評價穩定
+vessel,Vessel Hotels,Vessel|Vessel Inn|ベッセル|威斯特,upper_midscale,breakfast_quality;welcome_drink,380,高評價海鮮／在地特色早餐與免費迎賓飲品
+mimaru,MIMARU,Mimaru|ミマル|美滿如家,upper_midscale,spacious_room;kitchenette;laundry,550,公寓式家庭飯店，可輕鬆攤開多咖大行李箱
+tokyu_stay,Tokyu Stay,Tokyu Stay|東急ステイ|東急Stay,midscale,laundry;kitchenette,300,房內多附洗脫烘衣機與簡易微波爐
+karaksa,Karaksa Hotel,Karaksa|からくさ|唐草飯店,midscale,spacious_room;lounge,280,主打聯通房與寬敞配置，適合多人行李
+super_hotel,Super Hotel,Super Hotel|スーパーホテル|超級飯店,midscale,onsen;breakfast_quality;welcome_drink,350,部分分館附人工／天然溫泉與免費早餐、迎賓酒水
+sotetsu_fresa,Sotetsu Fresa Inn,Sotetsu Fresa|相鉄フレッサイン|相鐵FRESA,budget,welcome_drink,100,站前交通便利、備品齊全的商務連鎖
+route_inn,Route Inn,Hotel Route Inn|ルートイン|路線飯店,budget,onsen;breakfast_quality,250,多數分館附人工大浴場與免費早餐
+toyoko_inn,Toyoko Inn,Toyoko INN|東橫INN|東橫 INN|東横イン,budget,breakfast_quality,180,日本全國連鎖商旅，含免費簡易早餐
+apa,APA Hotel,APA|アパホテル|APA 飯店,budget,,0,房間偏緊湊（多數 11–13㎡），雙29吋箱易受限
+keio_presso,Keio Presso Inn,Keio Presso|京王プレッソイン,budget,breakfast_quality,150,東京站前平價商旅
+royal_park,The Royal Park,Royal Park|ロイヤルパーク|皇家花園,upscale,spacious_room;breakfast_quality,400,三菱地所旗下中高階都會飯店
+granvia,Hotel Granvia,Granvia|グランヴィア|格蘭比亞,upscale,spacious_room;breakfast_quality,450,JR 西日本車站共構飯店，出站即達
+monterey,Hotel Monterey,Monterey|モントレ|蒙特利,upper_midscale,spacious_room;breakfast_quality,320,歐風裝潢與部分館附溫泉 SPA
+sequence,sequence,sequence MIYASHITA|sequence KYOTO,upper_midscale,lounge,300,三井不動產新世代設計飯店，彈性入住退房
+cross_hotel,Cross Hotel,Cross Hotel|クロスホテル,upscale,lounge;spacious_room,400,ORIX 集團都會設計飯店
+solaria,Solaria Nishitetsu,Solaria|西鉄ソラリア|索拉利亞西鐵,upper_midscale,spacious_room;breakfast_quality,350,西鐵高階都市飯店
+okura,Hotel Okura,Okura|オークラ|大倉,luxury,lounge;spacious_room;breakfast_quality,1000,日本御三家奢華飯店
+nikko,Hotel Nikko,Nikko|ニッコー|日航酒店,upscale,spacious_room;breakfast_quality,500,日航國際連鎖飯店
+prince_hotel,Prince Hotel,Grand Prince|Prince Hotel|プリンスホテル|王子大飯店,upscale,spacious_room;lounge,450,西武集團大型星級飯店
+marriott,Marriott,JW Marriott|Marriott Hotel|萬豪,luxury,lounge;spacious_room;breakfast_quality,950,萬豪旗艦與奢華品牌
+courtyard,Courtyard by Marriott,Courtyard|萬怡,upscale,lounge;spacious_room;breakfast_quality,600,萬豪中高端商務品牌
+westin,Westin,Westin|威斯汀,luxury,lounge;spacious_room;breakfast_quality,950,萬豪高端健康與行政酒廊品牌
+sheraton,Sheraton,Sheraton|喜來登,upscale,lounge;spacious_room;breakfast_quality,750,萬豪大型全服務飯店
+ritz_carlton,Ritz-Carlton,The Ritz-Carlton|麗思卡爾頓,luxury,lounge;spacious_room;breakfast_quality,1500,頂級奢華服務與行政酒廊
+hilton,Hilton,Hilton|希爾頓,upscale,lounge;spacious_room;breakfast_quality,800,希爾頓全服務飯店
+conrad,Conrad,Conrad|康萊德,luxury,lounge;spacious_room;breakfast_quality,1200,希爾頓奢華品牌
+doubletree,DoubleTree by Hilton,DoubleTree|逸林,upper_midscale,welcome_drink;spacious_room,400,希爾頓中高階品牌
+hyatt_regency,Hyatt Regency,Hyatt Regency|凱悅,upscale,lounge;spacious_room;breakfast_quality,750,凱悅全服務品牌
+park_hyatt,Park Hyatt,Park Hyatt|柏悅,luxury,lounge;spacious_room;breakfast_quality,1400,凱悅頂級奢華品牌
+andaz,Andaz,Andaz|安達仕,luxury,lounge;spacious_room;welcome_drink,1100,凱悅設計奢華品牌
+hyatt_centric,Hyatt Centric,Hyatt Centric|凱悅尚萃,upscale,lounge;spacious_room,600,凱悅精品生活風格品牌
+intercontinental,InterContinental,InterContinental|洲際,luxury,lounge;spacious_room;breakfast_quality,1000,IHG 奢華品牌
+indigo,Hotel Indigo,Indigo|英迪格,upscale,spacious_room,450,IHG 精品設計品牌
+holiday_inn,Holiday Inn,Holiday Inn|假日酒店,midscale,breakfast_quality,250,IHG 標準中階品牌
+novotel,Novotel,Novotel|諾富特,upper_midscale,spacious_room;breakfast_quality,400,Accor 中高階品牌
+mercure,Mercure,Mercure|美居,midscale,breakfast_quality,250,Accor 在地風格中階品牌
+ibis,ibis,ibis|ibis Styles|宜必思,budget,breakfast_quality,150,Accor 經濟型連鎖
+shilla,Shilla Stay,The Shilla|Shilla Stay|新羅舒泰|新羅酒店,upscale,spacious_room;breakfast_quality,450,韓國三星旗下高評價連鎖
+lotte,Lotte Hotel,Lotte City|Lotte Hotel|樂天酒店,upscale,spacious_room;lounge,500,韓國樂天旗下連鎖飯店
+just_sleep,Just Sleep,Just Sleep|捷絲旅,upper_midscale,spacious_room;breakfast_quality,350,晶華酒店集團設計商旅
+silks,Silks Place,Regent|Silks Place|晶英|晶華,luxury,lounge;spacious_room;breakfast_quality,900,晶華旗下度假奢華品牌
+motel_one,Motel One,Motel One,midscale,lounge;breakfast_quality,300,德國高 CP 值設計連鎖，歐洲車站旁常見且隔音與備品穩定
+citizenm,citizenM,citizenM|CitizenM,upper_midscale,lounge,350,荷蘭設計精品旅店，高質感公共空間與智慧房控（房型偏精巧）
+nh_hotel,NH Hotel,NH Hotel|NH Collection|nhow,upper_midscale,breakfast_quality;spacious_room,400,歐洲主流商務與精品連鎖，豐盛歐陸自助早餐評價高
+melia,Meliá,Melia|Meliá|INNSiDE,upscale,lounge;breakfast_quality,450,西班牙國際連鎖集團，南歐與歐洲大城據點豐富
+premier_inn,Premier Inn,Premier Inn,midscale,breakfast_quality,250,英國口碑第一平價連鎖，床鋪舒適且交通據點多
+pullman,Pullman,Pullman|鉑爾曼,upscale,lounge;spacious_room;breakfast_quality,500,Accor 高階都會商務品牌
+sofitel,Sofitel,Sofitel|索菲特,luxury,lounge;spacious_room;breakfast_quality,900,Accor 法式奢華代表品牌
+radisson,Radisson Blu,Radisson|Radisson Blu|Radisson RED,upscale,breakfast_quality;spacious_room,420,北歐與全歐常見高階商務飯店
+ac_hotels,AC Hotels,AC Hotel|AC Hotels,upper_midscale,lounge,350,萬豪旗下歐系現代簡約品牌
+l7_hotels,L7 Hotels,L7 Myeongdong|L7 Hongdae|L7 Gangnam|L7 Hotels,upper_midscale,lounge,380,樂天旗下韓國潮牌設計旅店，明洞／弘大／江南交通極佳
+nine_tree,Nine Tree,Nine Tree|나인트리,midscale,spacious_room,280,韓國高 CP 值商旅連鎖，明洞／仁寺洞／東大門地點優越
+glad_hotels,GLAD Hotels,GLAD|글래드,upper_midscale,spacious_room,320,韓國設計商旅品牌，鄰近地鐵且床品評價佳
+signiel,Signiel,SIGNIEL|Signiel|시그니엘,luxury,lounge;spacious_room;breakfast_quality,1200,樂天頂級奢華地標飯店（首爾樂天世界塔／釜山海雲台）

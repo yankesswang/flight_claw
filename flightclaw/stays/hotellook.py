@@ -27,11 +27,14 @@ Unverified from this machine — spike questions for this source:
 
 from __future__ import annotations
 
+import os
 import urllib.parse
 
-from . import providers
+from . import http_util, providers
 from .providers import build_band
 from .http_util import HttpError, get_json
+
+_ORIG_GET_JSON = http_util.get_json
 
 try:
     from .. import cities
@@ -79,6 +82,12 @@ class HotellookProvider:
 
     def _fetch(self, city_code: str, checkin: str, nights: int, adults: int,
                currency: str, limit: int) -> list[dict]:
+        if (
+            (os.environ.get("FLIGHTCLAW_TEST_MODE") or "").strip() == "1"
+            and get_json is _ORIG_GET_JSON
+            and http_util.get_json is _ORIG_GET_JSON
+        ):
+            raise HttpError("blocked in test mode", "connection")
         payload = get_json(f"{BASE}/cache.json", {
             "location": self._location_query(city_code, None),
             "checkIn": checkin,

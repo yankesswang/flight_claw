@@ -17,11 +17,14 @@ SERPAPI_GL (default ``tw``) and SERPAPI_HL (default ``zh-tw``).
 
 from __future__ import annotations
 
+import os
 from datetime import date, timedelta
 
-from . import providers
+from . import http_util, providers
 from .http_util import HttpError, get_json
 from .providers import build_band
+
+_ORIG_GET_JSON = http_util.get_json
 
 try:
     from .. import cities, usage
@@ -90,6 +93,12 @@ class SerpApiProvider:
         一次搜尋，而且「這個月被限流了幾次」正是要看帳的理由之一。
         """
         operation = "google_hotels.property" if property_token else "google_hotels"
+        if (
+            (os.environ.get("FLIGHTCLAW_TEST_MODE") or "").strip() == "1"
+            and get_json is _ORIG_GET_JSON
+            and http_util.get_json is _ORIG_GET_JSON
+        ):
+            raise HttpError("blocked in test mode", "connection")
         try:
             payload = get_json(
                 BASE,
@@ -176,8 +185,14 @@ class SerpApiProvider:
             return None
         nightly, total, tax_included = price
         geo = row.get("gps_coordinates") or {}
-        amenities = {str(a).strip().lower() for a in (row.get("amenities") or [])}
+        raw_amenities = [str(a).strip() for a in (row.get("amenities") or []) if str(a).strip()]
+        amenities = {a.lower() for a in raw_amenities}
         breakfast = True if "free breakfast" in amenities else None
+        smoking = (
+            "non_smoking"
+            if any(k in amenities for k in ("non-smoking", "smoke-free", "non-smoking rooms"))
+            else None
+        )
         raw_rating = self._number(row.get("overall_rating"))
         # Google uses a five-point scale; the rest of FlightClaw normalises
         # guest ratings to ten points (the default profile requires 8+).
@@ -196,6 +211,7 @@ class SerpApiProvider:
             lon=float(geo["longitude"]) if geo.get("longitude") is not None else None,
             deep_link=deep_link,
             photo_url=self._photo(row),
+            amenities=raw_amenities or None,
         )
         quote = providers.Quote(
             property_id=prop.id,
@@ -209,6 +225,7 @@ class SerpApiProvider:
             free_cancel_until=None,
             breakfast=breakfast,
             deep_link=deep_link,
+            smoking=smoking,
         )
         return prop, quote
 

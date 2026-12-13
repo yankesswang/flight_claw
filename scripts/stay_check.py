@@ -20,7 +20,7 @@ today's.
 import argparse
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 # Same resolution order as daily_check.py: flightclaw/ then flightclaw/scripts/,
 # so `import notify` finds the app module and its own `import env_config` works.
@@ -29,8 +29,10 @@ FLIGHTCLAW = os.path.join(ROOT, "flightclaw")
 sys.path.insert(0, FLIGHTCLAW)
 sys.path.insert(0, os.path.join(FLIGHTCLAW, "scripts"))
 
+import guardian  # noqa: E402
 import notify  # noqa: E402
 import status as run_status  # noqa: E402
+import trips  # noqa: E402
 from database import init_db  # noqa: E402
 from env_config import load_env  # noqa: E402
 from stays import advice as stay_advice  # noqa: E402
@@ -44,33 +46,70 @@ load_env()
 MAX_STAY_ALERTS = 2
 
 
+def check_rebooking_guardian(*, within_days: int = 90, notify_user: bool = True) -> dict:
+    """Evaluate stay rebooking opportunities for upcoming trips via `guardian`."""
+    today = date.today()
+    cutoff = (today + timedelta(days=max(1, int(within_days)))).isoformat()
+    today_iso = today.isoformat()
+    checked = 0
+    suggestions = 0
+    notified = 0
+    for trip in trips.listing(include_past=False):
+        dep = trip.get("depart_date") or ""
+        ret = trip.get("return_date") or dep
+        if not dep or dep > cutoff or ret < today_iso:
+            continue
+        checked += 1
+        found = guardian._check_stay_rebook(trip)
+        suggestions += len(found)
+        if notify_user and found:
+            notified += guardian._notify_new_suggestions(trip, found)
+        for s in found:
+            s.pop("_is_new", None)
+    return {"checked_trips": checked, "suggestions": suggestions, "notified": notified}
+
+
 def run_scan(budget: int | None = None) -> dict:
     """Fetch today's due cells. Records a JobRun so the status page can see it."""
     init_db()
     started = datetime.now(timezone.utc)
     if not providers.enabled():
         print("尚未設定任何住宿來源（FLIGHTCLAW_STAY_PROVIDERS / 憑證），略過。")
+        rebook_summary = {"checked_trips": 0, "suggestions": 0, "notified": 0}
+        try:
+            rebook_summary = check_rebooking_guardian(notify_user=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"  [住宿護航] 檢查失敗: {exc}")
         run_status.record_run("stay_scan", "ok", started,
-                              meta={"skipped": "no provider configured"})
-        return {"ok": 0, "failed": 0, "empty": 0}
+                              meta={"skipped": "no provider configured",
+                                    "rebook_guardian": rebook_summary})
+        return {"ok": 0, "failed": 0, "empty": 0, "rebook_guardian": rebook_summary}
 
     def progress(index, total, label):
         print(f"  [{index}/{total}] {label}")
 
     result = scan.run(budget=budget, progress=progress)
+    rebook_summary = {"checked_trips": 0, "suggestions": 0, "notified": 0}
+    try:
+        rebook_summary = check_rebooking_guardian(notify_user=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"  [住宿護航] 檢查失敗: {exc}")
     status = "ok" if result["failed"] == 0 else ("failed" if result["ok"] == 0 else "partial")
     run_status.record_run(
         "stay_scan", status, started,
         ok_count=result["ok"], skipped_count=result["empty"],
         failed_count=result["failed"], failures=result["failures"],
         meta={"budget": result["budget"], "due_total": result["due_total"],
-              "skipped_for_budget": len(result["skipped_for_budget"])},
+              "skipped_for_budget": len(result["skipped_for_budget"]),
+              "day_bucket_enabled": True,
+              "rebook_guardian": rebook_summary},
     )
     print(f"\n完成：✓ {result['ok']}  — {result['empty']} 查無房價  ✗ {result['failed']} 失敗")
     if result["skipped_for_budget"]:
         # Said out loud, never silently. A short run that just shows fewer
         # prices is indistinguishable from a source that has stopped answering.
         print(f"  ⚠ 今日預算 {result['budget']} 用完，{len(result['skipped_for_budget'])} 個格子排到明天")
+    result["rebook_guardian"] = rebook_summary
     return result
 
 
@@ -94,12 +133,17 @@ def pending_alerts() -> list[dict]:
         if not decision.get("fire"):
             continue
         prop = store.get_property(track["property_id"]) or {}
+        day_bucket = store.resolve_day_bucket(
+            latest.get("day_bucket") if latest else None,
+            track["city_code"], track["checkin"], track["nights"],
+        )
         pending.append({
             "kind": "stay",
             "subject_id": track["id"],
             "tier": decision["tier"],
             "tag": decision["tag"],
             "bypass_cap": decision.get("bypass_cap", False),
+            "day_bucket": day_bucket,
             "name": prop.get("name") or track["city_name"],
             "where": " ".join(x for x in [track["city_name"], track.get("area_name")] if x),
             "checkin": track["checkin"],

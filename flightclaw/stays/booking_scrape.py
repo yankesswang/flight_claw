@@ -89,6 +89,8 @@ def _scrape(url: str, selector: str | None, scroll: int, *,
             extra_wait: int = 1500,
             block_assets: bool = False) -> Path | None:
     """One serialized Playwright run; returns the output dir or None."""
+    if (os.environ.get("FLIGHTCLAW_TEST_MODE") or "").strip() == "1":
+        return None
     global _last_run
     with _lock:
         wait = _min_interval() - (time.time() - _last_run)
@@ -134,6 +136,8 @@ def _http_scrape(url: str) -> Path | None:
     Validation is deliberately strict; any challenge silently falls back to
     the proven browser path.
     """
+    if (os.environ.get("FLIGHTCLAW_TEST_MODE") or "").strip() == "1":
+        return None
     try:
         cookies = json.loads(COOKIE_EXPORT.read_text(encoding="utf-8"))
         cookie_header = "; ".join(

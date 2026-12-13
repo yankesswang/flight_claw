@@ -20,12 +20,12 @@ from pydantic import BaseModel
 try:
     from . import cities, settings
     from .stays import advice as stay_advice
-    from .stays import opportunities, providers, scan, scoring, store
+    from .stays import entity_match, opportunities, providers, scan, scoring, store
 except ImportError:  # loaded via sys.path, which is how every entry point runs
     import cities
     import settings
     from stays import advice as stay_advice
-    from stays import opportunities, providers, scan, scoring, store
+    from stays import entity_match, opportunities, providers, scan, scoring, store
 
 router = APIRouter(prefix="/api/stays", tags=["stays"])
 
@@ -45,6 +45,11 @@ class StaySearchRequest(BaseModel):
     min_stars: Optional[float] = None
     free_cancel: Optional[bool] = None
     breakfast: Optional[bool] = None
+    non_smoking: Optional[bool] = None
+    twin_beds: Optional[bool] = None
+    onsen: Optional[bool] = None
+    elevator_access: Optional[bool] = None
+    min_sqm: Optional[bool] = None
     limit: int = 12
     # A preview does not write. Used by the agent's "just tell me roughly"
     # path, where storing a band the user never looked at would pollute the
@@ -182,6 +187,8 @@ def stay_config():
         "providers": providers.status(),
         "ready": bool(providers.for_capability(providers.PROPERTY_QUOTE)),
         "actions": stay_advice.ACTION_LABELS,
+        "known_attributes": sorted(scoring.KNOWN_ATTRS),
+        "attribute_labels": scoring.ATTR_LABELS,
     }
 
 
@@ -217,12 +224,18 @@ def stay_search(req: StaySearchRequest):
             "min_rating": req.min_rating,
             "min_stars": req.min_stars,
         }
-        if req.free_cancel is not None or req.breakfast is not None:
+        extra_attr_flags = (
+            ("free_cancel", req.free_cancel),
+            ("breakfast", req.breakfast),
+            ("non_smoking", req.non_smoking),
+            ("twin_beds", req.twin_beds),
+            ("onsen", req.onsen),
+            ("elevator_access", req.elevator_access),
+            ("min_sqm", req.min_sqm),
+        )
+        if any(val is not None for _, val in extra_attr_flags):
             overrides["must"] = [
-                attr for attr, enabled in (
-                    ("free_cancel", req.free_cancel),
-                    ("breakfast", req.breakfast),
-                ) if enabled
+                attr for attr, enabled in extra_attr_flags if enabled
             ]
         return scan.search(
             code, req.checkin, _nights(req),
@@ -325,8 +338,22 @@ def stay_track_history(track_id: str):
     }
 
 
+@router.get("/cross-match")
+def stay_cross_match(
+    city: str = Query(..., description="城市代碼、機場代碼或名稱"),
+    checkin: str = Query(..., description="入住日期 YYYY-MM-DD"),
+    nights: int = Query(1, ge=1, le=30),
+    adults: Optional[int] = Query(None, ge=1, le=12),
+):
+    """Cross-provider same-property price comparison restricted to identical terms_hash."""
+    code = _resolve_city(city)
+    occ = adults or settings.stay_adults()
+    return entity_match.cross_match(code, checkin, nights, occ)
+
+
 @router.get("/properties/{property_id:path}/content")
-def stay_property_content(property_id: str, refresh: bool = False):
+def stay_property_content(property_id: str, refresh: bool = False,
+                          enrich_vlm: bool = False):
     """介紹內容（照片牆／住客評語／描述／地址）— 在 app 裡看，不用跳去訂房網站.
 
     First hit fetches the hotel document through the current browser session
@@ -351,27 +378,45 @@ def stay_property_content(property_id: str, refresh: bool = False):
         if cached.get("reviews_rejected") and not cached.get("reviews"):
             fresh = False
         if fresh:
-            return {**cached, "cached": True, "property": prop}
+            if enrich_vlm and not cached.get("vlm_interior"):
+                diag = scoring.enrich_property_quality(prop, cached, use_vlm=True)
+                cached = store.save_property_content(property_id, {
+                    "aspect_scores": diag["aspect_scores"],
+                    "red_flags": diag["red_flags"],
+                    "vlm_interior": diag["vlm_interior"],
+                })
+            quality = scoring.enrich_property_quality(prop, cached, use_vlm=False)
+            return {**cached, "cached": True, "property": prop, "quality": quality}
 
     provider = providers.get(prop["provider"])
     fetch = getattr(provider, "property_content", None)
     if not callable(fetch):
         if cached:
-            return {**cached, "cached": True, "property": prop,
+            quality = scoring.enrich_property_quality(prop, cached, use_vlm=False)
+            return {**cached, "cached": True, "property": prop, "quality": quality,
                     "note": "這個來源不支援抓取介紹內容，顯示的是既有資料。"}
         raise HTTPException(400, {"error": f"來源 {prop['provider']} 不支援介紹內容"})
     content = fetch(prop["provider_id"])
     if not content or not (content.get("images") or content.get("reviews")
                            or content.get("description")):
         if cached:
-            return {**cached, "cached": True, "property": prop,
+            quality = scoring.enrich_property_quality(prop, cached, use_vlm=False)
+            return {**cached, "cached": True, "property": prop, "quality": quality,
                     "note": "這次更新失敗，顯示的是上次抓到的內容。"}
         raise HTTPException(502, {"error": "抓不到這間的介紹內容，稍後再試一次。"})
     saved = store.save_property_content(property_id, content)
+    if enrich_vlm:
+        diag = scoring.enrich_property_quality(prop, saved, use_vlm=True)
+        saved = store.save_property_content(property_id, {
+            "aspect_scores": diag["aspect_scores"],
+            "red_flags": diag["red_flags"],
+            "vlm_interior": diag["vlm_interior"],
+        })
     if content.get("lat") is not None and content.get("lon") is not None:
         store.update_property_coordinates(property_id, content["lat"], content["lon"])
         prop = store.get_property(property_id) or prop
-    return {**saved, "cached": False, "property": prop}
+    quality = scoring.enrich_property_quality(prop, saved, use_vlm=False)
+    return {**saved, "cached": False, "property": prop, "quality": quality}
 
 
 @router.get("/tracks/{track_id:path}/alerts")

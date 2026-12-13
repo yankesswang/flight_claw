@@ -302,7 +302,8 @@ def refresh_cell(cell: Cell, source: str = "stay_check") -> dict:
                 source_health.record_failure(provider.name, source_health.NO_FLIGHTS)
                 return outcome
             store.record_property_quote(quote, cell.checkin, cell.nights,
-                                        cell.adults, rooms=1, source=source)
+                                        cell.adults, rooms=1, source=source,
+                                        city_code=cell.city_code)
             outcome.update(ok=True, category=source_health.OK, price=quote.price)
             source_health.record_ok(provider.name)
             return outcome
@@ -317,6 +318,7 @@ def refresh_cell(cell: Cell, source: str = "stay_check") -> dict:
                            message="這個城市/日期沒有回傳任何房價")
             source_health.record_failure(provider.name, source_health.NO_FLIGHTS)
             return outcome
+        band.day_bucket = store.classify_day_bucket(cell.city_code, cell.checkin, cell.nights)
         stored = store.record_band(band)
         outcome.update(ok=True, category=source_health.OK, p50=band.p50,
                        samples=band.sample_count, usable=stored["usable"])
@@ -445,35 +447,56 @@ def _materialise(pairs, checkin: str, nights: int, adults: int,
     candidates: list[dict] = []
     prices: list[float] = []
     for prop, quote in pairs:
+        content = None
         if persist:
             store.upsert_property(prop)
             stored = store.record_property_quote(quote, checkin, nights, adults,
-                                                 source="live_search")
+                                                 source="live_search",
+                                                 city_code=prop.city_code)
+            record = store.get_property(prop.id)
+            content = store.get_property_content(prop.id)
         else:
             stored = {
                 "price": quote.price, "currency": quote.currency,
                 "price_twd": quote.price, "tax_included": quote.tax_included,
                 "refundable": quote.refundable, "breakfast": quote.breakfast,
                 "free_cancel_until": quote.free_cancel_until,
+                "smoking": providers._norm_term(quote.smoking),
+                "bed_type": providers._norm_term(quote.bed_type),
+                "bath_type": providers._norm_term(quote.bath_type),
+                "terms_hash": quote.terms_hash(),
+                "day_bucket": store.classify_day_bucket(prop.city_code, checkin, nights),
                 "provider": quote.provider, "is_demo": quote.provider == "demo",
                 "room_type": quote.room_type,
             }
-        record = store.get_property(prop.id) if persist else {
-            "id": prop.id, "name": prop.name, "city_code": prop.city_code,
-            "stars": prop.stars, "rating": prop.rating,
-            "review_count": prop.review_count, "lat": prop.lat, "lon": prop.lon,
-            "deep_link": prop.deep_link, "photo_url": prop.photo_url,
-            "location": prop.location, "distance": prop.distance,
-            "is_demo": prop.provider == "demo",
-            "area_id": None, "area_name": None, "hub_station": None, "walk_min": None,
-        }
+            matched_brand = scoring.match_brand(prop.name, prop.name_en)
+            record = {
+                "id": prop.id, "provider": prop.provider,
+                "provider_id": prop.provider_id, "name": prop.name,
+                "name_en": prop.name_en, "city_code": prop.city_code,
+                "stars": prop.stars, "rating": prop.rating,
+                "review_count": prop.review_count, "lat": prop.lat, "lon": prop.lon,
+                "deep_link": prop.deep_link, "photo_url": prop.photo_url,
+                "location": prop.location, "distance": prop.distance,
+                "brand_tier": prop.brand_tier or (matched_brand["brand_tier"] if matched_brand else None),
+                "opened_year": prop.opened_year, "renovated_year": prop.renovated_year,
+                "room_sqm": prop.room_sqm, "canonical_key": prop.canonical_key,
+                "is_demo": prop.provider == "demo",
+                "area_id": None, "area_name": None, "hub_station": None, "walk_min": None,
+            }
+        if prop.amenities:
+            record["amenities"] = prop.amenities
+        elif content and content.get("amenities"):
+            record["amenities"] = content["amenities"]
+        if content and content.get("red_flags"):
+            record["red_flags"] = content["red_flags"]
         # Booking's search card already knows the neighborhood and distance.
         # Keep these response-scoped: they can vary with the searched city and
         # should not be mistaken for durable property identity.
         if persist:
             record["location"] = prop.location
             record["distance"] = prop.distance
-        candidates.append({"property": record, "quote": stored})
+        candidates.append({"property": record, "quote": stored, "content": content})
         if stored.get("price_twd") or stored.get("price"):
             prices.append(stored.get("price_twd") or stored["price"])
     return candidates, prices
@@ -514,24 +537,23 @@ def search(city_code: str, checkin: str, nights: int, adults: int = 2,
 
     candidates, prices = _materialise(pairs, checkin, nights, adults, persist)
 
+    day_bucket = store.classify_day_bucket(city_code, checkin, nights)
     band = None
     if prices:
         tier = spec_tier(spec)
         computed = build_band(city_code, checkin, nights, adults, tier, prices,
                           currency=settings.currency(), provider=provider.name,
-                          area_id=area_id)
+                          area_id=area_id, day_bucket=day_bucket)
         band = store.record_band(computed) if persist else store.band_payload(computed)
 
     ranked = scoring.rank(candidates, band, spec, limit=limit)
     # Rich galleries live in a separate, on-demand cache. Reattach only an
-    # existing cache and only after ranking; search must never fan out into a
-    # browser scrape for every candidate.
-    if persist:
-        for entry in ranked.get("results", []):
-            prop = entry.get("property") or {}
-            content = store.get_property_content(prop.get("id")) if prop.get("id") else None
-            if content and content.get("images"):
-                prop["images"] = content["images"]
+    # existing cache; search must never fan out into a browser scrape.
+    for entry in ranked.get("results", []):
+        content = entry.pop("content", None)
+        prop = entry.get("property") or {}
+        if content and content.get("images"):
+            prop["images"] = content["images"]
     return {
         "city_code": city_code,
         "city_name": cities.name(city_code),
@@ -539,6 +561,7 @@ def search(city_code: str, checkin: str, nights: int, adults: int = 2,
         "checkin": checkin,
         "nights": nights,
         "adults": adults,
+        "day_bucket": day_bucket,
         "profile": profile["name"],
         "spec": spec,
         "provider": provider.name,
@@ -695,11 +718,14 @@ def search_by_name(query: str, city_code: str, checkin: str, nights: int,
     generic = _city_tokens(city_code)
     scored = []
     for order, entry in enumerate(candidates):
+        content = entry.pop("content", None)
         match = name_match_score(query, entry["property"].get("name") or "", generic)
-        detail = scoring.score(entry["property"], entry["quote"], usable_band, spec)
+        detail = scoring.score(entry["property"], entry["quote"], usable_band, spec, content=content)
         reasons = list(detail["reasons"])
         if match >= NAME_MATCH_FLOOR:
             reasons.insert(0, f"名稱符合你搜尋的「{query}」")
+        if content and content.get("images"):
+            entry["property"]["images"] = content["images"]
         scored.append({**entry, **detail, "name_match": round(match, 3),
                        "_order": order, "reasons": reasons})
 
@@ -728,6 +754,7 @@ def search_by_name(query: str, city_code: str, checkin: str, nights: int,
         "checkin": checkin,
         "nights": nights,
         "adults": adults,
+        "day_bucket": store.classify_day_bucket(city_code, checkin, nights),
         "profile": profile["name"],
         "spec": spec,
         "provider": provider_name,

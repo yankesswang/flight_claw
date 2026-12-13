@@ -42,3 +42,37 @@ TPE:zhongshan,TPE,中山,Zhongshan,25.053,121.520,800,中山站,40
 UKY:station,UKY,京都駅前,Kyoto Station,34.985,135.758,1200,京都駅,10
 UKY:kawaramachi,UKY,河原町／祇園,Kawaramachi-Gion,35.004,135.771,1100,京都河原町駅,20
 UKY:karasuma,UKY,烏丸／四條,Karasuma-Shijo,35.003,135.760,900,四条駅,30
+CJU:jeju-city,CJU,濟州市區／蓮洞,Jeju City,33.489,126.491,1500,濟州國際機場,10
+CJU:seogwipo,CJU,西歸浦／中文觀光區,Seogwipo,33.254,126.560,2500,西歸浦市區,20
+PAR:opera,PAR,歌劇院／拉法葉,Opera-Haussmann,48.871,2.332,1000,Opéra Metro,10
+PAR:marais,PAR,瑪黑區,Le Marais,48.857,2.362,1000,Saint-Paul Metro,20
+PAR:saint-germain,PAR,聖日耳曼／左岸,Saint-Germain-des-Prés,48.854,2.333,1000,Saint-Germain-des-Prés,30
+PAR:eiffel,PAR,艾菲爾鐵塔／第七區,Eiffel Tower,48.856,2.305,1200,École Militaire,40
+PAR:gare-du-nord,PAR,巴黎北站／蒙馬特,Gare du Nord-Montmartre,48.881,2.355,1000,Gare du Nord,50
+LON:kings-cross,LON,國王十字／聖潘克拉斯,King's Cross,51.531,-0.124,1000,King's Cross St. Pancras,10
+LON:soho-covent,LON,蘇活／柯芬園,Soho-Covent Garden,51.513,-0.129,900,Leicester Square,20
+LON:paddington,LON,帕丁頓／肯辛頓,Paddington-Kensington,51.515,-0.176,1100,Paddington Station,30
+LON:southbank,LON,南岸／滑鐵盧,South Bank-Waterloo,51.504,-0.114,1000,Waterloo Station,40
+ROM:termini,ROM,特米尼車站,Termini,41.901,12.501,1000,Roma Termini,10
+ROM:centro,ROM,萬神殿／納沃納,Centro Storico,41.899,12.475,900,Piazza Navona,20
+ROM:spagna,ROM,西班牙階梯,Spagna,41.906,12.482,900,Spagna Metro,30
+ROM:prati,ROM,梵蒂岡／普拉蒂,Prati-Vatican,41.908,12.463,1000,Ottaviano Metro,40
+MIL:centrale,MIL,米蘭中央車站,Milano Centrale,45.486,9.204,1000,Milano Centrale,10
+MIL:duomo,MIL,大教堂／市中心,Duomo,45.464,9.190,900,Duomo Metro,20
+MIL:brera,MIL,布雷拉藝術區,Brera,45.472,9.188,900,Lanza Metro,30
+VIE:innere-stadt,VIE,內城區／聖史蒂芬,Innere Stadt,48.208,16.373,1000,Stephansplatz,10
+VIE:hauptbahnhof,VIE,維也納中央車站,Wien Hauptbahnhof,48.185,16.376,1000,Wien Hbf,20
+VIE:neubau,VIE,博物館區／西站,MuseumsQuartier-Neubau,48.202,16.355,1000,Volkstheater,30
+PRG:old-town,PRG,舊城區,Old Town,50.088,14.421,900,Staroměstská,10
+PRG:new-town,PRG,新城／瓦茨拉夫廣場,New Town,50.081,14.428,1000,Můstek,20
+PRG:mala-strana,PRG,小城區／城堡腳下,Malá Strana,50.088,14.405,900,Malostranská,30
+BCN:eixample,BCN,擴展區／加泰隆尼亞廣場,Eixample,41.389,2.169,1100,Plaça de Catalunya,10
+BCN:gothic,BCN,哥德區,Gothic Quarter,41.383,2.177,900,Jaume I,20
+BCN:sagrada,BCN,聖家堂周邊,Sagrada Família,41.404,2.174,1000,Sagrada Família,30
+AMS:centraal,AMS,中央車站／水壩廣場,Centraal-Dam,52.377,4.898,1000,Amsterdam Centraal,10
+AMS:jordaan,AMS,運河區／約丹,Jordaan-Canal Ring,52.374,4.883,900,Westermarkt,20
+AMS:museumplein,AMS,博物館廣場,Museumplein,52.358,4.881,1000,Museumplein,30
+MUC:hauptbahnhof,MUC,慕尼黑中央車站,Hauptbahnhof,48.140,11.560,1000,München Hbf,10
+MUC:altstadt,MUC,瑪利亞廣場／舊城,Altstadt,48.137,11.576,900,Marienplatz,20
+ZRH:hb,ZRH,蘇黎世中央車站,Zürich HB,47.378,8.540,900,Zürich HB,10
+ZRH:altstadt,ZRH,舊城區／利馬特河,Altstadt,47.371,8.543,900,Paradeplatz,20

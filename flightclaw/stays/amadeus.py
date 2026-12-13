@@ -28,6 +28,7 @@ AMADEUS_ENV=test (default) or production.
 
 from __future__ import annotations
 
+import os
 import time
 from datetime import date, datetime, timedelta
 
@@ -35,9 +36,12 @@ from datetime import date, datetime, timedelta
 # `import providers` would resolve against flightclaw/ when that directory is
 # on sys.path — and flightclaw/advice.py, /providers-shaped names collide with
 # these on exactly that path. One shadowed module is a very quiet bug.
-from . import providers
+from . import http_util, providers
 from .providers import build_band
 from .http_util import HttpError, get_json, post_form
+
+_ORIG_GET_JSON = http_util.get_json
+_ORIG_POST_FORM = http_util.post_form
 
 try:
     from .. import cities, usage
@@ -92,6 +96,12 @@ class AmadeusProvider:
         self._last_call = time.monotonic()
 
     def _access_token(self) -> str:
+        if (
+            (os.environ.get("FLIGHTCLAW_TEST_MODE") or "").strip() == "1"
+            and post_form is _ORIG_POST_FORM
+            and http_util.post_form is _ORIG_POST_FORM
+        ):
+            raise HttpError("blocked in test mode", "connection")
         if self._token and time.time() < self._token_expires:
             return self._token
         if not self.configured():
@@ -123,6 +133,12 @@ class AmadeusProvider:
         一小時才換一次。把它算進「這個月打了幾次 Amadeus」只會讓數字看起來比
         帳單多。
         """
+        if (
+            (os.environ.get("FLIGHTCLAW_TEST_MODE") or "").strip() == "1"
+            and get_json is _ORIG_GET_JSON
+            and http_util.get_json is _ORIG_GET_JSON
+        ):
+            raise HttpError("blocked in test mode", "connection")
         self._throttle()
         try:
             payload = get_json(
@@ -208,7 +224,26 @@ class AmadeusProvider:
         refundable, free_until = self._cancellation(offer)
         room = offer.get("room") or {}
         description = (room.get("description") or {}).get("text")
-        room_type = (room.get("typeEstimated") or {}).get("category") or description
+        type_est = room.get("typeEstimated") or {}
+        room_type = type_est.get("category") or description
+        raw_bed = str(type_est.get("bedType") or "").strip().lower()
+        bed_type = None
+        if "twin" in raw_bed:
+            bed_type = "twin"
+        elif "double" in raw_bed:
+            bed_type = "double"
+        elif "king" in raw_bed:
+            bed_type = "king"
+        elif "queen" in raw_bed:
+            bed_type = "queen"
+        elif "single" in raw_bed:
+            bed_type = "single"
+        desc_l = (description or "").lower()
+        smoking = (
+            "non_smoking"
+            if ("non-smoking" in desc_l or "non smoking" in desc_l or "smoke-free" in desc_l)
+            else ("smoking" if "smoking room" in desc_l else None)
+        )
         board = (offer.get("boardType") or "").upper()
         hotel_id = hotel.get("hotelId") or ""
         return providers.Quote(
@@ -223,6 +258,8 @@ class AmadeusProvider:
             free_cancel_until=free_until,
             breakfast=True if "BREAKFAST" in board else (False if board else None),
             deep_link=self._deep_link(hotel),
+            smoking=smoking,
+            bed_type=bed_type,
         )
 
     @staticmethod

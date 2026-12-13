@@ -18,21 +18,25 @@ from __future__ import annotations
 import json
 from datetime import date, datetime, timedelta, timezone
 
-from . import providers
+from . import providers, scoring
 
 try:
-    from .. import cities, fx
+    from .. import cities, events, fx
     from ..database import (
         StayAlertRule, StayBooking, StayProfile, StayProperty,
         StayPropertyContent, StayPropertyQuote, StayQuote, StayTrack, get_session,
     )
 except ImportError:  # package loaded as top-level `stays`, parent on sys.path
     import cities
+    import events
     import fx
     from database import (
         StayAlertRule, StayBooking, StayProfile, StayProperty,
         StayPropertyContent, StayPropertyQuote, StayQuote, StayTrack, get_session,
     )
+
+WEEKDAY_BUCKET = "weekday"
+WEEKEND_EVENT_BUCKET = "weekend_event"
 
 DEFAULT_TIER = "3star+|rating8+|double"
 
@@ -54,6 +58,50 @@ def _now() -> datetime:
 
 def nights_between(checkin: str, checkout: str) -> int:
     return max(1, (date.fromisoformat(checkout) - date.fromisoformat(checkin)).days)
+
+
+def classify_day_bucket(city_code: str | None, checkin: str | None,
+                        nights: int = 1) -> str:
+    """Classify a stay date into `weekday` vs `weekend_event`.
+
+    Fri (4) / Sat (5) check-ins or dates overlapping high-pressure events from
+    `events.pressure()` belong to `weekend_event`; everything else is `weekday`.
+    """
+    if not checkin:
+        return WEEKDAY_BUCKET
+    try:
+        checkin_date = date.fromisoformat(checkin[:10])
+    except ValueError:
+        return WEEKDAY_BUCKET
+    if checkin_date.weekday() in (4, 5):
+        return WEEKEND_EVENT_BUCKET
+    if city_code:
+        end_date = checkin_date + timedelta(days=max(0, (nights or 1) - 1))
+        try:
+            pressure = events.pressure(city_code, checkin_date.isoformat(),
+                                       end_date.isoformat())
+        except Exception:  # noqa: BLE001
+            pressure = {}
+        level = pressure.get("level")
+        if level in ("stay_spike", "stay_up", "closed", "crowd", "cost"):
+            return WEEKEND_EVENT_BUCKET
+        if level == "draw":
+            for ev in pressure.get("events") or []:
+                try:
+                    span_days = (date.fromisoformat(ev["date_end"]) - date.fromisoformat(ev["date_start"])).days + 1
+                except (KeyError, ValueError, TypeError):
+                    span_days = 999
+                if ev.get("kind") == "festival" or span_days <= 25:
+                    return WEEKEND_EVENT_BUCKET
+    return WEEKDAY_BUCKET
+
+
+def resolve_day_bucket(raw_bucket: str | None, city_code: str | None,
+                       checkin: str | None, nights: int = 1) -> str:
+    """Query-time fallback for historical `'all'` / `NULL` rows."""
+    if raw_bucket in (WEEKDAY_BUCKET, WEEKEND_EVENT_BUCKET):
+        return raw_bucket
+    return classify_day_bucket(city_code, checkin, nights)
 
 
 def tier_key(min_stars: float | None = 3, min_rating: float | None = 8.0,
@@ -78,9 +126,16 @@ def upsert_property(prop: providers.Property) -> str:
     「難波步行 4 分」 to someone who set up Osaka areas and just 「大阪」 to
     someone who has not.
     """
+    from . import entity_match
+
     area = cities.nearest_area(prop.city_code, prop.lat, prop.lon)
     area_id = area["id"] if area else None
     walk = cities.walk_minutes(prop.lat, prop.lon, area_id) if area_id else None
+    matched_brand = scoring.match_brand(prop.name, prop.name_en)
+    derived_tier = prop.brand_tier or (matched_brand["brand_tier"] if matched_brand else None)
+    derived_canonical = prop.canonical_key or entity_match.canonical_key(
+        prop.city_code, prop.name, prop.name_en, prop.lat, prop.lon
+    )
     with get_session() as session:
         row = session.get(StayProperty, prop.id)
         if row is None:
@@ -100,7 +155,23 @@ def upsert_property(prop: providers.Property) -> str:
         row.walk_min = walk if walk is not None else row.walk_min
         row.deep_link = prop.deep_link or row.deep_link
         row.photo_url = prop.photo_url or row.photo_url
+        row.brand_tier = derived_tier or row.brand_tier
+        if prop.opened_year is not None:
+            row.opened_year = prop.opened_year
+        if prop.renovated_year is not None:
+            row.renovated_year = prop.renovated_year
+        if prop.room_sqm is not None:
+            row.room_sqm = prop.room_sqm
+        row.canonical_key = derived_canonical or row.canonical_key
         session.commit()
+        if prop.amenities:
+            content = session.get(StayPropertyContent, row.id)
+            if content is None:
+                content = StayPropertyContent(property_id=row.id)
+                session.add(content)
+            if not content.amenities_json:
+                content.amenities_json = json.dumps(prop.amenities, ensure_ascii=False)
+                session.commit()
         return row.id
 
 
@@ -163,6 +234,11 @@ def serialize_property(row: StayProperty) -> dict:
         "walk_min": row.walk_min,
         "deep_link": row.deep_link,
         "photo_url": row.photo_url,
+        "brand_tier": row.brand_tier,
+        "opened_year": row.opened_year,
+        "renovated_year": row.renovated_year,
+        "room_sqm": row.room_sqm,
+        "canonical_key": row.canonical_key,
         "is_demo": row.provider == "demo",
     }
 
@@ -171,9 +247,19 @@ def serialize_property(row: StayProperty) -> dict:
 
 def record_property_quote(quote: providers.Quote, checkin: str, nights: int,
                           adults: int, rooms: int = 1,
-                          source: str = "stay_check") -> dict:
+                          source: str = "stay_check",
+                          city_code: str | None = None) -> dict:
     conversion = fx.convert(quote.price, quote.currency)
+    smoking = providers._norm_term(quote.smoking)
+    bed_type = providers._norm_term(quote.bed_type)
+    bath_type = providers._norm_term(quote.bath_type)
+    t_hash = quote.terms_hash()
     with get_session() as session:
+        resolved_city = city_code
+        if not resolved_city:
+            prop = session.get(StayProperty, quote.property_id)
+            resolved_city = prop.city_code if prop else None
+        day_bucket = classify_day_bucket(resolved_city, checkin, nights)
         row = StayPropertyQuote(
             property_id=quote.property_id,
             checkin=checkin, nights=nights, adults=adults, rooms=rooms,
@@ -185,6 +271,11 @@ def record_property_quote(quote: providers.Quote, checkin: str, nights: int,
             refundable=_tri(quote.refundable),
             free_cancel_until=quote.free_cancel_until,
             breakfast=_tri(quote.breakfast),
+            smoking=smoking,
+            bed_type=bed_type,
+            bath_type=bath_type,
+            terms_hash=t_hash,
+            day_bucket=day_bucket,
             provider=quote.provider, source=source, fetched_at=_now(),
         )
         session.add(row)
@@ -198,7 +289,7 @@ def _tri(value: bool | None) -> int | None:
 
 
 def serialize_quote(row: StayPropertyQuote) -> dict:
-    return {
+    payload = {
         "id": row.id,
         "property_id": row.property_id,
         "checkin": row.checkin,
@@ -217,11 +308,19 @@ def serialize_quote(row: StayPropertyQuote) -> dict:
         "refundable": _bool_or_none(row.refundable),
         "free_cancel_until": row.free_cancel_until,
         "breakfast": _bool_or_none(row.breakfast),
+        "smoking": row.smoking,
+        "bed_type": row.bed_type,
+        "bath_type": row.bath_type,
+        "terms_hash": row.terms_hash,
+        "day_bucket": row.day_bucket or "all",
         "provider": row.provider,
         "source": row.source,
         "fetched_at": row.fetched_at.isoformat() if row.fetched_at else None,
         "is_demo": row.provider == "demo",
     }
+    if not payload["terms_hash"]:
+        payload["terms_hash"] = providers.compute_terms_hash(payload)
+    return payload
 
 
 def _bool_or_none(value):
@@ -275,7 +374,14 @@ def can_compare(a: dict | None, b: dict | None) -> bool:
     if not a or not b:
         return False
     ta, tb = terms_of(a), terms_of(b)
-    return all(x is not None and x == y for x, y in zip(ta, tb))
+    if not all(x is not None and x == y for x, y in zip(ta, tb)):
+        return False
+    for extra in ("smoking", "bed_type", "bath_type"):
+        va = providers._norm_term(a.get(extra))
+        vb = providers._norm_term(b.get(extra))
+        if va is not None and vb is not None and va != vb:
+            return False
+    return True
 
 
 def comparable_history(property_id: str, checkin: str, nights: int, adults: int,
@@ -293,6 +399,7 @@ def comparable_history(property_id: str, checkin: str, nights: int, adults: int,
 
 def record_band(band: providers.Band) -> dict:
     conversion = fx.convert(band.p50, band.currency)
+    bucket = band.day_bucket or classify_day_bucket(band.city_code, band.checkin, band.nights)
     with get_session() as session:
         row = StayQuote(
             city_code=band.city_code, area_id=band.area_id, checkin=band.checkin,
@@ -300,7 +407,8 @@ def record_band(band: providers.Band) -> dict:
             p25=band.p25, p50=band.p50, p75=band.p75,
             sample_count=band.sample_count, currency=band.currency,
             p50_twd=conversion.twd, fx_rate=conversion.rate,
-            fx_source=conversion.fx_source, provider=band.provider, fetched_at=_now(),
+            fx_source=conversion.fx_source, provider=band.provider,
+            day_bucket=bucket, fetched_at=_now(),
         )
         session.add(row)
         session.commit()
@@ -313,6 +421,8 @@ def serialize_band(row: StayQuote) -> dict:
     except ImportError:
         import settings
     usable = row.sample_count >= settings.stay_min_band_samples()
+    bucket = resolve_day_bucket(getattr(row, "day_bucket", None),
+                                row.city_code, row.checkin, row.nights)
     return {
         "id": row.id,
         "city_code": row.city_code,
@@ -330,6 +440,7 @@ def serialize_band(row: StayQuote) -> dict:
         "p50_twd": row.p50_twd,
         "fx_source": row.fx_source,
         "provider": row.provider,
+        "day_bucket": bucket,
         "fetched_at": row.fetched_at.isoformat() if row.fetched_at else None,
         # Stored either way, drawn only when supportable — a quartile over four
         # hotels is a shape the data cannot carry.
@@ -350,6 +461,7 @@ def band_payload(band: providers.Band) -> dict:
     except ImportError:
         import settings
     conversion = fx.convert(band.p50, band.currency)
+    bucket = band.day_bucket or classify_day_bucket(band.city_code, band.checkin, band.nights)
     return {
         "id": None, "city_code": band.city_code,
         "city_name": cities.name(band.city_code), "area_id": band.area_id,
@@ -357,7 +469,8 @@ def band_payload(band: providers.Band) -> dict:
         "tier_key": band.tier_key, "p25": band.p25, "p50": band.p50, "p75": band.p75,
         "sample_count": band.sample_count, "currency": band.currency,
         "p50_twd": conversion.twd, "fx_source": conversion.fx_source,
-        "provider": band.provider, "fetched_at": _now().isoformat(),
+        "provider": band.provider, "day_bucket": bucket,
+        "fetched_at": _now().isoformat(),
         "usable": band.sample_count >= settings.stay_min_band_samples(),
         "is_demo": band.provider == "demo",
     }
@@ -408,12 +521,13 @@ def bands_for_city(city_code: str, checkins: list[str], nights: int,
 
 
 def recent_bands(city_code: str, tier: str, nights: int, adults: int,
-                 days: int = 30, area_id: str | None = None) -> list[dict]:
+                 days: int = 30, area_id: str | None = None,
+                 day_bucket: str | None = None) -> list[dict]:
     """Bands captured in the last N days — the seasonal baseline for advice.
 
-    Compared against *this city right now* rather than a property's own average,
-    because otherwise every hotel reads as a new high in cherry-blossom week
-    and a new low in February.
+    When `day_bucket` is specified (`weekday` or `weekend_event`), filters bands
+    by their resolved `day_bucket` (with query-time classification fallback for
+    historical `'all'`/`NULL` rows).
     """
     cutoff = _now() - timedelta(days=days)
     with get_session() as session:
@@ -427,7 +541,10 @@ def recent_bands(city_code: str, tier: str, nights: int, adults: int,
         )
         if area_id is not None:
             query = query.filter(StayQuote.area_id == area_id)
-        return [serialize_band(row) for row in query.all()]
+        rows = [serialize_band(row) for row in query.all()]
+    if day_bucket in (WEEKDAY_BUCKET, WEEKEND_EVENT_BUCKET):
+        return [row for row in rows if row.get("day_bucket") == day_bucket]
+    return rows
 
 
 # ---------- tracks ----------
@@ -772,7 +889,7 @@ def delete_profile(name: str) -> bool:
 # ---------- property content (gallery / reviews / description) ----------
 
 def save_property_content(property_id: str, content: dict) -> dict:
-    """Persist one scrape's rich content; returns the serialized row."""
+    """Persist one scrape's rich content & quality analysis; returns the serialized row."""
     with get_session() as session:
         row = session.get(StayPropertyContent, property_id)
         if row is None:
@@ -787,6 +904,44 @@ def save_property_content(property_id: str, content: dict) -> dict:
         row.rating = content.get("score") if content.get("score") is not None else row.rating
         row.review_count = (content.get("review_count")
                             if content.get("review_count") is not None else row.review_count)
+        if content.get("amenities") is not None:
+            row.amenities_json = json.dumps(content["amenities"], ensure_ascii=False)
+        if content.get("vlm_interior") is not None:
+            row.vlm_interior_json = json.dumps(content["vlm_interior"], ensure_ascii=False)
+
+        # Compute deterministic 6-aspect scores / red-flags if reviews or description arrived
+        aspect_scores = content.get("aspect_scores")
+        red_flags = content.get("red_flags")
+        if aspect_scores is None and (content.get("reviews") or content.get("description")):
+            clean_reviews = [
+                r for r in (content.get("reviews") or [])
+                if isinstance(r, str)
+                and 10 <= len(r.strip()) <= 500
+                and "{" not in r and "}" not in r
+                and "start_link" not in r
+            ]
+            diag = scoring.analyze_reviews(clean_reviews, content.get("description"))
+            aspect_scores = diag["aspect_scores"]
+            if red_flags is None:
+                red_flags = diag["red_flags"]
+
+        if aspect_scores is not None:
+            row.aspect_scores_json = json.dumps(aspect_scores, ensure_ascii=False)
+        if red_flags is not None:
+            row.red_flags_json = json.dumps(red_flags, ensure_ascii=False)
+
+        # Optionally update StayProperty hardware/brand columns if provided in content
+        prop_row = session.get(StayProperty, property_id)
+        if prop_row is not None:
+            if content.get("opened_year") is not None:
+                prop_row.opened_year = int(content["opened_year"])
+            if content.get("renovated_year") is not None:
+                prop_row.renovated_year = int(content["renovated_year"])
+            if content.get("room_sqm") is not None:
+                prop_row.room_sqm = float(content["room_sqm"])
+            if content.get("brand_tier"):
+                prop_row.brand_tier = str(content["brand_tier"])
+
         row.fetched_at = _now().replace(tzinfo=None)
         session.commit()
         return serialize_property_content(row)
@@ -799,25 +954,35 @@ def get_property_content(property_id: str) -> dict | None:
 
 
 def serialize_property_content(row: StayPropertyContent) -> dict:
-    def _list(raw):
+    def _json_val(raw, default):
         try:
-            return json.loads(raw) if raw else []
+            return json.loads(raw) if raw else default
         except (TypeError, ValueError):
-            return []
-    raw_reviews = _list(row.reviews_json)
+            return default
+    raw_reviews = _json_val(row.reviews_json, [])
     reviews = [review for review in raw_reviews
                if isinstance(review, str)
                and 10 <= len(review.strip()) <= 500
                and "{" not in review and "}" not in review
                and "start_link" not in review]
+    aspect_scores = _json_val(getattr(row, "aspect_scores_json", None), None)
+    red_flags = _json_val(getattr(row, "red_flags_json", None), None)
+    if aspect_scores is None and (reviews or row.description):
+        diag = scoring.analyze_reviews(reviews, row.description)
+        aspect_scores = diag["aspect_scores"]
+        red_flags = diag["red_flags"]
     return {
         "property_id": row.property_id,
         "address": row.address,
         "description": row.description,
-        "images": _list(row.images_json),
+        "images": _json_val(row.images_json, []),
         "reviews": reviews,
         "reviews_rejected": len(raw_reviews) - len(reviews),
         "rating": row.rating,
         "review_count": row.review_count,
+        "aspect_scores": aspect_scores,
+        "red_flags": red_flags if red_flags is not None else [],
+        "vlm_interior": _json_val(getattr(row, "vlm_interior_json", None), None),
+        "amenities": _json_val(getattr(row, "amenities_json", None), []),
         "fetched_at": row.fetched_at.isoformat() if row.fetched_at else None,
     }
